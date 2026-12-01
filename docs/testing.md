@@ -14,6 +14,8 @@ UF filter checks use the same UI/API test files and both typechecks. Cover combi
 
 UF Hand tool changes need the UF UI validator and admin typecheck only. Verify two-axis pointer drag after zoom, capture/release, ignored secondary or mismatched pointers, cancel/lost-capture cleanup, tool-off/native scrolling, Fit/zoom/close/image-change cleanup, and disabled native image dragging. Preserve filter, confirmation and fullscreen regression coverage; no API or database changes are involved.
 
+ANC images uses `validateUfManager.mjs`, `uf-manager.test.ts` and both typechecks. Verify scientist-only navigation/direct URLs, own-site stable village options, PEF/PFF ANC fields only, no cross-category image reads, all images per submission and all search/village/form/date filters. ANC must never show checkboxes or review tabs, send a mark request, or expose a marking endpoint. Confirm fullscreen zoom/hand panning, correct ANC labels, and fresh private-image state when moving between UF and ANC. Retain all UF review/filter tests. The same disposable localhost PostgreSQL fixture verifies ANC lists, categories, scope and date boundaries without changing real data; no schema change or APK rebuild is required.
+
 ## Runtime Prerequisites
 
 - Use root Make targets for local services. Do not hand-roll Docker or port-kill commands when a Make target exists.

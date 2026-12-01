@@ -39,6 +39,7 @@ export default function App() {
               <Route path="/field-worker-household-assignment" element={<FieldWorkerHouseholdAssignmentPage />} />
               <Route path="/supervisor-village-assignment" element={<SupervisorVillageAssignmentPage />} />
               <Route path="/uf-manager" element={<UfManagerPage />} />
+              <Route path="/anc-images" element={<UfManagerPage kind="anc" />} />
               <Route path="/masters" element={<MastersPage />} />
               <Route path="/households" element={<HouseholdsPage />} />
               <Route path="/household-members" element={<HouseholdMembersPage />} />

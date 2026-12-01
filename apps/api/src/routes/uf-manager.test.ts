@@ -4,7 +4,7 @@ import { readFile } from "node:fs/promises";
 import { Client } from "pg";
 import { PgDialect } from "drizzle-orm/pg-core";
 import { db } from "../db";
-import router, { markUltrasoundImage, ufManagerActorSql, ufManagerFilters, ufManagerImagesSql, ufManagerListSql, ufManagerOptionsSql, ufManagerPagination } from "./uf-manager";
+import router, { ancImagesRouter, markUltrasoundImage, ufManagerActorSql, ufManagerFilters, ufManagerImagesSql, ufManagerListSql, ufManagerOptionsSql, ufManagerPagination } from "./uf-manager";
 
 const dialect = new PgDialect();
 const actor = { sub: "scientist", site_id: 2 };
@@ -20,6 +20,37 @@ test("UF manager validates pagination and never accepts arbitrary query modes", 
   assert.match(query.sql, /p\.household_member_id=m\.household_member_id/);
   assert.doesNotMatch(query.sql, /anc_card|update |delete /i);
   assert.match(dialect.sqlToQuery(ufManagerActorSql(actor)).sql, /u\.active is true/);
+});
+
+test("ANC image routes are scientist-only GET endpoints with server-selected ANC category", async () => {
+  const routes=(ancImagesRouter as any).stack.filter((layer:any)=>layer.route).map((layer:any)=>layer.route);
+  assert.deepEqual(routes.map((route:any)=>route.path),["/","/options","/attachments/:id"]);
+  assert.ok(routes.every((route:any)=>route.methods.get&&!route.methods.post&&!route.methods.put&&!route.methods.delete),"No ANC marking or mutation route exists");
+  const original=db.execute;
+  let allowed=false;
+  const queries:string[]=[];
+  (db as any).execute=async(query:any)=>{
+    const compiled=dialect.sqlToQuery(query);queries.push(compiled.sql);
+    if(compiled.sql.startsWith("select u.user_id"))return {rows:allowed?[actor]:[]};
+    assert.match(compiled.sql,/pef_anc_card_image|study_localities/);
+    assert.doesNotMatch(compiled.sql,/pef_ultrasound_reports|pff_additional_ultrasound_reports|ultrasound_image_reviews/);
+    return {rows:[]};
+  };
+  async function get(path:string,role="site_research_scientist",site_id:number|null=2) {
+    let status=0;
+    await routes.find((route:any)=>route.path===path).stack.at(-1).handle({user:{...actor,role,site_id},params:{id:"ultrasound-or-foreign"},query:{kind:"ultrasound"}},{setHeader(){},status(code:number){status=code;return this;},json(){}});
+    return status;
+  }
+  try {
+    for(const role of ["field_worker","field_supervisor","site_data_manager","central_admin"]) for(const path of ["/","/options","/attachments/:id"])assert.equal(await get(path,role),403);
+    assert.equal(queries.length,0);
+    assert.equal(await get("/","site_research_scientist",null),403);
+    assert.equal(await get("/"),403,"Stale or inactive scientist is denied");
+    allowed=true;
+    assert.equal(await get("/"),200);
+    assert.equal(await get("/options"),200);
+    assert.equal(await get("/attachments/:id"),404,"UF or foreign attachments are not exposed through ANC endpoint");
+  } finally {(db as any).execute=original;}
 });
 
 test("UF manager validates composed filters, real calendar days and exclusive date modes", () => {
@@ -114,6 +145,25 @@ test("UF manager PostgreSQL scope, all-image aggregation, immutable review and c
       update form_responses set created_at='2026-12-03 12:00Z',synced_at='2026-12-02 12:00Z';
       update form_responses set created_offline_at='2026-11-30 18:30Z' where form_response_id='f1';
       update form_responses set synced_at='2026-12-01 18:29:59.999Z' where form_response_id='f2';`);
+    await client.query(`insert into form_attachments select 'anc2',form_response_id,form_code,household_id,woman_id,'pef_anc_card_image',uploaded_by_user_id,'ANC second image',report_sequence,image_sequence,ultrasound_date,relative_path,mime_type from form_attachments where attachment_id='a2';
+      insert into form_attachments select 'pff-anc',form_response_id,form_code,household_id,woman_id,'pff_anc_card_image',uploaded_by_user_id,'PFF ANC',report_sequence,image_sequence,ultrasound_date,relative_path,mime_type from form_attachments where attachment_id='pff';
+      insert into form_attachments select 'wrong-woman-anc',form_response_id,form_code,household_id,woman_id,'pef_anc_card_image',uploaded_by_user_id,display_name,report_sequence,image_sequence,ultrasound_date,relative_path,mime_type from form_attachments where attachment_id='wrong-woman';
+      insert into form_attachments select 'wrong-uploader-anc',form_response_id,form_code,household_id,woman_id,'pef_anc_card_image',uploaded_by_user_id,display_name,report_sequence,image_sequence,ultrasound_date,relative_path,mime_type from form_attachments where attachment_id='wrong-uploader';
+      insert into form_attachments select 'wrong-household-anc',form_response_id,form_code,household_id,woman_id,'pef_anc_card_image',uploaded_by_user_id,display_name,report_sequence,image_sequence,ultrasound_date,relative_path,mime_type from form_attachments where attachment_id='wrong-household';
+      insert into form_attachments select 'foreign-anc',form_response_id,form_code,household_id,woman_id,'pef_anc_card_image',uploaded_by_user_id,display_name,report_sequence,image_sequence,ultrasound_date,relative_path,mime_type from form_attachments where attachment_id='foreign-image';`);
+    const ancList = async (query = {}, scientist=actor) => (await run.execute(ufManagerListSql(scientist,ufManagerPagination(query),ufManagerFilters(query),"anc"))).rows[0];
+    const ancBeforeReviewTable=await ancList();
+    assert.equal(ancBeforeReviewTable.total,2,"ANC display has no review-table dependency");
+    assert.deepEqual(ancBeforeReviewTable.rows[0].images.map((image:any)=>image.attachment_id),["anc","anc2"]);
+    assert.equal(ancBeforeReviewTable.rows[1].images[0].attachment_id,"pff-anc");
+    assert.equal(ancBeforeReviewTable.rows[0].marked_attachment_id,null);
+    assert.equal(ancBeforeReviewTable.rows[0].images[0].relative_path,undefined);
+    assert.equal((await ancList({q:"head 1",locality_code:"60",form_code:"PEF",date:"2026-12-01"})).rows[0].images.length,2);
+    assert.equal((await ancList({date_from:"2026-11-30",date_to:"2026-12-01",form_code:"PFF"})).total,1);
+    assert.equal((await ancList({locality_code:"03"})).total,0);
+    assert.equal((await ancList({page_size:"1",page:"2"})).rows[0].form_response_id,"f2");
+    assert.equal((await ancList({}, {sub:"scientist",site_id:3})).total,0);
+    assert.deepEqual((await run.execute(ufManagerImagesSql(actor,"anc"))).rows.map(row=>row.attachment_id).sort(),["anc","anc2","pff-anc"],"ANC image authorization excludes ultrasound, foreign and mismatched attachments");
     const migration = await readFile(new URL("../../../../deploy/sql/2026-12-01-ultrasound-image-reviews.sql", import.meta.url), "utf8");
     await client.query(migration);
     await client.query(migration); // Additive application is repeatable.
@@ -153,10 +203,12 @@ test("UF manager PostgreSQL scope, all-image aggregation, immutable review and c
     }
     await client.query("insert into data_access_profiles values('denied','s',true,false)");
     assert.equal((await list()).total, 0, "Fresh raw CRF capability is enforced");
+    assert.equal((await ancList()).total,0,"ANC requires fresh PII/raw access too");
     assert.deepEqual((await run.execute(ufManagerOptionsSql(actor))).rows,[],"Options enforce fresh capabilities too");
     await client.query("delete from data_access_profiles where profile_id='denied'");
     await client.query("update users set active=false where user_id='scientist'");
     assert.equal((await list()).total, 0);
+    assert.equal((await ancList()).total,0,"Disabled scientist cannot view ANC cards");
     await client.query("update users set active=true where user_id='scientist'");
     const before = (await client.query("select jsonb_agg(to_jsonb(f) order by form_response_id) data from form_responses f")).rows[0].data;
     async function mark(connection: Client, scientist: typeof actor, image: string, response = "f1") {
@@ -182,6 +234,9 @@ test("UF manager PostgreSQL scope, all-image aggregation, immutable review and c
     assert.equal((await list({tab:"pending",form_code:"PFF",date:"2026-12-01"})).total,1);
     assert.equal((await list({tab:"marked",page:"2",page_size:"1",date:"2026-12-01"})).total,1);
     assert.deepEqual((await list({tab:"marked",page:"2",page_size:"1",date:"2026-12-01"})).rows,[]);
+    assert.equal((await ancList()).total,2,"Marking an ultrasound never moves or hides ANC rows");
+    assert.equal((await ancList({tab:"marked"})).total,2,"ANC has no mark-state filter even if a caller supplies one");
+    assert.equal((await ancList()).rows[0].marked_attachment_id,null,"ANC never exposes ultrasound review selection");
     await assert.rejects(client.query("insert into ultrasound_image_reviews values('f2','a1','scientist',now())"), /foreign key/);
     assert.deepEqual((await client.query("select jsonb_agg(to_jsonb(f) order by form_response_id) data from form_responses f")).rows[0].data, before);
   } finally {

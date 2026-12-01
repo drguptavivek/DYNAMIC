@@ -5,7 +5,7 @@ import { requireAuth } from "../middleware/auth";
 import { DashboardImageError, readDashboardAttachmentImage } from "../lib/dashboardAttachmentImage";
 import { sendError, sendSuccess } from "../lib/errors";
 
-const router = Router();
+type ImageManagerKind = "ultrasound" | "anc";
 type Scientist = { sub: string; site_id: number };
 const validId = (value: unknown): value is string => typeof value === "string" && value.length > 0 && value.length <= 200 && !/[\x00-\x1f/\\]/.test(value);
 
@@ -54,8 +54,12 @@ export function ufManagerActorSql(actor: Scientist) {
       and (d.profile_id is null or (d.can_access_pii is true and d.can_access_raw_crfs is true))`;
 }
 
-/** Only actual uploaded ultrasound images belonging to this exact accepted response/person. */
-export function ufManagerImagesSql(actor: Scientist) {
+/** Server-selected image category, belonging to this exact accepted response/person. */
+export function ufManagerImagesSql(actor: Scientist, kind: ImageManagerKind = "ultrasound") {
+  const fields = kind === "anc"
+    ? sql`((f.form_code='PEF' and a.question_name='pef_anc_card_image') or (f.form_code='PFF' and a.question_name='pff_anc_card_image'))`
+    : sql`((f.form_code='PEF' and a.question_name='pef_ultrasound_reports') or
+       (f.form_code='PFF' and a.question_name in ('pff_first_ultrasound_report_image','pff_additional_ultrasound_reports')))`;
   return sql`with actor as (${ufManagerActorSql(actor)})
     select f.form_response_id,f.form_code,f.household_id,h.household_head_name head_name,
       m.household_member_id individual_id,m.name woman_name,h.site_id,s.site_name,h.locality_code,h.address,
@@ -71,8 +75,7 @@ export function ufManagerImagesSql(actor: Scientist) {
     join household_members m on m.household_member_id=coalesce(w.household_member_id,a.woman_id)
       and m.household_id=h.household_id and m.site_id=h.site_id and m.locality_code=h.locality_code
     where coalesce(f.response_status,'primary')='primary' and
-      ((f.form_code='PEF' and a.question_name='pef_ultrasound_reports') or
-       (f.form_code='PFF' and a.question_name in ('pff_first_ultrasound_report_image','pff_additional_ultrasound_reports')))
+      ${fields}
       and (f.subject_id=m.household_member_id or f.subject_id=w.woman_id or exists (
         select 1 from pregnancies p where p.pregnancy_id=f.subject_id and p.household_id=h.household_id
           and p.site_id=h.site_id and p.locality_code=h.locality_code
@@ -82,7 +85,7 @@ export function ufManagerImagesSql(actor: Scientist) {
 async function currentScientist(req: Request, res: Response): Promise<Scientist | null> {
   const user = req.user;
   if (!user || user.role !== "site_research_scientist" || !Number.isSafeInteger(user.site_id) || Number(user.site_id) < 1) {
-    sendError(res, 403, "FORBIDDEN", "Only scientists can manage their site's ultrasound images");
+    sendError(res, 403, "FORBIDDEN", "Only scientists can access their site's uploaded images");
     return null;
   }
   const actor = { sub: user.sub, site_id: Number(user.site_id) };
@@ -98,10 +101,10 @@ function routeError(error: unknown, res: Response) {
   if (error instanceof DashboardImageError) {
     sendError(res, error.status, error.code, error.status === 404 ? "Uploaded image is unavailable" : "This upload cannot be displayed as an image");
   } else if (error instanceof Error && error.message.startsWith("INVALID_")) {
-    sendError(res, 400, error.message, "Select valid ultrasound review filters");
+    sendError(res, 400, error.message, "Select valid uploaded-image filters");
   } else {
-    console.error("UF manager error:", error);
-    sendError(res, 500, "INTERNAL_ERROR", "Could not process ultrasound review");
+    console.error("Uploaded image manager error:", error);
+    sendError(res, 500, "INTERNAL_ERROR", "Could not process uploaded images");
   }
 }
 
@@ -111,18 +114,22 @@ export function ufManagerOptionsSql(actor: Scientist) {
     order by l.locality_code,l.locality_name`;
 }
 
-export function ufManagerListSql(actor: Scientist, paging: ReturnType<typeof ufManagerPagination>, filters = ufManagerFilters({})) {
+export function ufManagerListSql(actor: Scientist, paging: ReturnType<typeof ufManagerPagination>, filters = ufManagerFilters({}), kind: ImageManagerKind = "ultrasound") {
+  const reviewColumns = kind === "anc" ? sql`null::text marked_attachment_id,null::timestamptz marked_at` : sql`r.attachment_id marked_attachment_id,r.marked_at`;
+  const reviewJoin = kind === "anc" ? sql`` : sql`left join ultrasound_image_reviews r on r.form_response_id=i.form_response_id`;
+  const reviewGroup = kind === "anc" ? sql`` : sql`,r.attachment_id,r.marked_at`;
+  const reviewFilter = kind === "anc" ? sql`true` : sql`(${paging.tab}='marked')=(marked_attachment_id is not null)`;
   // Count and page share one snapshot; image aggregation avoids a query per response.
-  return sql`with images as (${ufManagerImagesSql(actor)}), forms as (
+  return sql`with images as (${ufManagerImagesSql(actor,kind)}), forms as (
       select i.form_response_id,i.form_code,i.household_id,i.head_name,i.individual_id,i.woman_name,
-        i.site_id,i.site_name,i.locality_code,i.address,i.submitted_at,r.attachment_id marked_attachment_id,r.marked_at,
+        i.site_id,i.site_name,i.locality_code,i.address,i.submitted_at,${reviewColumns},
         jsonb_agg(jsonb_build_object('attachment_id',i.attachment_id,'display_name',i.display_name,
           'report_sequence',i.report_sequence,'image_sequence',i.image_sequence,'ultrasound_date',i.ultrasound_date)
           order by i.report_sequence,i.image_sequence,i.attachment_id) images
-      from images i left join ultrasound_image_reviews r on r.form_response_id=i.form_response_id
+      from images i ${reviewJoin}
       group by i.form_response_id,i.form_code,i.household_id,i.head_name,i.individual_id,i.woman_name,
-        i.site_id,i.site_name,i.locality_code,i.address,i.submitted_at,r.attachment_id,r.marked_at
-    ), filtered as (select * from forms where (${paging.tab}='marked')=(marked_attachment_id is not null)
+        i.site_id,i.site_name,i.locality_code,i.address,i.submitted_at${reviewGroup}
+    ), filtered as (select * from forms where ${reviewFilter}
       and (${filters.q ?? null}::text is null or position(lower(${filters.q ?? null}::text) in lower(concat_ws(' ',household_id,individual_id,head_name,woman_name,address)))>0)
       and (${filters.locality_code ?? null}::text is null or locality_code=${filters.locality_code ?? null})
       and (${filters.form_code ?? null}::text is null or form_code=${filters.form_code ?? null})
@@ -151,6 +158,8 @@ export async function markUltrasoundImage(tx: ReviewExecutor, actor: Scientist, 
   return { status: "marked" as const, marked_at: review.marked_at };
 }
 
+export function createImageManagerRouter(kind: ImageManagerKind) {
+const router = Router();
 router.get("/", requireAuth, async (req, res) => {
   res.setHeader("Cache-Control", "no-store");
   try {
@@ -158,7 +167,7 @@ router.get("/", requireAuth, async (req, res) => {
     const filters = ufManagerFilters(req.query);
     const actor = await currentScientist(req, res);
     if (!actor) return;
-    const result = await db.execute(ufManagerListSql(actor, paging, filters));
+    const result = await db.execute(ufManagerListSql(actor, paging, filters, kind));
     const data = result.rows[0] as { total: number; rows: unknown[] } | undefined;
     const total = Number(data?.total ?? 0);
     sendSuccess(res, { rows: data?.rows ?? [], page: paging.page, total, total_pages: Math.max(1, Math.ceil(total / paging.page_size)) });
@@ -182,7 +191,7 @@ router.get("/attachments/:id", requireAuth, async (req, res) => {
     const actor = await currentScientist(req, res);
     if (!actor) return;
     if (!validId(req.params.id)) { sendError(res, 404, "IMAGE_NOT_FOUND", "Image not found"); return; }
-    const result = await db.execute(sql`select i.relative_path,i.mime_type from (${ufManagerImagesSql(actor)}) i where i.attachment_id=${req.params.id}`);
+    const result = await db.execute(sql`select i.relative_path,i.mime_type from (${ufManagerImagesSql(actor,kind)}) i where i.attachment_id=${req.params.id}`);
     const row = result.rows[0] as { relative_path: string; mime_type: string } | undefined;
     if (!row) { sendError(res, 404, "IMAGE_NOT_FOUND", "Image not found"); return; }
     const image = await readDashboardAttachmentImage(row.relative_path, row.mime_type);
@@ -192,7 +201,7 @@ router.get("/attachments/:id", requireAuth, async (req, res) => {
   } catch (error) { routeError(error, res); }
 });
 
-router.post("/:responseId/mark", requireAuth, async (req, res) => {
+if (kind === "ultrasound") router.post("/:responseId/mark", requireAuth, async (req, res) => {
   res.setHeader("Cache-Control", "no-store");
   try {
     const actor = await currentScientist(req, res);
@@ -208,5 +217,8 @@ router.post("/:responseId/mark", requireAuth, async (req, res) => {
     sendSuccess(res, { form_response_id: responseId, marked_attachment_id: attachmentId, marked_at: outcome.marked_at });
   } catch (error) { routeError(error, res); }
 });
+return router;
+}
 
-export default router;
+export const ancImagesRouter = createImageManagerRouter("anc");
+export default createImageManagerRouter("ultrasound");

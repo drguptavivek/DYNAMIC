@@ -20,7 +20,7 @@ import fieldWorkerHouseholdAssignmentsRouter from "./routes/field-worker-househo
 import formLanguageManagementRouter from "./routes/form-language-management";
 import dashboardHouseholdFormsRouter from "./routes/dashboard-household-forms";
 import supervisorVillageAssignmentsRouter from "./routes/supervisor-village-assignments";
-import ufManagerRouter from "./routes/uf-manager";
+import ufManagerRouter, { ancImagesRouter } from "./routes/uf-manager";
 import dashboardRouter from "./routes/dashboard";
 import { requireAuth } from "./middleware/auth";
 
@@ -85,6 +85,7 @@ export function createApp() {
   app.use("/api/v1/form-language-management", requireAuth, formLanguageManagementRouter);
   app.use("/api/v1/supervisor-village-assignments", requireAuth, supervisorVillageAssignmentsRouter);
   app.use("/api/v1/uf-manager", requireAuth, ufManagerRouter);
+  app.use("/api/v1/anc-images", requireAuth, ancImagesRouter);
   app.use("/api/v1/dashboard/household-forms", requireAuth, dashboardHouseholdFormsRouter);
   app.use("/api/v1/dashboard", requireAuth, dashboardRouter);
   app.use(
