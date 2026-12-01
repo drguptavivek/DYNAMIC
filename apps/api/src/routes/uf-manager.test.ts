@@ -4,7 +4,7 @@ import { readFile } from "node:fs/promises";
 import { Client } from "pg";
 import { PgDialect } from "drizzle-orm/pg-core";
 import { db } from "../db";
-import router, { markUltrasoundImage, ufManagerActorSql, ufManagerImagesSql, ufManagerListSql, ufManagerPagination } from "./uf-manager";
+import router, { markUltrasoundImage, ufManagerActorSql, ufManagerFilters, ufManagerImagesSql, ufManagerListSql, ufManagerOptionsSql, ufManagerPagination } from "./uf-manager";
 
 const dialect = new PgDialect();
 const actor = { sub: "scientist", site_id: 2 };
@@ -22,6 +22,16 @@ test("UF manager validates pagination and never accepts arbitrary query modes", 
   assert.match(dialect.sqlToQuery(ufManagerActorSql(actor)).sql, /u\.active is true/);
 });
 
+test("UF manager validates composed filters, real calendar days and exclusive date modes", () => {
+  assert.equal(ufManagerFilters({q:"  Woman  "}).q,"Woman");
+  assert.deepEqual(ufManagerFilters({date:"2026-12-01"}),{q:undefined,locality_code:undefined,form_code:undefined,date_from:"2026-12-01",date_to:"2026-12-01"});
+  assert.equal(ufManagerFilters({date_from:"2024-02-29",date_to:"2026-12-01"}).date_from,"2024-02-29");
+  for(const query of [{q:["woman"]},{q:"x".repeat(151)},{q:"bad\nquery"},{locality_code:["60"]},{form_code:["PEF"]},{form_code:"UF"},
+    {date:"2026-02-29"},{date:"2026-11-31"},{date:"0000-01-01"},{date:"2026-1-01"},{date:["2026-12-01"]},
+    {date_from:"2026-12-01"},{date_to:"2026-12-01"},{date_from:"2026-12-02",date_to:"2026-12-01"},
+    {date:"2026-12-01",date_from:"2026-12-01",date_to:"2026-12-02"}]) assert.throws(()=>ufManagerFilters(query),/INVALID_/);
+});
+
 test("UF routes reject non-scientists, stale/disabled actors, malformed and foreign images", async () => {
   const original = db.execute;
   let reads = 0;
@@ -31,9 +41,9 @@ test("UF routes reject non-scientists, stale/disabled actors, malformed and fore
     return { rows: dialect.sqlToQuery(query).sql.startsWith("select u.user_id") && allowed ? [actor] : [] };
   };
   const handler = (path: string) => (router as any).stack.find((layer: any) => layer.route?.path === path).route.stack.at(-1).handle;
-  async function request(path: string, role: string, site_id: number | null = 2, params = {}) {
+  async function request(path: string, role: string, site_id: number | null = 2, params = {}, query = {}) {
     let status = 0, body: any;
-    await handler(path)({ user: { ...actor, role, site_id }, query: {}, params }, {
+    await handler(path)({ user: { ...actor, role, site_id }, query, params }, {
       setHeader() {}, status(value: number) { status = value; return this; }, json(value: any) { body = value; },
     });
     return { status, body };
@@ -41,11 +51,15 @@ test("UF routes reject non-scientists, stale/disabled actors, malformed and fore
   try {
     for (const role of ["central_admin", "site_data_manager", "field_supervisor", "field_worker"]) {
       assert.equal((await request("/", role)).status, 403);
+      assert.equal((await request("/options", role)).status, 403);
     }
     assert.equal((await request("/", "site_research_scientist", null)).status, 403);
     assert.equal(reads, 0);
     assert.equal((await request("/", "site_research_scientist")).status, 403);
+    assert.equal((await request("/options", "site_research_scientist")).status, 403);
     allowed = true;
+    assert.equal((await request("/", "site_research_scientist",2,{}, {date_from:"2026-12-01"})).status,400);
+    assert.equal((await request("/options", "site_research_scientist")).status,200);
     assert.equal((await request("/attachments/:id", "site_research_scientist", 2, { id: "../image" })).status, 404);
     assert.equal((await request("/attachments/:id", "site_research_scientist", 2, { id: "foreign" })).status, 404);
   } finally { (db as any).execute = original; }
@@ -70,6 +84,7 @@ test("UF manager PostgreSQL scope, all-image aggregation, immutable review and c
       create table users(user_id text primary key,site_id int,role text,active boolean,staff_id text);
       create table data_access_profiles(profile_id text,staff_id text,can_access_pii boolean,can_access_raw_crfs boolean);
       create table study_sites(site_id int,site_name text);
+      create table study_localities(site_id int,locality_code text,locality_name text);
       create table households(household_id text,site_id int,locality_code text,household_head_name text,address text);
       create table household_members(household_member_id text,household_id text,site_id int,locality_code text,name text);
       create table eligible_women(woman_id text,household_member_id text,household_id text,site_id int,locality_code text);
@@ -78,6 +93,7 @@ test("UF manager PostgreSQL scope, all-image aggregation, immutable review and c
       create table form_attachments(attachment_id text primary key,form_response_id text,form_code text,household_id text,woman_id text,question_name text,uploaded_by_user_id text,display_name text,report_sequence int,image_sequence int,ultrasound_date date,relative_path text,mime_type text);
       insert into users values('scientist',2,'site_research_scientist',true,'s'),('other-scientist',2,'site_research_scientist',true,'s2'),('foreign-scientist',3,'site_research_scientist',true,'s3');
       insert into study_sites values(2,'Ballabhgarh'),(3,'Belagavi');
+      insert into study_localities values(2,'60','Naryala'),(2,'61','Jaya'),(3,'03','Foreign village');
       insert into households values('h1',2,'60','Head 1','Address 1'),('h2',3,'03','Head 2','Address 2');
       insert into household_members values('m1','h1',2,'60','Woman 1'),('m2','h1',2,'60','Woman 2'),('m3','h2',3,'03','Woman 3');
       insert into eligible_women values('w1','m1','h1',2,'60');
@@ -93,12 +109,16 @@ test("UF manager PostgreSQL scope, all-image aggregation, immutable review and c
         ('wrong-household','f1','PEF','h2','w1','pef_ultrasound_reports','worker','Wrong',5,1,null,'imageuploads/wrong.jpg','image/jpeg'),
         ('pff','f2','PFF','h1','m1','pff_first_ultrasound_report_image','worker','First',1,1,null,'imageuploads/pff.jpg','image/jpeg'),
         ('dup','duplicate','PEF','h1','m1','pef_ultrasound_reports','worker','Duplicate',1,1,null,'imageuploads/dup.jpg','image/jpeg'),
-        ('foreign-image','foreign','PEF','h2','m3','pef_ultrasound_reports','worker3','Foreign',1,1,null,'imageuploads/foreign.jpg','image/jpeg');`);
+        ('foreign-image','foreign','PEF','h2','m3','pef_ultrasound_reports','worker3','Foreign',1,1,null,'imageuploads/foreign.jpg','image/jpeg');
+      alter table form_responses add column created_offline_at timestamptz,add column synced_at timestamptz,add column created_at timestamptz;
+      update form_responses set created_at='2026-12-03 12:00Z',synced_at='2026-12-02 12:00Z';
+      update form_responses set created_offline_at='2026-11-30 18:30Z' where form_response_id='f1';
+      update form_responses set synced_at='2026-12-01 18:29:59.999Z' where form_response_id='f2';`);
     const migration = await readFile(new URL("../../../../deploy/sql/2026-12-01-ultrasound-image-reviews.sql", import.meta.url), "utf8");
     await client.query(migration);
     await client.query(migration); // Additive application is repeatable.
     await second.query(`set search_path to ${schemaName}`);
-    const list = async (query = {}) => (await run.execute(ufManagerListSql(actor, ufManagerPagination(query)))).rows[0];
+    const list = async (query = {}) => (await run.execute(ufManagerListSql(actor, ufManagerPagination(query),ufManagerFilters(query)))).rows[0];
     const pending = await list();
     assert.equal(pending.total, 2);
     assert.deepEqual(pending.rows[0].images.map((image: any) => image.attachment_id), ["a1", "a2", "a3"]);
@@ -107,11 +127,33 @@ test("UF manager PostgreSQL scope, all-image aggregation, immutable review and c
     assert.equal(pending.rows[0].images[0].relative_path, undefined);
     assert.equal((await list({ page: "99" })).total, 2);
     assert.deepEqual((await list({ page: "99" })).rows, []);
+    assert.deepEqual((await run.execute(ufManagerOptionsSql(actor))).rows.map(row=>row.locality_code),["60","61"],"Options include all own-site villages independent of uploads");
+    assert.deepEqual((await run.execute(ufManagerOptionsSql({sub:"scientist",site_id:3}))).rows,[],"Stale site claim cannot leak locality options");
+    assert.equal((await list({locality_code:"03"})).total,0,"Foreign locality cannot return uploads");
+    assert.equal((await list({locality_code:"6"})).total,0,"Village matching is exact");
+    assert.equal((await list({locality_code:"60",form_code:"PEF",q:"  wOMAN 1  ",date:"2026-12-01"})).total,1);
+    assert.equal((await list({locality_code:"60",form_code:"PEF",q:"Woman 1",date:"2026-12-01"})).rows[0].images.length,3,"Filters retain all images within the matched form");
+    for(const q of ["h1","m1","head 1","Woman 1","Address 1"]) assert.equal((await list({q})).total,2,`Search includes ${q}`);
+    for(const q of ["%","_","a%","a_","\\"]) assert.equal((await list({q})).total,0,"Search punctuation is literal, never SQL wildcards");
+    await client.query("update households set address=$1 where household_id='h1'",["Address 1 100%_ready\\cabinet"]);
+    assert.equal((await list({q:"100%_ready\\cabinet"})).total,2,"Literal punctuation can still find stored text");
+    assert.equal((await list({date:"2026-12-01"})).total,2,"Includes both endpoint instants in IST using offline timestamp precedence");
+    assert.equal((await list({date:"2026-11-30"})).total,0);
+    assert.equal((await list({date_from:"2026-11-30",date_to:"2026-12-01"})).total,2);
+    await client.query("update form_responses set synced_at='2026-12-01 18:30Z' where form_response_id='f2'");
+    assert.equal((await list({date:"2026-12-01"})).total,1,"Exact next-day midnight is excluded");
+    assert.equal((await list({date:"2026-12-02"})).total,1);
+    await client.query("update form_responses set synced_at=null,created_at='2026-12-01 18:29:59.999Z' where form_response_id='f2'");
+    assert.equal((await list({date:"2026-12-01"})).total,2,"Receipt fallback uses created_at only when other timestamps are missing");
+    const one=await list({page_size:"1",locality_code:"60",date:"2026-12-01"});
+    assert.equal(one.total,2);assert.equal(one.rows.length,1);
+    assert.equal((await list({page_size:"1",page:"2",date:"2026-12-01"})).rows[0].form_response_id,"f2");
     for (const stale of [{ sub: "scientist", site_id: 3 }, { sub: "missing", site_id: 2 }]) {
       assert.equal((await run.execute(ufManagerListSql(stale, ufManagerPagination({})))).rows[0].total, 0);
     }
     await client.query("insert into data_access_profiles values('denied','s',true,false)");
     assert.equal((await list()).total, 0, "Fresh raw CRF capability is enforced");
+    assert.deepEqual((await run.execute(ufManagerOptionsSql(actor))).rows,[],"Options enforce fresh capabilities too");
     await client.query("delete from data_access_profiles where profile_id='denied'");
     await client.query("update users set active=false where user_id='scientist'");
     assert.equal((await list()).total, 0);
@@ -135,6 +177,11 @@ test("UF manager PostgreSQL scope, all-image aggregation, immutable review and c
     assert.equal((await client.query("select * from ultrasound_image_reviews")).rows.length, 1);
     assert.equal((await list()).total, 1);
     assert.equal((await list({ tab: "marked" })).rows[0].marked_attachment_id, winner.attachment_id);
+    assert.equal((await list({tab:"marked",form_code:"PEF",locality_code:"60",date:"2026-12-01",q:"Woman 1"})).total,1);
+    assert.equal((await list({tab:"marked",form_code:"PFF"})).total,0);
+    assert.equal((await list({tab:"pending",form_code:"PFF",date:"2026-12-01"})).total,1);
+    assert.equal((await list({tab:"marked",page:"2",page_size:"1",date:"2026-12-01"})).total,1);
+    assert.deepEqual((await list({tab:"marked",page:"2",page_size:"1",date:"2026-12-01"})).rows,[]);
     await assert.rejects(client.query("insert into ultrasound_image_reviews values('f2','a1','scientist',now())"), /foreign key/);
     assert.deepEqual((await client.query("select jsonb_agg(to_jsonb(f) order by form_response_id) data from form_responses f")).rows[0].data, before);
   } finally {

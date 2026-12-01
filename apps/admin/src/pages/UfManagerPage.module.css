@@ -7,6 +7,14 @@
 .page button:focus-visible, .page a:focus-visible, .page input:focus-visible { outline: 3px solid #2563eb; outline-offset: 3px; }
 .tabs { display: flex; gap: 8px; flex-shrink: 0; }
 .tabs button[aria-selected="true"] { background: #e0f2fe; border-color: #0284c7; color: #075985; font-weight: 600; }
+.filters { display: flex; align-items: flex-end; flex-wrap: wrap; gap: 10px; flex-shrink: 0; max-height: 35dvh; overflow: auto; padding: 12px; border: 1px solid #dce2ea; border-radius: 6px; background: white; }
+.filters label { display: flex; flex-direction: column; gap: 5px; min-width: 130px; flex: 1; font-size: .8rem; }
+.filters .search { flex: 2; min-width: 220px; }
+.filters input, .filters select { min-width: 0; width: 100%; padding: 8px; border: 1px solid #cbd5e1; border-radius: 4px; color: #17324d; background: white; font: inherit; }
+.filterActions { display: flex; gap: 8px; flex-wrap: wrap; }
+.filters p { margin: 0; flex-basis: 100%; font-size: .8rem; color: #64748b; }
+.filters p[role="alert"] { color: #9f1239; }
+.filters p button { padding: 4px 8px; }
 .notice, .error { margin: 0; padding: 12px; border-radius: 5px; flex-shrink: 0; }
 .notice { background: #dcfce7; color: #14532d; }
 .error { background: #fff1f2; color: #9f1239; }

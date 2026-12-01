@@ -4,7 +4,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
 let slots=[],cursor=0,dirty=true,effects=[],tree,role='site_research_scientist',confirmAnswer=true;
-const requests=[],downloads=[],posts=[],confirmations=[],created=[],revoked=[];
+const requests=[],optionsRequests=[],downloads=[],posts=[],confirmations=[],created=[],revoked=[];
 const oldCreate=URL.createObjectURL,oldRevoke=URL.revokeObjectURL;
 const oldDocument=globalThis.document,oldElement=globalThis.HTMLElement;
 const listeners=new Map();let focusables=[];
@@ -21,11 +21,11 @@ globalThis.ufHarness={
   useRef(initial){const i=cursor++;return slots[i]??(slots[i]={current:initial});},
   useEffect(callback,deps){const i=cursor++;if(!slots[i]||!same(slots[i].deps,deps)){slots[i]?.cleanup?.();const slot=slots[i]={deps};effects.push(()=>{slot.cleanup=callback();});}},
   useAuth:()=>({user:{user_id:'scientist',site_id:2,role}}),
-  api:{get:path=>new Promise((resolve,reject)=>requests.push({path,resolve,reject})),download:path=>new Promise((resolve,reject)=>downloads.push({path,resolve,reject})),post:(path,body)=>new Promise((resolve,reject)=>posts.push({path,body,resolve,reject}))},
+  api:{get:path=>new Promise((resolve,reject)=>(path==='/uf-manager/options'?optionsRequests:requests).push({path,resolve,reject})),download:path=>new Promise((resolve,reject)=>downloads.push({path,resolve,reject})),post:(path,body)=>new Promise((resolve,reject)=>posts.push({path,body,resolve,reject}))},
 };
 const compiled=await build({entryPoints:['apps/admin/src/pages/UfManagerPage.tsx'],bundle:true,write:false,format:'cjs',platform:'node',jsx:'automatic',plugins:[{name:'uf-harness',setup(builder){
   builder.onResolve({filter:/^(react|react\/jsx-runtime|react-router-dom)$|\/lib\/(api|auth-context)$|\.module\.css$/},args=>({path:args.path,namespace:'mock'}));
-  builder.onLoad({filter:/.*/,namespace:'mock'},args=>({contents:args.path==='react'?'export const {useState,useRef,useEffect}=globalThis.ufHarness;':args.path==='react/jsx-runtime'?'export const jsx=(type,props,key)=>({type,props,key});export const jsxs=jsx;':args.path==='react-router-dom'?'export const Navigate="navigate";':args.path.endsWith('/api')?'export const api=globalThis.ufHarness.api;':args.path.endsWith('/auth-context')?'export const useAuth=globalThis.ufHarness.useAuth;':'export default new Proxy({}, {get:(_,key)=>String(key)});'}));
+  builder.onLoad({filter:/.*/,namespace:'mock'},args=>({contents:args.path==='react'?'export const {useState,useRef,useEffect}=globalThis.ufHarness;':args.path==='react/jsx-runtime'?'export const jsx=(type,props,key)=>({type,props,key});export const jsxs=jsx;export const Fragment="fragment";':args.path==='react-router-dom'?'export const Navigate="navigate";':args.path.endsWith('/api')?'export const api=globalThis.ufHarness.api;':args.path.endsWith('/auth-context')?'export const useAuth=globalThis.ufHarness.useAuth;':'export default new Proxy({}, {get:(_,key)=>String(key)});'}));
 }}]});
 const mod={exports:{}};new Function('module','exports',compiled.outputFiles[0].text)(mod,mod.exports);
 function resolve(node){if(Array.isArray(node))return node.map(resolve);if(!node||typeof node!=='object')return node;if(typeof node.type==='function')return resolve(node.type(node.props));const element=new FakeElement();if(node.props.ref)node.props.ref.current=element;if(node.type==='button'&&!node.props.disabled||node.props.tabIndex===0)focusables.push(element);return{...node,props:{...node.props,children:resolve(node.props.children)}};}
@@ -34,6 +34,9 @@ const nodes=(node=tree)=>Array.isArray(node)?node.flatMap(item=>nodes(item??null
 const text=(node=tree)=>Array.isArray(node)?node.map(item=>text(item??null)).join(''):node&&typeof node==='object'?text(node.props?.children??null):node==null||typeof node==='boolean'?'':String(node);
 const button=label=>{const found=nodes().find(node=>node.type==='button'&&text(node)===label);assert(found,label);return found;};
 const checks=()=>nodes().filter(node=>node.type==='input'&&node.props.type==='checkbox');
+const field=label=>{const found=nodes().find(node=>node.props?.['aria-label']===label);assert(found,label);return found;};
+async function change(label,value){field(label).props.onChange({target:{value}});await settle();}
+const parameters=()=>new URL(requests.at(-1).path,'https://example.invalid').searchParams;
 const image=(id)=>({attachment_id:id,display_name:`Scan ${id}`,report_sequence:1,image_sequence:1,ultrasound_date:'2026-11-15'});
 const row={form_response_id:'response-one',form_code:'PEF',household_id:'2-39-0001-01',head_name:'Head One',individual_id:'2-39-0001-01-02',woman_name:'Woman One',site_id:2,site_name:'Ballabhgarh',locality_code:'39',address:'Study address',marked_attachment_id:null,marked_at:null,images:[image('one'),image('two')]};
 const result=(rows=[row],total=rows.length,total_pages=1)=>({rows,total,total_pages,page:1});
@@ -58,6 +61,7 @@ function snapshot(name='uf-manager') {
 try {
   role='central_admin';await settle();assert.equal(tree.type,'navigate');assert.equal(requests.length,0,'Non-scientist never requests images or rows');
   role='site_research_scientist';dirty=true;await settle();assert.match(text(),/Loading ultrasound forms/);assert.equal(requests.at(-1).path,'/uf-manager?tab=pending&page=1&page_size=20');
+  assert.equal(optionsRequests.length,1);optionsRequests[0].reject(new Error('Village list unavailable'));await settle();assert.match(text(),/Village list unavailable/);assert.equal(field('Village').props.disabled,true);await click('Retry villages');optionsRequests[1].resolve({localities:[{locality_code:'39',locality_name:'Fatehpur Billoch 1'},{locality_code:'60',locality_name:'Naryala'}]});await settle();assert.equal(field('Village').props.disabled,false);assert.match(text(field('Village')),/39 - Fatehpur Billoch 1/);
   await reply(result());assert.match(text(),/Head One/);assert.match(text(),/2-39-0001-01-02/);assert.equal(checks().length,2);assert(checks().every(node=>node.props.disabled));
   downloads[0].resolve(new Blob(['image']));downloads[1].reject(new Error('Image unavailable'));await settle();assert.equal(nodes().filter(node=>node.type==='img').length,1);assert.match(text(),/Image unavailable/);assert.equal(checks()[0].props.disabled,false);
   const downloadCount=downloads.length;
@@ -78,12 +82,21 @@ try {
   const markedUrls=created.slice(-2);await click('UF manager');assert(!nodes().some(node=>node.props.role==='dialog'),'Tab reload closes image viewer');assert(markedUrls.every(url=>revoked.includes(url)));const oldRequest=requests.at(-1);await click('UF marked');const newRequest=requests.at(-1);oldRequest.resolve(result([{...row,woman_name:'Stale woman'}]));await settle();assert(!text().includes('Stale woman'));newRequest.resolve(result());await settle();const pendingDownloads=downloads.slice(-2);
   await click('UF manager');const urlCount=created.length;pendingDownloads.forEach(request=>request.resolve(new Blob(['stale'])));await settle();assert.equal(created.length,urlCount,'Stale private image requests do not create URLs');
   requests.at(-1).reject(new Error('Access unavailable'));await settle();assert.match(text(),/Access unavailable/);await click('Retry');await reply(result([row],21,2));await click('Next');assert.match(requests.at(-1).path,/page=2/);await reply(result([{...row,form_code:'PFF'}],21,2));assert.match(text(),/PFF/);assert.match(text(),/Page 2 of 2/);
-  await click('Previous');await reply(result([{...row,images:[image('preview-one'),image('preview-two'),image('preview-three')]}]));downloads.slice(-3).forEach(request=>request.resolve(new Blob(['preview'])));await settle();assert.equal(nodes().filter(node=>node.type==='img').length,3);assert.match(text(),/Page 1 of 1/);snapshot();
+  const beforeFilters=requests.length;await change('Search ultrasound forms',' Head & Woman/one ');await change('Village','39');await change('Source form','PFF');await change('Submission period','range');assert.equal(requests.length,beforeFilters,'Draft changes do not request until Apply');assert.match(text(),/Filter changes are not applied/);
+  await change('From date','2026-11-16');await change('To date','2026-11-15');await click('Apply filters');assert.equal(requests.length,beforeFilters);assert.match(text(),/Current results still use the previous filters/);
+  await change('From date','2026-02-30');await click('Apply filters');assert.equal(requests.length,beforeFilters,'Invalid calendar dates never request');
+  await change('From date','2026-11-01');await change('To date','2026-11-15');await click('Apply filters');assert.equal(parameters().get('page'),'1');assert.equal(parameters().get('q'),'Head & Woman/one');assert.equal(parameters().get('locality_code'),'39');assert.equal(parameters().get('form_code'),'PFF');assert.equal(parameters().get('date_from'),'2026-11-01');assert.equal(parameters().get('date_to'),'2026-11-15');assert.equal(parameters().has('date'),false);await reply(result());
+  await click('UF marked');assert.equal(parameters().get('tab'),'marked');assert.equal(parameters().get('q'),'Head & Woman/one');assert.equal(parameters().get('date_from'),'2026-11-01');await reply(result());await click('UF manager');await reply(result());downloads.slice(-2).forEach(request=>request.resolve(new Blob(['image'])));await settle();checks()[0].props.onChange({target:{checked:true}});await settle();posts.at(-1).resolve({});await settle();assert.equal(parameters().get('form_code'),'PFF','Successful marking preserves filters');assert.equal(parameters().get('date_to'),'2026-11-15');await reply(result([]));
+  await change('Submission period','date');const beforeDate=requests.length;await click('Apply filters');assert.equal(requests.length,beforeDate);await change('Submission date','2026-11-10');await click('Apply filters');assert.equal(parameters().get('date'),'2026-11-10');assert.equal(parameters().has('date_from'),false);const staleFilters=requests.at(-1);
+  const oldNow=Date.now;try{Date.now=()=>Date.parse('2026-11-15T20:00:00Z');await change('Submission period','today');await click('Apply filters');assert.equal(parameters().get('date'),'2026-11-16','Today follows IST across UTC day boundary');}finally{Date.now=oldNow;}
+  staleFilters.resolve(result([{...row,woman_name:'Old date result'}]));await settle();assert(!text().includes('Old date result'));await reply(result());
+  await click('Clear filters');assert.equal(parameters().get('page'),'1');assert.equal([...parameters()].length,3,'Clear removes all search/date/village/form parameters');assert.equal(field('Search ultrasound forms').props.value,'');assert.equal(field('Submission period').props.value,'all');await reply(result());
+  await click('Refresh');await reply(result([{...row,images:[image('preview-one'),image('preview-two'),image('preview-three')]}]));downloads.slice(-3).forEach(request=>request.resolve(new Blob(['preview'])));await settle();assert.equal(nodes().filter(node=>node.type==='img').length,3);assert.match(text(),/Page 1 of 1/);snapshot();
   nodes().find(node=>node.props?.['aria-label']==='Enlarge Scan preview-one for Woman One').props.onClick();await settle();snapshot('uf-manager-viewer');await click('Close image');
   assert.match(readFileSync('apps/admin/src/App.tsx','utf8'),/<Route path="\/uf-manager" element=\{<UfManagerPage\s*\/>\}\s*\/>/,'App exposes UF manager route');
   const layoutBundle=await build({entryPoints:['apps/admin/src/components/Layout.tsx'],bundle:true,write:false,format:'cjs',platform:'node',jsx:'automatic',plugins:[{name:'uf-navigation',setup(builder){
     builder.onResolve({filter:/^(react\/jsx-runtime|react-router-dom)$|\/lib\/auth-context$|\.module\.css$/},args=>({path:args.path,namespace:'mock'}));
-    builder.onLoad({filter:/.*/,namespace:'mock'},args=>({contents:args.path==='react/jsx-runtime'?'export const jsx=(type,props,key)=>({type,props,key});export const jsxs=jsx;':args.path==='react-router-dom'?'export const Link="link",Outlet="outlet",useLocation=()=>({pathname:"/uf-manager"});':args.path.endsWith('/auth-context')?'export const useAuth=globalThis.ufHarness.useAuth;':'export default new Proxy({}, {get:(_,key)=>String(key)});'}));
+    builder.onLoad({filter:/.*/,namespace:'mock'},args=>({contents:args.path==='react/jsx-runtime'?'export const jsx=(type,props,key)=>({type,props,key});export const jsxs=jsx;export const Fragment="fragment";':args.path==='react-router-dom'?'export const Link="link",Outlet="outlet",useLocation=()=>({pathname:"/uf-manager"});':args.path.endsWith('/auth-context')?'export const useAuth=globalThis.ufHarness.useAuth;':'export default new Proxy({}, {get:(_,key)=>String(key)});'}));
   }}]});
   const layout={exports:{}};new Function('module','exports',layoutBundle.outputFiles[0].text)(layout,layout.exports);
   const links=()=>nodes(resolve(layout.exports.default())).filter(node=>node.type==='link').map(node=>node.props.to);

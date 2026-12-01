@@ -22,6 +22,29 @@ export function ufManagerPagination(query: Record<string, unknown>) {
   return { page, page_size, offset: (page - 1) * page_size, tab };
 }
 
+export function ufManagerFilters(query: Record<string, unknown>) {
+  const text = (key: string, maximum: number) => {
+    const value = query[key];
+    if (value === undefined) return undefined;
+    if (typeof value !== "string" || value.trim().length > maximum || /[\x00-\x1f]/.test(value)) throw new Error("INVALID_FILTER");
+    return value.trim() || undefined;
+  };
+  const q = text("q", 150);
+  const locality_code = text("locality_code", 100);
+  const form_code = text("form_code", 3);
+  if (form_code !== undefined && form_code !== "PEF" && form_code !== "PFF") throw new Error("INVALID_FORM");
+  const date = (key: string) => {
+    const value = query[key];
+    if (value === undefined) return undefined;
+    if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value) || value.startsWith("0000") ||
+      !Number.isFinite(Date.parse(`${value}T00:00:00Z`)) || new Date(`${value}T00:00:00Z`).toISOString().slice(0,10) !== value) throw new Error("INVALID_DATE");
+    return value;
+  };
+  const singleDate = date("date"), from = date("date_from"), to = date("date_to");
+  if ((singleDate && (from || to)) || Boolean(from) !== Boolean(to) || (from && to && from > to)) throw new Error("INVALID_DATE_RANGE");
+  return { q, locality_code, form_code, date_from: singleDate ?? from, date_to: singleDate ?? to };
+}
+
 // Recheck the current database actor and capabilities in every query, not just JWT claims.
 export function ufManagerActorSql(actor: Scientist) {
   return sql`select u.user_id,u.site_id from users u
@@ -36,7 +59,8 @@ export function ufManagerImagesSql(actor: Scientist) {
   return sql`with actor as (${ufManagerActorSql(actor)})
     select f.form_response_id,f.form_code,f.household_id,h.household_head_name head_name,
       m.household_member_id individual_id,m.name woman_name,h.site_id,s.site_name,h.locality_code,h.address,
-      a.attachment_id,a.display_name,a.report_sequence,a.image_sequence,a.ultrasound_date,a.relative_path,a.mime_type
+      a.attachment_id,a.display_name,a.report_sequence,a.image_sequence,a.ultrasound_date,a.relative_path,a.mime_type,
+      coalesce(f.created_offline_at,f.synced_at,f.created_at) submitted_at
     from actor join form_responses f on f.site_id=actor.site_id
     join households h on h.household_id=f.household_id and h.site_id=f.site_id and h.locality_code=f.locality_code
     join study_sites s on s.site_id=h.site_id
@@ -81,21 +105,32 @@ function routeError(error: unknown, res: Response) {
   }
 }
 
-export function ufManagerListSql(actor: Scientist, paging: ReturnType<typeof ufManagerPagination>) {
+export function ufManagerOptionsSql(actor: Scientist) {
+  return sql`with actor as (${ufManagerActorSql(actor)})
+    select l.locality_code,l.locality_name from actor join study_localities l on l.site_id=actor.site_id
+    order by l.locality_code,l.locality_name`;
+}
+
+export function ufManagerListSql(actor: Scientist, paging: ReturnType<typeof ufManagerPagination>, filters = ufManagerFilters({})) {
   // Count and page share one snapshot; image aggregation avoids a query per response.
   return sql`with images as (${ufManagerImagesSql(actor)}), forms as (
       select i.form_response_id,i.form_code,i.household_id,i.head_name,i.individual_id,i.woman_name,
-        i.site_id,i.site_name,i.locality_code,i.address,r.attachment_id marked_attachment_id,r.marked_at,
+        i.site_id,i.site_name,i.locality_code,i.address,i.submitted_at,r.attachment_id marked_attachment_id,r.marked_at,
         jsonb_agg(jsonb_build_object('attachment_id',i.attachment_id,'display_name',i.display_name,
           'report_sequence',i.report_sequence,'image_sequence',i.image_sequence,'ultrasound_date',i.ultrasound_date)
           order by i.report_sequence,i.image_sequence,i.attachment_id) images
       from images i left join ultrasound_image_reviews r on r.form_response_id=i.form_response_id
       group by i.form_response_id,i.form_code,i.household_id,i.head_name,i.individual_id,i.woman_name,
-        i.site_id,i.site_name,i.locality_code,i.address,r.attachment_id,r.marked_at
-    ), filtered as (select * from forms where (${paging.tab}='marked')=(marked_attachment_id is not null)),
+        i.site_id,i.site_name,i.locality_code,i.address,i.submitted_at,r.attachment_id,r.marked_at
+    ), filtered as (select * from forms where (${paging.tab}='marked')=(marked_attachment_id is not null)
+      and (${filters.q ?? null}::text is null or position(lower(${filters.q ?? null}::text) in lower(concat_ws(' ',household_id,individual_id,head_name,woman_name,address)))>0)
+      and (${filters.locality_code ?? null}::text is null or locality_code=${filters.locality_code ?? null})
+      and (${filters.form_code ?? null}::text is null or form_code=${filters.form_code ?? null})
+      and (${filters.date_from ?? null}::date is null or submitted_at>=(${filters.date_from ?? null}::date::timestamp at time zone 'Asia/Kolkata'))
+      and (${filters.date_to ?? null}::date is null or submitted_at<((${filters.date_to ?? null}::date+1)::timestamp at time zone 'Asia/Kolkata'))),
     page_rows as (select * from filtered order by household_id,individual_id,form_response_id limit ${paging.page_size} offset ${paging.offset})
     select (select count(*)::integer from filtered) total,
-      coalesce((select jsonb_agg(to_jsonb(p) order by p.household_id,p.individual_id,p.form_response_id) from page_rows p),'[]'::jsonb) rows`;
+      coalesce((select jsonb_agg(to_jsonb(p)-'submitted_at' order by p.household_id,p.individual_id,p.form_response_id) from page_rows p),'[]'::jsonb) rows`;
 }
 
 type ReviewExecutor = { execute(query: SQL): Promise<{ rows: Record<string, any>[] }> };
@@ -120,12 +155,23 @@ router.get("/", requireAuth, async (req, res) => {
   res.setHeader("Cache-Control", "no-store");
   try {
     const paging = ufManagerPagination(req.query);
+    const filters = ufManagerFilters(req.query);
     const actor = await currentScientist(req, res);
     if (!actor) return;
-    const result = await db.execute(ufManagerListSql(actor, paging));
+    const result = await db.execute(ufManagerListSql(actor, paging, filters));
     const data = result.rows[0] as { total: number; rows: unknown[] } | undefined;
     const total = Number(data?.total ?? 0);
     sendSuccess(res, { rows: data?.rows ?? [], page: paging.page, total, total_pages: Math.max(1, Math.ceil(total / paging.page_size)) });
+  } catch (error) { routeError(error, res); }
+});
+
+router.get("/options", requireAuth, async (req, res) => {
+  res.setHeader("Cache-Control", "no-store");
+  try {
+    const actor = await currentScientist(req, res);
+    if (!actor) return;
+    const result = await db.execute(ufManagerOptionsSql(actor));
+    sendSuccess(res, { localities: result.rows });
   } catch (error) { routeError(error, res); }
 });
 

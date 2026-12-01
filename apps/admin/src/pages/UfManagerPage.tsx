@@ -8,6 +8,10 @@ type Upload = { attachment_id: string; display_name: string; report_sequence: nu
 type Row = { form_response_id: string; form_code: string; household_id: string; head_name: string | null; individual_id: string; woman_name: string; site_id: number; site_name: string; locality_code: string; address: string | null; marked_attachment_id: string | null; marked_at: string | null; images: Upload[] };
 type Result = { rows: Row[]; page: number; total: number; total_pages: number };
 type ImageState = { url?: string; error?: string };
+type Filters = { q: string; locality_code: string; form_code: string; period: "all" | "today" | "date" | "range"; date: string; date_from: string; date_to: string };
+const EMPTY_FILTERS: Filters = { q: "", locality_code: "", form_code: "", period: "all", date: "", date_from: "", date_to: "" };
+const validDate = (value: string) => /^\d{4}-\d{2}-\d{2}$/.test(value) && Number.isFinite(Date.parse(`${value}T00:00:00Z`)) && new Date(`${value}T00:00:00Z`).toISOString().slice(0, 10) === value;
+const todayIst = () => new Date(Date.now() + 330 * 60 * 1000).toISOString().slice(0, 10);
 
 export default function UfManagerPage() {
   const { user } = useAuth();
@@ -26,6 +30,13 @@ function Manager() {
   const [imageRevision, setImageRevision] = useState(0);
   const [images, setImages] = useState<Record<string, ImageState>>({});
   const [saving, setSaving] = useState(false);
+  const [draft, setDraft] = useState<Filters>(EMPTY_FILTERS);
+  const [filters, setFilters] = useState<Filters>(EMPTY_FILTERS);
+  const [filterError, setFilterError] = useState("");
+  const [localities, setLocalities] = useState<{ locality_code: string; locality_name: string }[]>([]);
+  const [optionsLoading, setOptionsLoading] = useState(true);
+  const [optionsError, setOptionsError] = useState("");
+  const [optionsRevision, setOptionsRevision] = useState(0);
   const [viewer, setViewer] = useState<{ url: string; name: string; zoom: number | null } | null>(null);
   const viewerRef = useRef<HTMLDivElement | null>(null);
   const closeRef = useRef<HTMLButtonElement | null>(null);
@@ -33,9 +44,27 @@ function Manager() {
   const requestId = useRef(0);
 
   useEffect(() => {
+    let cancelled = false;
+    setOptionsLoading(true); setOptionsError("");
+    api.get<{ localities: typeof localities }>("/uf-manager/options").then(data => {
+      if (!cancelled) setLocalities(data.localities);
+    }).catch(reason => {
+      if (!cancelled) setOptionsError(reason instanceof Error ? reason.message : "Could not load village filters.");
+    }).finally(() => { if (!cancelled) setOptionsLoading(false); });
+    return () => { cancelled = true; };
+  }, [optionsRevision]);
+
+  useEffect(() => {
     const id = ++requestId.current;
     setViewer(null); setLoading(true); setError(""); setResult(null);
-    api.get<Result>(`/uf-manager?tab=${tab}&page=${page}&page_size=20`).then(data => {
+    const params = new URLSearchParams({ tab, page: String(page), page_size: "20" });
+    if (filters.q.trim()) params.set("q", filters.q.trim());
+    if (filters.locality_code) params.set("locality_code", filters.locality_code);
+    if (filters.form_code) params.set("form_code", filters.form_code);
+    if (filters.period === "today") params.set("date", todayIst());
+    if (filters.period === "date") params.set("date", filters.date);
+    if (filters.period === "range") { params.set("date_from", filters.date_from); params.set("date_to", filters.date_to); }
+    api.get<Result>(`/uf-manager?${params}`).then(data => {
       if (id !== requestId.current) return;
       if (data.rows.length === 0 && page > 1 && data.total_pages < page) {
         setPage(Math.max(1, data.total_pages)); return;
@@ -45,7 +74,7 @@ function Manager() {
       if (id === requestId.current) setError(reason instanceof Error ? reason.message : "Could not load ultrasound forms.");
     }).finally(() => { if (id === requestId.current) setLoading(false); });
     return () => { requestId.current++; };
-  }, [tab, page, revision]);
+  }, [tab, page, revision, filters]);
 
   useEffect(() => {
     let cancelled = false;
@@ -100,15 +129,36 @@ function Manager() {
     } finally { savingRef.current = false; setSaving(false); }
   }
 
+  function changeFilter<K extends keyof Filters>(key: K, value: Filters[K]) {
+    setFilterError(""); setDraft(current => ({ ...current, [key]: value }));
+  }
+  function applyFilters() {
+    if (draft.period === "date" && !validDate(draft.date)) { setFilterError("Choose a valid submission date. Current results still use the previous filters."); return; }
+    if (draft.period === "range" && (!validDate(draft.date_from) || !validDate(draft.date_to) || draft.date_from > draft.date_to)) { setFilterError("Choose valid From and To dates, with From no later than To. Current results still use the previous filters."); return; }
+    setFilterError(""); setMessage(""); setPage(1); setFilters({ ...draft });
+  }
+
   return <div className={styles.page}>
     <header className={styles.header}><div><h1>UF manager</h1><p>Review uploaded PEF and PFF ultrasound images and identify the dating image.</p></div><button type="button" disabled={loading || saving} onClick={() => setRevision(value => value + 1)}>Refresh</button></header>
     <div className={styles.tabs} role="tablist" aria-label="Ultrasound review status">
       {(["pending", "marked"] as const).map(value => <button key={value} type="button" role="tab" aria-selected={tab === value} disabled={saving} onClick={() => { setTab(value); setPage(1); setMessage(""); }}>{value === "pending" ? "UF manager" : "UF marked"}</button>)}
     </div>
+    <section className={styles.filters} aria-label="Ultrasound filters">
+      <label className={styles.search}>Search<input aria-label="Search ultrasound forms" placeholder="Household, individual, head, woman or address" maxLength={150} value={draft.q} disabled={saving} onChange={event => changeFilter("q", event.target.value)} /></label>
+      <label>Village<select aria-label="Village" value={draft.locality_code} disabled={saving || optionsLoading || !!optionsError} onChange={event => changeFilter("locality_code", event.target.value)}><option value="">All villages</option>{localities.map(locality => <option key={locality.locality_code} value={locality.locality_code}>{locality.locality_code} - {locality.locality_name}</option>)}</select></label>
+      <label>Source form<select aria-label="Source form" value={draft.form_code} disabled={saving} onChange={event => changeFilter("form_code", event.target.value)}><option value="">All forms</option><option value="PEF">PEF</option><option value="PFF">PFF</option></select></label>
+      <label>Submission period (IST)<select aria-label="Submission period" value={draft.period} disabled={saving} onChange={event => changeFilter("period", event.target.value as Filters["period"])}><option value="all">All</option><option value="today">Today</option><option value="date">Date</option><option value="range">Range</option></select></label>
+      {draft.period === "date" && <label>Submission date<input type="date" aria-label="Submission date" value={draft.date} disabled={saving} onChange={event => changeFilter("date", event.target.value)} /></label>}
+      {draft.period === "range" && <><label>From<input type="date" aria-label="From date" value={draft.date_from} disabled={saving} onChange={event => changeFilter("date_from", event.target.value)} /></label><label>To<input type="date" aria-label="To date" value={draft.date_to} disabled={saving} onChange={event => changeFilter("date_to", event.target.value)} /></label></>}
+      <div className={styles.filterActions}><button type="button" disabled={saving} onClick={applyFilters}>Apply filters</button><button type="button" disabled={saving} onClick={() => { setDraft(EMPTY_FILTERS); setFilters(EMPTY_FILTERS); setPage(1); setFilterError(""); setMessage(""); }}>Clear filters</button></div>
+      {optionsLoading && <p role="status">Loading villages...</p>}
+      {optionsError && <p role="alert">{optionsError} <button type="button" onClick={() => setOptionsRevision(value => value + 1)}>Retry villages</button></p>}
+      {filterError ? <p role="alert">{filterError}</p> : JSON.stringify(draft) !== JSON.stringify(filters) && <p role="status">Filter changes are not applied yet. Select Apply filters to update the results.</p>}
+    </section>
     {message && <p role="status" className={styles.notice}>{message}</p>}
     {error && <div role="alert" className={styles.error}>{error} {!result && <button type="button" disabled={loading} onClick={() => setRevision(value => value + 1)}>Retry</button>}</div>}
     <div className={styles.tableScroll}>
-      {loading ? <p role="status">Loading ultrasound forms...</p> : result?.rows.length === 0 ? <p role="status">{tab === "pending" ? "No ultrasound forms awaiting review." : "No dating ultrasound images marked yet."}</p> : result && <table className={styles.table}>
+      {loading ? <p role="status">Loading ultrasound forms...</p> : result?.rows.length === 0 ? <p role="status">{filters.q.trim() || filters.locality_code || filters.form_code || filters.period !== "all" ? "No ultrasound forms match the selected filters." : tab === "pending" ? "No ultrasound forms awaiting review." : "No dating ultrasound images marked yet."}</p> : result && <table className={styles.table}>
         <thead><tr>{["Household ID", "Head name", "Individual ID", "Woman name", "Site", "Village code", "Address", "Uploads"].map(label => <th key={label} scope="col">{label}</th>)}</tr></thead>
         <tbody>{result.rows.map(row => <tr key={row.form_response_id}>
           <td>{row.household_id}<span className={styles.badge}>{row.form_code}</span></td><td>{row.head_name || "—"}</td><td>{row.individual_id}</td><td>{row.woman_name}</td><td>{row.site_name} ({row.site_id})</td><td>{row.locality_code}</td><td className={styles.address}>{row.address || "—"}</td>

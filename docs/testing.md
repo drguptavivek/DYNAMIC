@@ -10,6 +10,8 @@ Verify scientist-only navigation/direct routes, current account site and PII/raw
 
 Before an authorized UF manager deployment, apply `deploy/sql/2026-12-01-ultrasound-image-reviews.sql` to add the review table and its attachment-pair unique index. This is additive only; no schema reset, data rewrite, seed or APK rebuild is required.
 
+UF filter checks use the same UI/API test files and both typechecks. Cover combined search/village/form/date filters across both review tabs and multiple pages, literal wildcard searches, case-insensitive names, exact village codes, stable scoped village options, All/Today/Date/Range, inclusive IST boundaries and offline timestamp fallback. Reject invalid, partial or reversed dates. Filtering must retain every image of a matching form, reset pagination on Apply/Clear, preserve applied filters on mark/tab changes, reject stale responses and distinguish no matches from API errors. No schema change or live review marking is required for filter work.
+
 ## Runtime Prerequisites
 
 - Use root Make targets for local services. Do not hand-roll Docker or port-kill commands when a Make target exists.
