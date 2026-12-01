@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm";
-import { check, date, integer, pgTable, text, timestamp, unique } from "drizzle-orm/pg-core";
+import { check, date, integer, pgTable, text, timestamp, unique, uniqueIndex } from "drizzle-orm/pg-core";
 
 export const formAttachments = pgTable(
   "form_attachments",
@@ -25,6 +25,7 @@ export const formAttachments = pgTable(
     created_at: timestamp("created_at", { withTimezone: true }).notNull(),
   },
   (table) => ({
+    responseAttachmentUnique: uniqueIndex("form_attachments_response_attachment_unique").on(table.form_response_id, table.attachment_id),
     imageSequenceCheck: check(
       "form_attachments_image_sequence_check",
       sql`${table.image_sequence} BETWEEN 1 AND 2`,

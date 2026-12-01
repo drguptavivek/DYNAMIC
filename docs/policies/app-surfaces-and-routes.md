@@ -103,7 +103,10 @@ Required admin surfaces:
 | `/children` | Children registered from study pregnancy outcomes; BHQ minors remain in Household Members. Lists child ID, sex, birth date, age, status, locality and mother with scoped access; distinguishes no records from loading errors. |
 | `/masters` | Sites, localities, mapping frame, and study masters. |
 | `/users` | User management and active locality assignment summary. |
+| `/uf-manager` | Scientist-only ultrasound image review for the scientist's own site. |
 | `/field-worker-household-assignment` | Scoped household selection and staff assignment. |
+
+UF manager lists one row per accepted primary PEF/PFF submission with uploaded ultrasound images, not ANC images or UF phone-local file references. Each row shows household ID, head name, individual ID, woman's name, site, village code, address and all uploaded ultrasound images side by side. Images are read through authenticated, scoped endpoints rather than public storage paths. Clicking an image opens a full-viewport viewer with Zoom in, Zoom out, Fit to screen, scrolling and Close/Escape controls; it reuses the authorized image and cannot edit it. A checkbox beneath each image asks the scientist to confirm the woman's name before saving one dating-image selection per submission. A successful selection moves the entire row into UF marked with the chosen image identified. Concurrent conflicting selections must not overwrite the first review. Reviews retain scientist and timestamp separately from immutable submissions; they do not change pregnancy dating or task flow. Submissions without server-uploaded ultrasound images do not appear.
 
 Rules:
 

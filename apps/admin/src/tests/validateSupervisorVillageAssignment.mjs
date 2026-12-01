@@ -81,9 +81,16 @@ resolveStale(fixtures()[2]);await settle();assert(text().includes('Chennai Super
 await choose('Field Supervisor','ch-sup');assert(checkbox('04').props.checked);
 await click('Clear selection');await click('Save village access');assert.equal(writes.at(-1).body.site_id,4);assert.equal(writes.at(-1).body.supervisor_user_id,'ch-sup');
 
+reset();authUser={user_id:'scientist',role:'site_research_scientist',site_id:2,totp_enabled:true};await settle();
+assert.equal(select('Site').props.value,'2');assert.equal(select('Site').props.disabled,true);
+assert(!text(select('Site')).includes('Chennai'),'Scientist only sees own site');
+await choose('Field Supervisor','sup-one');assert(checkbox('20'));assert(checkbox('21'),'All own-site villages can be assigned');
+await click('Select all villages');await click('Save village access');
+assert.deepEqual(writes.at(-1).body,{supervisor_user_id:'sup-one',site_id:2,locality_codes:['20','21']});
+
 reset();authUser={user_id:'s',role:'field_supervisor',site_id:2,totp_enabled:true};await settle();assert.equal(tree.type,'redirect');assert.equal(tree.props.to,'/dashboard');assert.equal(requests.length,0,'Supervisor cannot request assignment-management data');
 const Layout=await bundle('apps/admin/src/components/Layout.tsx');Page=Layout;reset();await settle();assert.deepEqual(nodes().filter(n=>n.type==='a').map(n=>[n.props.href,text(n)]),[['/dashboard','Dashboard']]);
-for(const role of ['central_admin','site_data_manager']){authUser={...authUser,role};dirty=true;await settle();assert(nodes().some(n=>n.type==='a'&&n.props.href==='/supervisor-village-assignment'));}
+for(const role of ['central_admin','site_data_manager','site_research_scientist']){authUser={...authUser,role};dirty=true;await settle();assert(nodes().some(n=>n.type==='a'&&n.props.href==='/supervisor-village-assignment'));}
 const Protected=await bundle('apps/admin/src/components/ProtectedRoute.tsx');Page=Protected;authUser={...authUser,role:'field_supervisor'};
 for(const path of ['/users','/tasks','/form-data-export','/supervisor-village-assignment','/staff-dashboard']){pathname=path;dirty=true;await settle();assert.equal(tree.type,'redirect');assert.equal(tree.props.to,'/dashboard');}
 for(const path of ['/dashboard','/security/totp-setup']){pathname=path;dirty=true;await settle();assert.equal(tree.type,'outlet');}

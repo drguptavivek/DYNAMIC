@@ -10,7 +10,7 @@ type AssignmentOptions = { site_id: number; supervisors: Supervisor[]; localitie
 
 export default function SupervisorVillageAssignmentPage() {
   const { user } = useAuth();
-  return user && ["central_admin", "site_data_manager"].includes(user.role)
+  return user && ["central_admin", "site_data_manager", "site_research_scientist"].includes(user.role)
     ? <AssignmentView key={`${user.user_id}:${user.site_id}`} /> : <Navigate to="/dashboard" replace />;
 }
 

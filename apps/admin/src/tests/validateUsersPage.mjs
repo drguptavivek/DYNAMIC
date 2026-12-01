@@ -190,6 +190,24 @@ assert.deepEqual(rowIds(), returnedUsers.map(user => user.user_id));
 await filter('Device', 'authorized'); await clear(); assert.deepEqual(rowIds(), returnedUsers.map(user => user.user_id));
 assert.ok(!rowIds().includes('bareilly') && !rowIds().includes('central'));
 
+// Security actions mirror scientist own-site management, without sending any mutation.
+function securityDisabled(id) {
+  const row=nodes().find(node=>node.type==='tr'&&node.key===id);
+  assert.ok(row,`Missing account ${id}`);
+  const action=nodes(row).find(node=>node.type==='button'&&text(node)==='Security');
+  assert.ok(action);return action.props.disabled;
+}
+returnedUsers=users;authUser={user_id:'scientist',username:'scientist',role:'site_research_scientist',site_id:2};remount();await settle();
+assert.equal(securityDisabled('future'),false,'Scientist may reset own-site data manager');
+assert.equal(securityDisabled('ballabhgarh'),false,'Scientist may reset own-site worker');
+assert.equal(securityDisabled('bareilly'),true,'Foreign-site worker remains protected');
+assert.equal(securityDisabled('central'),true,'Central account remains protected');
+authUser={...authUser,site_id:null};remount();await settle();assert.equal(securityDisabled('future'),true,'Unallocated scientist cannot reset accounts');
+authUser={...authUser,user_id:'future',site_id:2};remount();await settle();assert.equal(securityDisabled('future'),true,'Self-reset stays disabled');
+authUser={user_id:'manager',username:'manager',role:'site_data_manager',site_id:2};remount();await settle();
+assert.equal(securityDisabled('future'),true,'Site manager cannot reset another manager');
+assert.equal(securityDisabled('ballabhgarh'),false,'Existing site manager worker reset remains available');
+
 failUsers = true; remount(); await settle();
 assert.ok(text().includes('Unable to load users'), 'Load error is shown without crashing');
 assert.deepEqual(writes, [], 'Read-only filter checks cannot mutate accounts');

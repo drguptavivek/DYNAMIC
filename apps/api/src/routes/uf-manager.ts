@@ -1,0 +1,166 @@
+import { Router, Request, Response } from "express";
+import { sql, SQL } from "drizzle-orm";
+import { db } from "../db";
+import { requireAuth } from "../middleware/auth";
+import { DashboardImageError, readDashboardAttachmentImage } from "../lib/dashboardAttachmentImage";
+import { sendError, sendSuccess } from "../lib/errors";
+
+const router = Router();
+type Scientist = { sub: string; site_id: number };
+const validId = (value: unknown): value is string => typeof value === "string" && value.length > 0 && value.length <= 200 && !/[\x00-\x1f/\\]/.test(value);
+
+export function ufManagerPagination(query: Record<string, unknown>) {
+  const parse = (value: unknown, fallback: number, maximum: number) => {
+    if (value === undefined) return fallback;
+    if (typeof value !== "string" || !/^[1-9]\d*$/.test(value) || !Number.isSafeInteger(Number(value)) || Number(value) > maximum) throw new Error("INVALID_PAGINATION");
+    return Number(value);
+  };
+  const page = parse(query.page, 1, 1000000);
+  const page_size = parse(query.page_size, 20, 100);
+  const tab = query.tab === undefined ? "pending" : query.tab;
+  if (tab !== "pending" && tab !== "marked") throw new Error("INVALID_TAB");
+  return { page, page_size, offset: (page - 1) * page_size, tab };
+}
+
+// Recheck the current database actor and capabilities in every query, not just JWT claims.
+export function ufManagerActorSql(actor: Scientist) {
+  return sql`select u.user_id,u.site_id from users u
+    left join data_access_profiles d on d.staff_id=u.staff_id
+    where u.user_id=${actor.sub} and u.active is true and u.role='site_research_scientist'
+      and u.site_id=${actor.site_id}
+      and (d.profile_id is null or (d.can_access_pii is true and d.can_access_raw_crfs is true))`;
+}
+
+/** Only actual uploaded ultrasound images belonging to this exact accepted response/person. */
+export function ufManagerImagesSql(actor: Scientist) {
+  return sql`with actor as (${ufManagerActorSql(actor)})
+    select f.form_response_id,f.form_code,f.household_id,h.household_head_name head_name,
+      m.household_member_id individual_id,m.name woman_name,h.site_id,s.site_name,h.locality_code,h.address,
+      a.attachment_id,a.display_name,a.report_sequence,a.image_sequence,a.ultrasound_date,a.relative_path,a.mime_type
+    from actor join form_responses f on f.site_id=actor.site_id
+    join households h on h.household_id=f.household_id and h.site_id=f.site_id and h.locality_code=f.locality_code
+    join study_sites s on s.site_id=h.site_id
+    join form_attachments a on a.form_response_id=f.form_response_id and a.household_id=f.household_id
+      and a.form_code=f.form_code and a.uploaded_by_user_id=f.submitted_by_user_id
+    left join eligible_women w on w.woman_id=a.woman_id and w.household_id=h.household_id
+      and w.site_id=h.site_id and w.locality_code=h.locality_code
+    join household_members m on m.household_member_id=coalesce(w.household_member_id,a.woman_id)
+      and m.household_id=h.household_id and m.site_id=h.site_id and m.locality_code=h.locality_code
+    where coalesce(f.response_status,'primary')='primary' and
+      ((f.form_code='PEF' and a.question_name='pef_ultrasound_reports') or
+       (f.form_code='PFF' and a.question_name in ('pff_first_ultrasound_report_image','pff_additional_ultrasound_reports')))
+      and (f.subject_id=m.household_member_id or f.subject_id=w.woman_id or exists (
+        select 1 from pregnancies p where p.pregnancy_id=f.subject_id and p.household_id=h.household_id
+          and p.site_id=h.site_id and p.locality_code=h.locality_code
+          and p.household_member_id=m.household_member_id))`;
+}
+
+async function currentScientist(req: Request, res: Response): Promise<Scientist | null> {
+  const user = req.user;
+  if (!user || user.role !== "site_research_scientist" || !Number.isSafeInteger(user.site_id) || Number(user.site_id) < 1) {
+    sendError(res, 403, "FORBIDDEN", "Only scientists can manage their site's ultrasound images");
+    return null;
+  }
+  const actor = { sub: user.sub, site_id: Number(user.site_id) };
+  const result = await db.execute(ufManagerActorSql(actor));
+  if (!result.rows.length) {
+    sendError(res, 403, "FORBIDDEN", "Scientist access is unavailable or has changed; please sign in again");
+    return null;
+  }
+  return actor;
+}
+
+function routeError(error: unknown, res: Response) {
+  if (error instanceof DashboardImageError) {
+    sendError(res, error.status, error.code, error.status === 404 ? "Uploaded image is unavailable" : "This upload cannot be displayed as an image");
+  } else if (error instanceof Error && error.message.startsWith("INVALID_")) {
+    sendError(res, 400, error.message, "Select valid ultrasound review filters");
+  } else {
+    console.error("UF manager error:", error);
+    sendError(res, 500, "INTERNAL_ERROR", "Could not process ultrasound review");
+  }
+}
+
+export function ufManagerListSql(actor: Scientist, paging: ReturnType<typeof ufManagerPagination>) {
+  // Count and page share one snapshot; image aggregation avoids a query per response.
+  return sql`with images as (${ufManagerImagesSql(actor)}), forms as (
+      select i.form_response_id,i.form_code,i.household_id,i.head_name,i.individual_id,i.woman_name,
+        i.site_id,i.site_name,i.locality_code,i.address,r.attachment_id marked_attachment_id,r.marked_at,
+        jsonb_agg(jsonb_build_object('attachment_id',i.attachment_id,'display_name',i.display_name,
+          'report_sequence',i.report_sequence,'image_sequence',i.image_sequence,'ultrasound_date',i.ultrasound_date)
+          order by i.report_sequence,i.image_sequence,i.attachment_id) images
+      from images i left join ultrasound_image_reviews r on r.form_response_id=i.form_response_id
+      group by i.form_response_id,i.form_code,i.household_id,i.head_name,i.individual_id,i.woman_name,
+        i.site_id,i.site_name,i.locality_code,i.address,r.attachment_id,r.marked_at
+    ), filtered as (select * from forms where (${paging.tab}='marked')=(marked_attachment_id is not null)),
+    page_rows as (select * from filtered order by household_id,individual_id,form_response_id limit ${paging.page_size} offset ${paging.offset})
+    select (select count(*)::integer from filtered) total,
+      coalesce((select jsonb_agg(to_jsonb(p) order by p.household_id,p.individual_id,p.form_response_id) from page_rows p),'[]'::jsonb) rows`;
+}
+
+type ReviewExecutor = { execute(query: SQL): Promise<{ rows: Record<string, any>[] }> };
+/** Caller supplies a transaction. Advisory lock + primary key make the first selection final. */
+export async function markUltrasoundImage(tx: ReviewExecutor, actor: Scientist, responseId: string, attachmentId: string) {
+  await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${responseId},0))`);
+  // Keep the actor's site, role and active state stable while this transaction writes.
+  const current = await tx.execute(sql`${ufManagerActorSql(actor)} for share of u`);
+  if (!current.rows.length) return { status: "missing" as const };
+  const allowed = await tx.execute(sql`select attachment_id from (${ufManagerImagesSql(actor)}) i
+    where i.form_response_id=${responseId} and i.attachment_id=${attachmentId}`);
+  if (!allowed.rows.length) return { status: "missing" as const };
+  const inserted = await tx.execute(sql`insert into ultrasound_image_reviews(form_response_id,attachment_id,marked_by_user_id)
+    values (${responseId},${attachmentId},${actor.sub}) on conflict(form_response_id) do nothing
+    returning attachment_id,marked_at`);
+  const review = inserted.rows[0] ?? (await tx.execute(sql`select attachment_id,marked_at from ultrasound_image_reviews where form_response_id=${responseId}`)).rows[0];
+  if (!review || review.attachment_id !== attachmentId) return { status: "conflict" as const };
+  return { status: "marked" as const, marked_at: review.marked_at };
+}
+
+router.get("/", requireAuth, async (req, res) => {
+  res.setHeader("Cache-Control", "no-store");
+  try {
+    const paging = ufManagerPagination(req.query);
+    const actor = await currentScientist(req, res);
+    if (!actor) return;
+    const result = await db.execute(ufManagerListSql(actor, paging));
+    const data = result.rows[0] as { total: number; rows: unknown[] } | undefined;
+    const total = Number(data?.total ?? 0);
+    sendSuccess(res, { rows: data?.rows ?? [], page: paging.page, total, total_pages: Math.max(1, Math.ceil(total / paging.page_size)) });
+  } catch (error) { routeError(error, res); }
+});
+
+router.get("/attachments/:id", requireAuth, async (req, res) => {
+  res.setHeader("Cache-Control", "no-store");
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  try {
+    const actor = await currentScientist(req, res);
+    if (!actor) return;
+    if (!validId(req.params.id)) { sendError(res, 404, "IMAGE_NOT_FOUND", "Image not found"); return; }
+    const result = await db.execute(sql`select i.relative_path,i.mime_type from (${ufManagerImagesSql(actor)}) i where i.attachment_id=${req.params.id}`);
+    const row = result.rows[0] as { relative_path: string; mime_type: string } | undefined;
+    if (!row) { sendError(res, 404, "IMAGE_NOT_FOUND", "Image not found"); return; }
+    const image = await readDashboardAttachmentImage(row.relative_path, row.mime_type);
+    res.setHeader("Content-Type", image.mime);
+    res.setHeader("Content-Length", image.bytes.length);
+    res.send(image.bytes);
+  } catch (error) { routeError(error, res); }
+});
+
+router.post("/:responseId/mark", requireAuth, async (req, res) => {
+  res.setHeader("Cache-Control", "no-store");
+  try {
+    const actor = await currentScientist(req, res);
+    if (!actor) return;
+    if (!validId(req.params.responseId) || !validId(req.body?.attachment_id)) {
+      sendError(res, 400, "INVALID_REVIEW", "Select a valid ultrasound image"); return;
+    }
+    const responseId = req.params.responseId;
+    const attachmentId = req.body.attachment_id;
+    const outcome = await db.transaction(tx => markUltrasoundImage(tx, actor, responseId, attachmentId));
+    if (outcome.status === "missing") { sendError(res, 404, "IMAGE_NOT_FOUND", "Image not found for this form"); return; }
+    if (outcome.status === "conflict") { sendError(res, 409, "ALREADY_MARKED", "A dating ultrasound image has already been selected for this form; refresh the marked tab"); return; }
+    sendSuccess(res, { form_response_id: responseId, marked_attachment_id: attachmentId, marked_at: outcome.marked_at });
+  } catch (error) { routeError(error, res); }
+});
+
+export default router;

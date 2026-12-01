@@ -344,8 +344,10 @@ export default function UsersPage() {
       return ["us_collaborator", "site_investigator", "site_research_scientist", "site_data_manager"].includes(target.role);
     }
     return (currentUser.role === "site_data_manager" || currentUser.role === "site_research_scientist") &&
+      currentUser.site_id != null &&
       target.site_id === currentUser.site_id &&
-      (target.role === "field_worker" || target.role === "field_supervisor");
+      (target.role === "field_worker" || target.role === "field_supervisor" ||
+        (currentUser.role === "site_research_scientist" && target.role === "site_data_manager"));
   }
 
   async function handleStatusToggle(target: User) {

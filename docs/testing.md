@@ -2,6 +2,14 @@
 
 Use the smallest relevant verification set for the files changed. This document records the detailed command order; `AGENTS.md` only points here.
 
+## UF Manager
+
+Run `node apps/admin/src/tests/validateUfManager.mjs`, `node apps/admin/src/tests/validateSupervisorVillageAssignment.mjs`, `node apps/admin/src/tests/validateUsersPage.mjs`, the API `src/routes/uf-manager.test.ts`, `src/routes/supervisor-village-assignments.test.ts` and `src/routes/users.scientist-management.test.ts` through `tsx --test`, and both typechecks. The UF PostgreSQL test requires `UF_MANAGER_TEST_DATABASE_URL` pointing to a disposable localhost database: it creates an isolated schema, applies the additive review SQL twice and removes only its own fixture schema. Never target AWS or reset/seed an existing application database.
+
+Verify scientist-only navigation/direct routes, current account site and PII/raw-CRF capability checks, all own-site villages, private image reads, exclusion of ANC/foreign/duplicate/mismatched uploads, three or more ultrasound images in one row, pagination, named confirmation/cancel, failed-save preservation, first-selection concurrency and idempotence, marked-tab transfer, stale request rejection and blob URL cleanup. Check the full-viewport viewer's zoom bounds, fit reset, scroll access, Escape/Close and restored focus, including portrait images and closing before blob disposal. Inspect desktop and narrow-screen table scrolling. Scientist management checks cover own-site supervisor village assignment and Site Data Manager security reset, with foreign/missing/stale-site denial and unchanged Site Data Manager limits. Review metadata must not change saved answers, EDD or tasks.
+
+Before an authorized UF manager deployment, apply `deploy/sql/2026-12-01-ultrasound-image-reviews.sql` to add the review table and its attachment-pair unique index. This is additive only; no schema reset, data rewrite, seed or APK rebuild is required.
+
 ## Runtime Prerequisites
 
 - Use root Make targets for local services. Do not hand-roll Docker or port-kill commands when a Make target exists.

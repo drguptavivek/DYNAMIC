@@ -704,10 +704,18 @@ router.post(
       }
       const actorRole = req.user!.role as UserRole;
       const targetRole = target.role as UserRole;
+      if (actorRole === "site_research_scientist") {
+        const [actor] = await db.select().from(schema.users).where(eq(schema.users.user_id, req.user!.sub)).limit(1);
+        if (!actor?.active || actor.role !== actorRole || actor.site_id == null || actor.site_id !== req.user!.site_id) {
+          sendError(res, 403, "INSUFFICIENT_PERMISSIONS", "Your site administration access has changed; sign in again"); return;
+        }
+      }
       const allowed =
         (actorRole === "central_admin" && roleRank[targetRole] < roleRank[actorRole]) ||
         ((actorRole === "site_data_manager" || actorRole === "site_research_scientist") &&
-          ["field_worker", "field_supervisor"].includes(targetRole) && target.site_id === req.user!.site_id) ||
+          req.user!.site_id != null && target.site_id === req.user!.site_id &&
+          (["field_worker", "field_supervisor"].includes(targetRole) ||
+            (actorRole === "site_research_scientist" && targetRole === "site_data_manager"))) ||
         (actorRole === "central_data_manager" && ["us_collaborator", "site_investigator", "site_research_scientist", "site_data_manager"].includes(targetRole));
       if (!allowed) { sendError(res, 403, "INSUFFICIENT_PERMISSIONS", "You cannot reset this account"); return; }
       const updateData: Record<string, unknown> = {

@@ -9,13 +9,17 @@ import { getHouseholdAssignmentLocalities } from "../lib/householdAssignmentScop
 import { areaActive, assignmentDate } from "../lib/supervisorVillageAssignments";
 
 const router = Router();
-router.use(requireRole("central_admin", "site_data_manager"));
+router.use(requireRole("central_admin", "site_data_manager", "site_research_scientist"));
 const siteSchema = z.coerce.number().int().positive();
 const saveSchema = z.object({ supervisor_user_id: z.string().min(1), site_id: siteSchema,
   locality_codes: z.array(z.string().trim().min(1)).max(10000) });
 
 async function manageableLocalities(user: JwtPayload, siteId: number) {
-  if (user.role === "site_data_manager" && user.site_id !== siteId) return null;
+  if (["site_data_manager", "site_research_scientist"].includes(user.role) && user.site_id !== siteId) return null;
+  if (user.role === "site_research_scientist") {
+    const [actor] = await db.select().from(schema.users).where(eq(schema.users.user_id, user.sub)).limit(1);
+    if (!actor?.active || actor.role !== user.role || actor.site_id !== siteId) return null;
+  }
   const allowed = await getHouseholdAssignmentLocalities(user);
   const localities = await db.select({ locality_code: schema.studyLocalities.locality_code,
     locality_name: schema.studyLocalities.locality_name }).from(schema.studyLocalities)
