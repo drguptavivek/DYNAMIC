@@ -6,7 +6,7 @@ import { DashboardImageError, readDashboardAttachmentImage } from "../lib/dashbo
 import { sendError, sendSuccess } from "../lib/errors";
 
 type ImageManagerKind = "ultrasound" | "anc";
-type Scientist = { sub: string; site_id: number };
+type ImageManagerActor = { sub: string; site_id: number | null; role?: "central_admin" | "site_research_scientist" };
 const validId = (value: unknown): value is string => typeof value === "string" && value.length > 0 && value.length <= 200 && !/[\x00-\x1f/\\]/.test(value);
 
 export function ufManagerPagination(query: Record<string, unknown>) {
@@ -46,16 +46,24 @@ export function ufManagerFilters(query: Record<string, unknown>) {
 }
 
 // Recheck the current database actor and capabilities in every query, not just JWT claims.
-export function ufManagerActorSql(actor: Scientist) {
-  return sql`select u.user_id,u.site_id from users u
+export function ufManagerActorSql(actor: ImageManagerActor) {
+  return sql`select u.user_id,u.site_id,u.role from users u
     left join data_access_profiles d on d.staff_id=u.staff_id
-    where u.user_id=${actor.sub} and u.active is true and u.role='site_research_scientist'
-      and u.site_id=${actor.site_id}
-      and (d.profile_id is null or (d.can_access_pii is true and d.can_access_raw_crfs is true))`;
+    where u.user_id=${actor.sub} and u.active is true and u.role=${actor.role ?? 'site_research_scientist'}
+      and (u.role='central_admin' or (u.role='site_research_scientist' and u.site_id=${actor.site_id}
+        and (d.profile_id is null or (d.can_access_pii is true and d.can_access_raw_crfs is true))))`;
+}
+
+// Site scientists follow current village allocations; central admin keeps study-wide access.
+function imageManagerVillageSql(alias: "h" | "l") {
+  return sql`(actor.role='central_admin' or exists(select 1 from user_area_assignments a
+    where a.user_id=actor.user_id and a.role=actor.role and a.site_id=${sql.raw(alias)}.site_id and a.locality_code=${sql.raw(alias)}.locality_code
+      and (a.active_from is null or a.active_from<=(now() at time zone 'Asia/Kolkata')::date)
+      and (a.active_to is null or a.active_to>=(now() at time zone 'Asia/Kolkata')::date)))`;
 }
 
 /** Server-selected image category, belonging to this exact accepted response/person. */
-export function ufManagerImagesSql(actor: Scientist, kind: ImageManagerKind = "ultrasound") {
+export function ufManagerImagesSql(actor: ImageManagerActor, kind: ImageManagerKind = "ultrasound") {
   const fields = kind === "anc"
     ? sql`((f.form_code='PEF' and a.question_name='pef_anc_card_image') or (f.form_code='PFF' and a.question_name='pff_anc_card_image'))`
     : sql`((f.form_code='PEF' and a.question_name='pef_ultrasound_reports') or
@@ -65,7 +73,7 @@ export function ufManagerImagesSql(actor: Scientist, kind: ImageManagerKind = "u
       m.household_member_id individual_id,m.name woman_name,h.site_id,s.site_name,h.locality_code,h.address,
       a.attachment_id,a.display_name,a.report_sequence,a.image_sequence,a.ultrasound_date,a.relative_path,a.mime_type,
       coalesce(f.created_offline_at,f.synced_at,f.created_at) submitted_at
-    from actor join form_responses f on f.site_id=actor.site_id
+    from actor join form_responses f on (actor.role='central_admin' or f.site_id=actor.site_id)
     join households h on h.household_id=f.household_id and h.site_id=f.site_id and h.locality_code=f.locality_code
     join study_sites s on s.site_id=h.site_id
     join form_attachments a on a.form_response_id=f.form_response_id and a.household_id=f.household_id
@@ -74,7 +82,7 @@ export function ufManagerImagesSql(actor: Scientist, kind: ImageManagerKind = "u
       and w.site_id=h.site_id and w.locality_code=h.locality_code
     join household_members m on m.household_member_id=coalesce(w.household_member_id,a.woman_id)
       and m.household_id=h.household_id and m.site_id=h.site_id and m.locality_code=h.locality_code
-    where coalesce(f.response_status,'primary')='primary' and
+    where ${imageManagerVillageSql('h')} and coalesce(f.response_status,'primary')='primary' and
       ${fields}
       and (f.subject_id=m.household_member_id or f.subject_id=w.woman_id or exists (
         select 1 from pregnancies p where p.pregnancy_id=f.subject_id and p.household_id=h.household_id
@@ -82,16 +90,17 @@ export function ufManagerImagesSql(actor: Scientist, kind: ImageManagerKind = "u
           and p.household_member_id=m.household_member_id))`;
 }
 
-async function currentScientist(req: Request, res: Response): Promise<Scientist | null> {
+async function currentImageManager(req: Request, res: Response): Promise<ImageManagerActor | null> {
   const user = req.user;
-  if (!user || user.role !== "site_research_scientist" || !Number.isSafeInteger(user.site_id) || Number(user.site_id) < 1) {
-    sendError(res, 403, "FORBIDDEN", "Only scientists can access their site's uploaded images");
+  if (!user || (user.role !== "central_admin" && user.role !== "site_research_scientist") ||
+    (user.role === "site_research_scientist" && (!Number.isSafeInteger(user.site_id) || Number(user.site_id) < 1))) {
+    sendError(res, 403, "FORBIDDEN", "Only central admins and site scientists can access uploaded images");
     return null;
   }
-  const actor = { sub: user.sub, site_id: Number(user.site_id) };
+  const actor: ImageManagerActor = { sub: user.sub, site_id: user.site_id ?? null, role: user.role };
   const result = await db.execute(ufManagerActorSql(actor));
   if (!result.rows.length) {
-    sendError(res, 403, "FORBIDDEN", "Scientist access is unavailable or has changed; please sign in again");
+    sendError(res, 403, "FORBIDDEN", "Image manager access is unavailable or has changed; please sign in again");
     return null;
   }
   return actor;
@@ -108,13 +117,17 @@ function routeError(error: unknown, res: Response) {
   }
 }
 
-export function ufManagerOptionsSql(actor: Scientist) {
+export function ufManagerOptionsSql(actor: ImageManagerActor) {
   return sql`with actor as (${ufManagerActorSql(actor)})
-    select l.locality_code,l.locality_name from actor join study_localities l on l.site_id=actor.site_id
-    order by l.locality_code,l.locality_name`;
+    select l.locality_code,string_agg(case when actor.role='central_admin'
+      then concat(s.site_name,' - ',l.locality_name) else l.locality_name end,' / ' order by l.site_id,l.locality_name) locality_name from actor
+    join study_localities l on (actor.role='central_admin' or l.site_id=actor.site_id)
+    join study_sites s on s.site_id=l.site_id
+    where ${imageManagerVillageSql('l')}
+    group by l.locality_code order by l.locality_code`;
 }
 
-export function ufManagerListSql(actor: Scientist, paging: ReturnType<typeof ufManagerPagination>, filters = ufManagerFilters({}), kind: ImageManagerKind = "ultrasound") {
+export function ufManagerListSql(actor: ImageManagerActor, paging: ReturnType<typeof ufManagerPagination>, filters = ufManagerFilters({}), kind: ImageManagerKind = "ultrasound") {
   const reviewColumns = kind === "anc" ? sql`null::text marked_attachment_id,null::timestamptz marked_at` : sql`r.attachment_id marked_attachment_id,r.marked_at`;
   const reviewJoin = kind === "anc" ? sql`` : sql`left join ultrasound_image_reviews r on r.form_response_id=i.form_response_id`;
   const reviewGroup = kind === "anc" ? sql`` : sql`,r.attachment_id,r.marked_at`;
@@ -142,7 +155,7 @@ export function ufManagerListSql(actor: Scientist, paging: ReturnType<typeof ufM
 
 type ReviewExecutor = { execute(query: SQL): Promise<{ rows: Record<string, any>[] }> };
 /** Caller supplies a transaction. Advisory lock + primary key make the first selection final. */
-export async function markUltrasoundImage(tx: ReviewExecutor, actor: Scientist, responseId: string, attachmentId: string) {
+export async function markUltrasoundImage(tx: ReviewExecutor, actor: ImageManagerActor, responseId: string, attachmentId: string) {
   await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${responseId},0))`);
   // Keep the actor's site, role and active state stable while this transaction writes.
   const current = await tx.execute(sql`${ufManagerActorSql(actor)} for share of u`);
@@ -165,7 +178,7 @@ router.get("/", requireAuth, async (req, res) => {
   try {
     const paging = ufManagerPagination(req.query);
     const filters = ufManagerFilters(req.query);
-    const actor = await currentScientist(req, res);
+    const actor = await currentImageManager(req, res);
     if (!actor) return;
     const result = await db.execute(ufManagerListSql(actor, paging, filters, kind));
     const data = result.rows[0] as { total: number; rows: unknown[] } | undefined;
@@ -177,7 +190,7 @@ router.get("/", requireAuth, async (req, res) => {
 router.get("/options", requireAuth, async (req, res) => {
   res.setHeader("Cache-Control", "no-store");
   try {
-    const actor = await currentScientist(req, res);
+    const actor = await currentImageManager(req, res);
     if (!actor) return;
     const result = await db.execute(ufManagerOptionsSql(actor));
     sendSuccess(res, { localities: result.rows });
@@ -188,7 +201,7 @@ router.get("/attachments/:id", requireAuth, async (req, res) => {
   res.setHeader("Cache-Control", "no-store");
   res.setHeader("X-Content-Type-Options", "nosniff");
   try {
-    const actor = await currentScientist(req, res);
+    const actor = await currentImageManager(req, res);
     if (!actor) return;
     if (!validId(req.params.id)) { sendError(res, 404, "IMAGE_NOT_FOUND", "Image not found"); return; }
     const result = await db.execute(sql`select i.relative_path,i.mime_type from (${ufManagerImagesSql(actor,kind)}) i where i.attachment_id=${req.params.id}`);
@@ -204,7 +217,7 @@ router.get("/attachments/:id", requireAuth, async (req, res) => {
 if (kind === "ultrasound") router.post("/:responseId/mark", requireAuth, async (req, res) => {
   res.setHeader("Cache-Control", "no-store");
   try {
-    const actor = await currentScientist(req, res);
+    const actor = await currentImageManager(req, res);
     if (!actor) return;
     if (!validId(req.params.responseId) || !validId(req.body?.attachment_id)) {
       sendError(res, 400, "INVALID_REVIEW", "Select a valid ultrasound image"); return;

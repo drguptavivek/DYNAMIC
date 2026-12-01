@@ -15,8 +15,8 @@ const todayIst = () => new Date(Date.now() + 330 * 60 * 1000).toISOString().slic
 
 export default function UfManagerPage({ kind = "ultrasound" }: { kind?: "ultrasound" | "anc" } = {}) {
   const { user } = useAuth();
-  return user?.role === "site_research_scientist"
-    ? <Manager kind={kind} key={`${user.user_id}:${user.site_id}:${kind}`} /> : <Navigate to="/dashboard" replace />;
+  return user?.role === "central_admin" || user?.role === "site_research_scientist"
+    ? <Manager kind={kind} key={`${user.user_id}:${user.role}:${user.site_id}:${kind}`} /> : <Navigate to="/dashboard" replace />;
 }
 
 function Manager({ kind }: { kind: "ultrasound" | "anc" }) {

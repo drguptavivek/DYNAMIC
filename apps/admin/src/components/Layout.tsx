@@ -41,7 +41,7 @@ export default function Layout() {
     { path: "/eligible-women", label: "Eligible Women" },
     { path: "/eligible-pregnancy-tracking", label: "Eligible for Pregnancy Tracking" },
     { path: "/pregnant-women", label: "Pregnant Women" },
-    ...(user?.role === "site_research_scientist" ? [{ path: "/uf-manager", label: "UF manager" }, { path: "/anc-images", label: "ANC images" }] : []),
+    ...(isAdmin ? [{ path: "/uf-manager", label: "UF manager" }, { path: "/anc-images", label: "ANC images" }] : []),
     { path: "/children", label: "Children" },
     { path: "/masters", label: "Study Masters" },
     ...(isAdmin ? [{ path: "/users", label: "Users" }] : []),
