@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type PointerEvent } from "react";
 import { Navigate } from "react-router-dom";
 import { api } from "../lib/api";
 import { useAuth } from "../lib/auth-context";
@@ -38,6 +38,9 @@ function Manager() {
   const [optionsError, setOptionsError] = useState("");
   const [optionsRevision, setOptionsRevision] = useState(0);
   const [viewer, setViewer] = useState<{ url: string; name: string; zoom: number | null } | null>(null);
+  const [handTool, setHandTool] = useState(true);
+  const [dragging, setDragging] = useState(false);
+  const dragRef = useRef<{ canvas: HTMLDivElement; pointerId: number; x: number; y: number; left: number; top: number } | null>(null);
   const viewerRef = useRef<HTMLDivElement | null>(null);
   const closeRef = useRef<HTMLButtonElement | null>(null);
   const savingRef = useRef(false);
@@ -93,6 +96,37 @@ function Manager() {
   }, [result, imageRevision]);
 
   const viewerUrl = viewer?.url;
+  const handActive = handTool && (viewer?.zoom ?? 100) > 100;
+  function endDrag(pointerId?: number) {
+    const drag = dragRef.current;
+    if (!drag || pointerId !== undefined && pointerId !== drag.pointerId) return;
+    dragRef.current = null; setDragging(false);
+    if (drag.canvas.hasPointerCapture(drag.pointerId)) drag.canvas.releasePointerCapture(drag.pointerId);
+  }
+  useEffect(() => {
+    endDrag(); setDragging(false);
+    return () => {
+      const drag = dragRef.current;
+      dragRef.current = null;
+      if (drag?.canvas.hasPointerCapture(drag.pointerId)) drag.canvas.releasePointerCapture(drag.pointerId);
+    };
+  }, [viewerUrl, viewer?.zoom, handTool]);
+  function startDrag(event: PointerEvent<HTMLDivElement>) {
+    const canvas = event.currentTarget;
+    if (!handActive || dragRef.current || !event.isPrimary || event.button !== 0 || canvas.scrollWidth <= canvas.clientWidth && canvas.scrollHeight <= canvas.clientHeight) return;
+    const bounds = canvas.getBoundingClientRect();
+    if (event.clientX - bounds.left >= canvas.clientWidth || event.clientY - bounds.top >= canvas.clientHeight) return;
+    event.preventDefault(); canvas.focus(); canvas.setPointerCapture(event.pointerId);
+    dragRef.current = { canvas, pointerId: event.pointerId, x: event.clientX, y: event.clientY, left: canvas.scrollLeft, top: canvas.scrollTop };
+    setDragging(true);
+  }
+  function moveDrag(event: PointerEvent<HTMLDivElement>) {
+    const drag = dragRef.current;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    event.preventDefault();
+    drag.canvas.scrollLeft = drag.left - (event.clientX - drag.x);
+    drag.canvas.scrollTop = drag.top - (event.clientY - drag.y);
+  }
   useEffect(() => {
     if (!viewerUrl) return;
     const previousFocus = document.activeElement;
@@ -181,9 +215,10 @@ function Manager() {
         <span aria-live="polite">{viewer.zoom === null ? "Fit" : `${viewer.zoom}%`}</span>
         <button type="button" disabled={viewer.zoom === 400} onClick={() => setViewer(current => current && ({ ...current, zoom: Math.min(400, (current.zoom ?? 100) + 25) }))}>Zoom in</button>
         <button type="button" onClick={() => setViewer(current => current && ({ ...current, zoom: null }))}>Fit to screen</button>
+        <button type="button" aria-pressed={handTool} disabled={(viewer.zoom ?? 100) <= 100} onClick={() => setHandTool(value => !value)}>Hand tool</button>
         <button ref={closeRef} type="button" onClick={() => setViewer(null)}>Close image</button>
       </div></div>
-      <div className={styles.viewerCanvas} tabIndex={0} aria-label="Ultrasound image; scroll to inspect when zoomed"><div className={styles.viewerImageFrame} style={{ width: `${viewer.zoom ?? 100}%`, height: `${viewer.zoom ?? 100}%` }}><img src={viewer.url} alt={viewer.name} /></div></div>
+      <div className={`${styles.viewerCanvas} ${handActive ? dragging ? styles.grabbing : styles.grab : ""}`} style={{ touchAction: handActive ? "none" : "auto" }} tabIndex={0} aria-label="Ultrasound image; scroll or use the hand tool to inspect when zoomed" onPointerDown={startDrag} onPointerMove={moveDrag} onPointerUp={event => endDrag(event.pointerId)} onPointerCancel={event => endDrag(event.pointerId)} onLostPointerCapture={event => endDrag(event.pointerId)}><div className={styles.viewerImageFrame} style={{ width: `${viewer.zoom ?? 100}%`, height: `${viewer.zoom ?? 100}%` }}><img draggable={false} src={viewer.url} alt={viewer.name} /></div></div>
     </div>}
   </div>;
 }

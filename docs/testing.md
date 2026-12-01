@@ -12,6 +12,8 @@ Before an authorized UF manager deployment, apply `deploy/sql/2026-12-01-ultraso
 
 UF filter checks use the same UI/API test files and both typechecks. Cover combined search/village/form/date filters across both review tabs and multiple pages, literal wildcard searches, case-insensitive names, exact village codes, stable scoped village options, All/Today/Date/Range, inclusive IST boundaries and offline timestamp fallback. Reject invalid, partial or reversed dates. Filtering must retain every image of a matching form, reset pagination on Apply/Clear, preserve applied filters on mark/tab changes, reject stale responses and distinguish no matches from API errors. No schema change or live review marking is required for filter work.
 
+UF Hand tool changes need the UF UI validator and admin typecheck only. Verify two-axis pointer drag after zoom, capture/release, ignored secondary or mismatched pointers, cancel/lost-capture cleanup, tool-off/native scrolling, Fit/zoom/close/image-change cleanup, and disabled native image dragging. Preserve filter, confirmation and fullscreen regression coverage; no API or database changes are involved.
+
 ## Runtime Prerequisites
 
 - Use root Make targets for local services. Do not hand-roll Docker or port-kill commands when a Make target exists.

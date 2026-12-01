@@ -110,6 +110,8 @@ UF manager lists one row per accepted primary PEF/PFF submission with uploaded u
 
 Both UF tabs support combined search (household/individual IDs, head/woman names and address), village, source form (PEF/PFF), and submission period (All by default, Today, Date, inclusive From/To range in IST). Filters apply before counting and pagination on the server and retain all images of a matching form. Submission date uses recorded offline submission time, then server sync/creation time; it is distinct from the ultrasound report date beside an image. Village choices remain restricted to the scientist's current site and do not disappear when other filters narrow the list. Apply/Clear resets pagination, while switching review tabs or marking a report preserves applied filters. Filtering grants no broader image or review access and never changes study data.
 
+The UF fullscreen viewer includes a Hand tool for dragging enlarged images horizontally and vertically. It shows grab/grabbing cursors and supports mouse, pen and single-touch pointers. Turning the tool off restores ordinary scrolling; Fit, closing or changing the image ends any drag. Panning changes only the viewing position, never the stored image or dating selection.
+
 Rules:
 
 - Admin lists are backend-driven.
