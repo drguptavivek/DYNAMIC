@@ -29,6 +29,9 @@ export function ufManagerFilters(query: Record<string, unknown>) {
     if (typeof value !== "string" || value.trim().length > maximum || /[\x00-\x1f]/.test(value)) throw new Error("INVALID_FILTER");
     return value.trim() || undefined;
   };
+  const requestedSite = query.site_id;
+  if (requestedSite !== undefined && (typeof requestedSite !== "string" || !/^[1-9]\d*$/.test(requestedSite) || !Number.isSafeInteger(Number(requestedSite)))) throw new Error("INVALID_SITE");
+  const site_id = requestedSite === undefined ? undefined : Number(requestedSite);
   const q = text("q", 150);
   const locality_code = text("locality_code", 100);
   const form_code = text("form_code", 3);
@@ -42,7 +45,7 @@ export function ufManagerFilters(query: Record<string, unknown>) {
   };
   const singleDate = date("date"), from = date("date_from"), to = date("date_to");
   if ((singleDate && (from || to)) || Boolean(from) !== Boolean(to) || (from && to && from > to)) throw new Error("INVALID_DATE_RANGE");
-  return { q, locality_code, form_code, date_from: singleDate ?? from, date_to: singleDate ?? to };
+  return { q, site_id, locality_code, form_code, date_from: singleDate ?? from, date_to: singleDate ?? to };
 }
 
 // Recheck the current database actor and capabilities in every query, not just JWT claims.
@@ -119,12 +122,11 @@ function routeError(error: unknown, res: Response) {
 
 export function ufManagerOptionsSql(actor: ImageManagerActor) {
   return sql`with actor as (${ufManagerActorSql(actor)})
-    select l.locality_code,string_agg(case when actor.role='central_admin'
-      then concat(s.site_name,' - ',l.locality_name) else l.locality_name end,' / ' order by l.site_id,l.locality_name) locality_name from actor
+    select l.site_id,s.site_name,l.locality_code,l.locality_name from actor
     join study_localities l on (actor.role='central_admin' or l.site_id=actor.site_id)
     join study_sites s on s.site_id=l.site_id
     where ${imageManagerVillageSql('l')}
-    group by l.locality_code order by l.locality_code`;
+    order by l.site_id,l.locality_code,l.locality_name`;
 }
 
 export function ufManagerListSql(actor: ImageManagerActor, paging: ReturnType<typeof ufManagerPagination>, filters = ufManagerFilters({}), kind: ImageManagerKind = "ultrasound") {
@@ -143,6 +145,7 @@ export function ufManagerListSql(actor: ImageManagerActor, paging: ReturnType<ty
       group by i.form_response_id,i.form_code,i.household_id,i.head_name,i.individual_id,i.woman_name,
         i.site_id,i.site_name,i.locality_code,i.address,i.submitted_at${reviewGroup}
     ), filtered as (select * from forms where ${reviewFilter}
+      and (${filters.site_id ?? null}::bigint is null or site_id=${filters.site_id ?? null}::bigint)
       and (${filters.q ?? null}::text is null or position(lower(${filters.q ?? null}::text) in lower(concat_ws(' ',household_id,individual_id,head_name,woman_name,address)))>0)
       and (${filters.locality_code ?? null}::text is null or locality_code=${filters.locality_code ?? null})
       and (${filters.form_code ?? null}::text is null or form_code=${filters.form_code ?? null})
@@ -193,7 +196,8 @@ router.get("/options", requireAuth, async (req, res) => {
     const actor = await currentImageManager(req, res);
     if (!actor) return;
     const result = await db.execute(ufManagerOptionsSql(actor));
-    sendSuccess(res, { localities: result.rows });
+    const sites = [...new Map(result.rows.map(row => [row.site_id, {site_id: row.site_id, site_name: row.site_name}])).values()];
+    sendSuccess(res, { sites, localities: result.rows });
   } catch (error) { routeError(error, res); }
 });
 

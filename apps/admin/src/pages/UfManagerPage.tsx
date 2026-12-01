@@ -8,8 +8,8 @@ type Upload = { attachment_id: string; display_name: string; report_sequence: nu
 type Row = { form_response_id: string; form_code: string; household_id: string; head_name: string | null; individual_id: string; woman_name: string; site_id: number; site_name: string; locality_code: string; address: string | null; marked_attachment_id: string | null; marked_at: string | null; images: Upload[] };
 type Result = { rows: Row[]; page: number; total: number; total_pages: number };
 type ImageState = { url?: string; error?: string };
-type Filters = { q: string; locality_code: string; form_code: string; period: "all" | "today" | "date" | "range"; date: string; date_from: string; date_to: string };
-const EMPTY_FILTERS: Filters = { q: "", locality_code: "", form_code: "", period: "all", date: "", date_from: "", date_to: "" };
+type Filters = { q: string; site_id: string; locality_code: string; form_code: string; period: "all" | "today" | "date" | "range"; date: string; date_from: string; date_to: string };
+const EMPTY_FILTERS: Filters = { q: "", site_id: "", locality_code: "", form_code: "", period: "all", date: "", date_from: "", date_to: "" };
 const validDate = (value: string) => /^\d{4}-\d{2}-\d{2}$/.test(value) && Number.isFinite(Date.parse(`${value}T00:00:00Z`)) && new Date(`${value}T00:00:00Z`).toISOString().slice(0, 10) === value;
 const todayIst = () => new Date(Date.now() + 330 * 60 * 1000).toISOString().slice(0, 10);
 
@@ -20,6 +20,8 @@ export default function UfManagerPage({ kind = "ultrasound" }: { kind?: "ultraso
 }
 
 function Manager({ kind }: { kind: "ultrasound" | "anc" }) {
+  const { user } = useAuth();
+  const centralAdmin = user?.role === "central_admin";
   const anc = kind === "anc";
   const apiBase = anc ? "/anc-images" : "/uf-manager";
   const imageKind = anc ? "ANC" : "Ultrasound";
@@ -36,7 +38,8 @@ function Manager({ kind }: { kind: "ultrasound" | "anc" }) {
   const [draft, setDraft] = useState<Filters>(EMPTY_FILTERS);
   const [filters, setFilters] = useState<Filters>(EMPTY_FILTERS);
   const [filterError, setFilterError] = useState("");
-  const [localities, setLocalities] = useState<{ locality_code: string; locality_name: string }[]>([]);
+  const [localities, setLocalities] = useState<{ site_id: number; site_name: string; locality_code: string; locality_name: string }[]>([]);
+  const [sites, setSites] = useState<{ site_id: number; site_name: string }[]>([]);
   const [optionsLoading, setOptionsLoading] = useState(true);
   const [optionsError, setOptionsError] = useState("");
   const [optionsRevision, setOptionsRevision] = useState(0);
@@ -52,8 +55,8 @@ function Manager({ kind }: { kind: "ultrasound" | "anc" }) {
   useEffect(() => {
     let cancelled = false;
     setOptionsLoading(true); setOptionsError("");
-    api.get<{ localities: typeof localities }>(`${apiBase}/options`).then(data => {
-      if (!cancelled) setLocalities(data.localities);
+    api.get<{ sites: typeof sites; localities: typeof localities }>(`${apiBase}/options`).then(data => {
+      if (!cancelled) { setLocalities(data.localities); setSites(data.sites || []); }
     }).catch(reason => {
       if (!cancelled) setOptionsError(reason instanceof Error ? reason.message : "Could not load village filters.");
     }).finally(() => { if (!cancelled) setOptionsLoading(false); });
@@ -66,6 +69,7 @@ function Manager({ kind }: { kind: "ultrasound" | "anc" }) {
     const params = new URLSearchParams({ tab, page: String(page), page_size: "20" });
     if (anc) params.delete("tab");
     if (filters.q.trim()) params.set("q", filters.q.trim());
+    if (centralAdmin && filters.site_id) params.set("site_id", filters.site_id);
     if (filters.locality_code) params.set("locality_code", filters.locality_code);
     if (filters.form_code) params.set("form_code", filters.form_code);
     if (filters.period === "today") params.set("date", todayIst());
@@ -81,7 +85,7 @@ function Manager({ kind }: { kind: "ultrasound" | "anc" }) {
       if (id === requestId.current) setError(reason instanceof Error ? reason.message : `Could not load ${imageKind.toLowerCase()} forms.`);
     }).finally(() => { if (id === requestId.current) setLoading(false); });
     return () => { requestId.current++; };
-  }, [tab, page, revision, filters, apiBase, anc, imageKind]);
+  }, [tab, page, revision, filters, apiBase, anc, imageKind, centralAdmin]);
 
   useEffect(() => {
     let cancelled = false;
@@ -168,12 +172,20 @@ function Manager({ kind }: { kind: "ultrasound" | "anc" }) {
   }
 
   function changeFilter<K extends keyof Filters>(key: K, value: Filters[K]) {
-    setFilterError(""); setDraft(current => ({ ...current, [key]: value }));
+    setFilterError(""); setDraft(current => ({ ...current, [key]: value, ...(key === "site_id" ? { locality_code: "" } : {}) }));
   }
   function applyFilters() {
     if (draft.period === "date" && !validDate(draft.date)) { setFilterError("Choose a valid submission date. Current results still use the previous filters."); return; }
     if (draft.period === "range" && (!validDate(draft.date_from) || !validDate(draft.date_to) || draft.date_from > draft.date_to)) { setFilterError("Choose valid From and To dates, with From no later than To. Current results still use the previous filters."); return; }
     setFilterError(""); setMessage(""); setPage(1); setFilters({ ...draft });
+  }
+
+  const villageOptions = new Map<string, string[]>();
+  for (const locality of localities) {
+    if (centralAdmin && draft.site_id && String(locality.site_id) !== draft.site_id) continue;
+    const labels = villageOptions.get(locality.locality_code) || [];
+    labels.push(centralAdmin && !draft.site_id ? `${locality.site_name} - ${locality.locality_name}` : locality.locality_name);
+    villageOptions.set(locality.locality_code, labels);
   }
 
   return <div className={styles.page}>
@@ -183,7 +195,8 @@ function Manager({ kind }: { kind: "ultrasound" | "anc" }) {
     </div>}
     <section className={styles.filters} aria-label={`${imageKind} filters`}>
       <label className={styles.search}>Search<input aria-label={`Search ${imageKind.toLowerCase()} forms`} placeholder="Household, individual, head, woman or address" maxLength={150} value={draft.q} disabled={saving} onChange={event => changeFilter("q", event.target.value)} /></label>
-      <label>Village<select aria-label="Village" value={draft.locality_code} disabled={saving || optionsLoading || !!optionsError} onChange={event => changeFilter("locality_code", event.target.value)}><option value="">All villages</option>{localities.map(locality => <option key={locality.locality_code} value={locality.locality_code}>{locality.locality_code} - {locality.locality_name}</option>)}</select></label>
+      {centralAdmin && <label>Site<select aria-label="Site" value={draft.site_id} disabled={saving || optionsLoading || !!optionsError} onChange={event => changeFilter("site_id", event.target.value)}><option value="">All sites</option>{sites.map(site => <option key={site.site_id} value={String(site.site_id)}>{site.site_name} ({site.site_id})</option>)}</select></label>}
+      <label>Village<select aria-label="Village" value={draft.locality_code} disabled={saving || optionsLoading || !!optionsError} onChange={event => changeFilter("locality_code", event.target.value)}><option value="">All villages</option>{[...villageOptions].map(([code, labels]) => <option key={code} value={code}>{code} - {labels.join(" / ")}</option>)}</select></label>
       <label>Source form<select aria-label="Source form" value={draft.form_code} disabled={saving} onChange={event => changeFilter("form_code", event.target.value)}><option value="">All forms</option><option value="PEF">PEF</option><option value="PFF">PFF</option></select></label>
       <label>Submission period (IST)<select aria-label="Submission period" value={draft.period} disabled={saving} onChange={event => changeFilter("period", event.target.value as Filters["period"])}><option value="all">All</option><option value="today">Today</option><option value="date">Date</option><option value="range">Range</option></select></label>
       {draft.period === "date" && <label>Submission date<input type="date" aria-label="Submission date" value={draft.date} disabled={saving} onChange={event => changeFilter("date", event.target.value)} /></label>}
@@ -196,7 +209,7 @@ function Manager({ kind }: { kind: "ultrasound" | "anc" }) {
     {message && <p role="status" className={styles.notice}>{message}</p>}
     {error && <div role="alert" className={styles.error}>{error} {!result && <button type="button" disabled={loading} onClick={() => setRevision(value => value + 1)}>Retry</button>}</div>}
     <div className={styles.tableScroll}>
-      {loading ? <p role="status">Loading {imageKind.toLowerCase()} forms...</p> : result?.rows.length === 0 ? <p role="status">{anc ? "No uploaded ANC card images match these filters." : filters.q.trim() || filters.locality_code || filters.form_code || filters.period !== "all" ? "No ultrasound forms match the selected filters." : tab === "pending" ? "No ultrasound forms awaiting review." : "No dating ultrasound images marked yet."}</p> : result && <table className={styles.table}>
+      {loading ? <p role="status">Loading {imageKind.toLowerCase()} forms...</p> : result?.rows.length === 0 ? <p role="status">{anc ? "No uploaded ANC card images match these filters." : filters.q.trim() || filters.site_id || filters.locality_code || filters.form_code || filters.period !== "all" ? "No ultrasound forms match the selected filters." : tab === "pending" ? "No ultrasound forms awaiting review." : "No dating ultrasound images marked yet."}</p> : result && <table className={styles.table}>
         <thead><tr>{["Household ID", "Head name", "Individual ID", "Woman name", "Site", "Village code", "Address", "Uploads"].map(label => <th key={label} scope="col">{label}</th>)}</tr></thead>
         <tbody>{result.rows.map(row => <tr key={row.form_response_id}>
           <td>{row.household_id}<span className={styles.badge}>{row.form_code}</span></td><td>{row.head_name || "—"}</td><td>{row.individual_id}</td><td>{row.woman_name}</td><td>{row.site_name} ({row.site_id})</td><td>{row.locality_code}</td><td className={styles.address}>{row.address || "—"}</td>

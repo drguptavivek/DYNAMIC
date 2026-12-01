@@ -58,9 +58,10 @@ test("ANC image routes allow central admins and scoped scientists through GET en
 
 test("UF manager validates composed filters, real calendar days and exclusive date modes", () => {
   assert.equal(ufManagerFilters({q:"  Woman  "}).q,"Woman");
-  assert.deepEqual(ufManagerFilters({date:"2026-12-01"}),{q:undefined,locality_code:undefined,form_code:undefined,date_from:"2026-12-01",date_to:"2026-12-01"});
+  assert.equal(ufManagerFilters({site_id:"3"}).site_id,3);
+  assert.deepEqual(ufManagerFilters({date:"2026-12-01"}),{q:undefined,site_id:undefined,locality_code:undefined,form_code:undefined,date_from:"2026-12-01",date_to:"2026-12-01"});
   assert.equal(ufManagerFilters({date_from:"2024-02-29",date_to:"2026-12-01"}).date_from,"2024-02-29");
-  for(const query of [{q:["woman"]},{q:"x".repeat(151)},{q:"bad\nquery"},{locality_code:["60"]},{form_code:["PEF"]},{form_code:"UF"},
+  for(const query of [{site_id:"0"},{site_id:"-2"},{site_id:"2x"},{site_id:"2.5"},{site_id:["2"]},{site_id:2},{site_id:"9007199254740992"},{q:["woman"]},{q:"x".repeat(151)},{q:"bad\nquery"},{locality_code:["60"]},{form_code:["PEF"]},{form_code:"UF"},
     {date:"2026-02-29"},{date:"2026-11-31"},{date:"0000-01-01"},{date:"2026-1-01"},{date:["2026-12-01"]},
     {date_from:"2026-12-01"},{date_to:"2026-12-01"},{date_from:"2026-12-02",date_to:"2026-12-01"},
     {date:"2026-12-01",date_from:"2026-12-01",date_to:"2026-12-02"}]) assert.throws(()=>ufManagerFilters(query),/INVALID_/);
@@ -75,7 +76,10 @@ test("UF routes permit central admins and scientists, rejecting stale or unautho
   let allowed = false;
   (db as any).execute = async (query: any) => {
     reads++;
-    return { rows: dialect.sqlToQuery(query).sql.startsWith("select u.user_id") && allowed ? [actor] : [] };
+    const compiled=dialect.sqlToQuery(query).sql;
+    if(compiled.startsWith("select u.user_id"))return {rows:allowed?[actor]:[]};
+    if(compiled.includes("study_localities"))return {rows:[{site_id:2,site_name:"Ballabhgarh",locality_code:"60",locality_name:"Naryala"},{site_id:2,site_name:"Ballabhgarh",locality_code:"61",locality_name:"Jaya"},{site_id:3,site_name:"Belagavi",locality_code:"60",locality_name:"Other village"}]};
+    return {rows:[]};
   };
   const handler = (path: string) => (router as any).stack.find((layer: any) => layer.route?.path === path).route.stack.at(-1).handle;
   async function request(path: string, role: string, site_id: number | null = 2, params = {}, query = {}) {
@@ -98,7 +102,10 @@ test("UF routes permit central admins and scientists, rejecting stale or unautho
     assert.equal((await request("/", "site_research_scientist",2,{}, {date_from:"2026-12-01"})).status,400);
     assert.equal((await request("/options", "site_research_scientist")).status,200);
     assert.equal((await request("/", "central_admin",null)).status,200);
-    assert.equal((await request("/options", "central_admin",null)).status,200);
+    const centralOptions=await request("/options", "central_admin",null);
+    assert.equal(centralOptions.status,200);
+    assert.deepEqual(centralOptions.body.data.sites,[{site_id:2,site_name:"Ballabhgarh"},{site_id:3,site_name:"Belagavi"}],"Options deduplicate sites while retaining per-site villages");
+    assert.equal(centralOptions.body.data.localities.length,3);
     assert.equal((await request("/:responseId/mark","central_admin",null,{responseId:"f1"})).status,200,"Central admin can reach UF marking without site assignment");
     assert.equal(markTransactions,1);
     assert.equal((await request("/attachments/:id", "site_research_scientist", 2, { id: "../image" })).status, 404);
@@ -165,8 +172,12 @@ test("UF manager PostgreSQL scope, all-image aggregation, immutable review and c
       insert into form_attachments select 'foreign-anc',form_response_id,form_code,household_id,woman_id,'pef_anc_card_image',uploaded_by_user_id,display_name,report_sequence,image_sequence,ultrasound_date,relative_path,mime_type from form_attachments where attachment_id='foreign-image';`);
     const ancList = async (query = {}, scientist: Parameters<typeof ufManagerListSql>[0]=actor) => (await run.execute(ufManagerListSql(scientist,ufManagerPagination(query),ufManagerFilters(query),"anc"))).rows[0];
     assert.equal((await ancList({},centralActor)).total,3,"Central admin sees ANC cards across all sites");
-    assert.deepEqual((await run.execute(ufManagerOptionsSql(centralActor))).rows.map(row=>row.locality_code),["03","60","61"]);
-    assert.equal((await run.execute(ufManagerOptionsSql(centralActor))).rows[0].locality_name,"Belagavi - Foreign village");
+    assert.deepEqual((await run.execute(ufManagerOptionsSql(centralActor))).rows.map(row=>row.locality_code),["60","61","03"]);
+    assert.deepEqual((await run.execute(ufManagerOptionsSql(centralActor))).rows.map(row=>row.site_id),[2,2,3]);
+    assert.equal((await run.execute(ufManagerOptionsSql(centralActor))).rows[2].site_name,"Belagavi");
+    assert.equal((await ancList({site_id:"3"},centralActor)).total,1,"Central ANC site filter selects foreign site exactly");
+    assert.equal((await ancList({site_id:"2",locality_code:"03"},centralActor)).total,0,"Site and village filters intersect");
+    assert.equal((await ancList({site_id:"3"})).total,0,"Forged scientist site filter never broadens scope");
     assert.deepEqual((await run.execute(ufManagerOptionsSql(actor))).rows.map(row=>row.locality_code),["60"],"Scientist ANC options contain only assigned village");
     await client.query("update user_area_assignments set active_to=current_date-1 where user_id='scientist'");
     assert.equal((await ancList()).total,0,"Expired village allocation cannot expose ANC cards");
@@ -211,6 +222,12 @@ test("UF manager PostgreSQL scope, all-image aggregation, immutable review and c
     await client.query("update users set active=true,role='site_research_scientist',site_id=2 where user_id='central'");
     assert.equal((await ancList({},centralActor)).total,0,"Stale central JWT cannot elevate a now-scientist actor");
     await client.query("update users set role='central_admin',site_id=null where user_id='central'");
+    const centralSiteList=async (query={})=>(await run.execute(ufManagerListSql(centralActor,ufManagerPagination(query),ufManagerFilters(query)))).rows[0];
+    assert.equal((await centralSiteList({site_id:"2"})).total,2);
+    assert.equal((await centralSiteList({site_id:"3",locality_code:"03",form_code:"PEF"})).total,1);
+    assert.equal((await centralSiteList({site_id:"99"})).total,0);
+    assert.equal((await centralSiteList({site_id:"9007199254740991"})).total,0,"Safe integer site IDs beyond DB int range return empty results without SQL overflow");
+    assert.equal((await run.execute(ufManagerListSql(actor,ufManagerPagination({}),ufManagerFilters({site_id:"3"})))).rows[0].total,0,"Scientist cannot forge cross-site UF filter");
     const pending = await list();
     assert.equal(pending.total, 2);
     assert.deepEqual(pending.rows[0].images.map((image: any) => image.attachment_id), ["a1", "a2", "a3"]);
@@ -284,6 +301,8 @@ test("UF manager PostgreSQL scope, all-image aggregation, immutable review and c
     assert.equal((await mark(client,centralActor,"foreign-image","foreign")).status,"marked","Central admin can mark a dating image across sites");
     assert.equal((await mark(client,centralActor,"foreign-anc","foreign")).status,"missing","Central admin cannot mark ANC cards as ultrasound");
     assert.equal((await run.execute(ufManagerListSql(centralActor,ufManagerPagination({tab:"marked"})))).rows[0].total,2);
+    assert.equal((await centralSiteList({tab:"marked",site_id:"3"})).total,1,"Site filter also selects marked ultrasound rows");
+    assert.equal((await centralSiteList({tab:"pending",site_id:"3"})).total,0);
     await assert.rejects(client.query("insert into ultrasound_image_reviews values('f2','a1','scientist',now())"), /foreign key/);
     assert.deepEqual((await client.query("select jsonb_agg(to_jsonb(f) order by form_response_id) data from form_responses f")).rows[0].data, before);
   } finally {
