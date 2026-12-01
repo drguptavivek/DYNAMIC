@@ -59,6 +59,7 @@ Do question-by-question PDF comparison before questionnaire JSON changes.
 - In BWQ's respondent alcohol section, Q17 shows the numeric Days entry first, allowing 1–30 days, followed by the existing None and Every day/almost every day choices. Q18 shows the numeric Drinks entry first, allowing at most 5 drinks, followed by its existing special response. Preserve the special response codes and validate restored entries too.
 - PEF blood pressure and WQ blood pressure/hemoglobin are editable only at Bareilly (site 1); other sites see locked fields with existing values preserved. Source-prefilled PEF blood pressure remains locked. Do not add a hemoglobin question to PEF.
 - PEF opens from accepted pregnancy detection.
+- PFF uses the full interview after Q19 for in-person visits (stored visit code 1). A telephonic visit (code 2) while the woman is alive and at home stops after Q19. Shifted/moved women and women temporarily staying at their parents' home or elsewhere continue with the full interview in either mode. Keep Q9's existing telephonic/shifted visibility, pregnancy-ended/never-pregnant/death exits, and task generation unchanged.
 - PFF/POF/BAF/NFF/CDF/SBF/VA open only through workflow rules and task state.
 
 ## After JSON Changes

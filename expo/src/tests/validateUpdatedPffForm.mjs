@@ -76,15 +76,32 @@ assert.equal(getNativeRendererKind(model.getQuestionByName("pff_additional_ultra
 model.setValue("pff_visit_type", 1);
 model.setValue("pff_vital_migration_status_woman", 1);
 model.setValue("pff_pregnancy_status", 1);
-assert.equal(model.getQuestionByName("pff_difficult_rapid_breathing").isVisible, false);
-assert.equal(model.getPageByName("page_03_telephonic_symptoms").isVisible, false);
-assert.equal(model.getPageByName("page_04_measurements_and_anc").isVisible, false);
-
-model.setValue("pff_visit_type", 2);
-model.setValue("pff_temporarily_away_status", 1);
+assert.equal(model.getQuestionByName("pff_temporarily_away_status").isVisible, false, "Q9 stays telephonic-only for an alive woman");
 assert.equal(model.getQuestionByName("pff_difficult_rapid_breathing").isVisible, true);
 assert.equal(model.getPageByName("page_03_telephonic_symptoms").isVisible, true);
 assert.equal(model.getPageByName("page_04_measurements_and_anc").isVisible, true);
+assert.equal(model.getQuestionByName("pff_short_form_stop_note").isVisible, false);
+assert.equal(model.getPageByName("page_03_telephonic_symptoms").title, "Pregnancy symptoms");
+
+model.setValue("pff_visit_type", 2);
+model.setValue("pff_temporarily_away_status", 1);
+assert.equal(model.getQuestionByName("pff_temporarily_away_status").isVisible, true);
+assert.equal(model.getQuestionByName("pff_difficult_rapid_breathing").isVisible, false);
+assert.equal(model.getPageByName("page_03_telephonic_symptoms").isVisible, false);
+assert.equal(model.getPageByName("page_04_measurements_and_anc").isVisible, false);
+assert.equal(model.getQuestionByName("pff_short_form_stop_note").isVisible, true);
+for (const awayStatus of [2, 3]) {
+  model.setValue("pff_temporarily_away_status", awayStatus);
+  assert.equal(model.getQuestionByName("pff_difficult_rapid_breathing").isVisible, true);
+  assert.equal(model.getPageByName("page_03_telephonic_symptoms").isVisible, true);
+  assert.equal(model.getPageByName("page_04_measurements_and_anc").isVisible, true);
+  assert.equal(model.getQuestionByName("pff_short_form_stop_note").isVisible, false);
+}
+model.setValue("pff_temporarily_away_status", 1);
+model.setValue("pff_visit_type", 1);
+assert.equal(model.getPageByName("page_03_telephonic_symptoms").isVisible, true, "Switching back to in-person restores the full form");
+assert.equal(model.getPageByName("page_04_measurements_and_anc").isVisible, true);
+assert.equal(model.getQuestionByName("pff_short_form_stop_note").isVisible, false);
 model.setValue("pff_vital_migration_status_woman", 4);
 model.setValue("pff_visit_type", 1);
 assert.equal(model.getPageByName("page_03_telephonic_symptoms").isVisible, true);
@@ -97,7 +114,26 @@ model.setValue("pff_vital_migration_status_woman", 3);
 model.setValue("pff_visit_type", 1);
 assert.equal(model.getPageByName("page_03_telephonic_symptoms").isVisible, true);
 assert.equal(model.getPageByName("page_04_measurements_and_anc").isVisible, true);
+model.setValue("pff_visit_type", 2);
+assert.equal(model.getPageByName("page_03_telephonic_symptoms").isVisible, true);
+assert.equal(model.getPageByName("page_04_measurements_and_anc").isVisible, true);
+assert.equal(model.getQuestionByName("pff_short_form_stop_note").isVisible, false);
 model.setValue("pff_vital_migration_status_woman", 1);
+
+for (const visitType of [1, 2]) {
+  for (const terminalState of [
+    { pff_vital_migration_status_woman: 2, pff_pregnancy_status: 1 },
+    { pff_vital_migration_status_woman: 3, pff_pregnancy_status: 2 },
+    { pff_vital_migration_status_woman: 4, pff_pregnancy_status: 3 },
+  ]) {
+    const terminalModel = new Model(prepareQuestionnaireSurveyJson(form));
+    terminalModel.data = { pff_visit_type: visitType, pff_temporarily_away_status: 2, ...terminalState };
+    for (const page of form.pages.slice(1)) {
+      assert.equal(terminalModel.getPageByName(page.name).isVisible, false,
+        `${page.name} must preserve the terminal exit in visit mode ${visitType}`);
+    }
+  }
+}
 
 model.setValue("pff_visit_type", 2);
 model.setValue("pff_ultrasound_form_already_been_filled", 1);
