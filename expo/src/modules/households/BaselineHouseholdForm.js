@@ -899,6 +899,12 @@ export function BaselineHouseholdForm({
           <MaterialCommunityIcons color="#d92d20" name="close-circle" size={25} />
         </Pressable>
       </View>
+      {draftLookup.draft?.completion_state?.bhq_admin_revision ? (
+        <Text style={styles.message} accessibilityRole="alert">
+          {getNativeFormText(model, "bhq_draft_corrected", "Your data manager or scientist corrected this BHQ draft. Review the corrected answers, then continue from your saved section.")}
+          {draftLookup.draft.completion_state.bhq_admin_conflicts?.length > 0 ? `\n${getNativeFormText(model, "bhq_draft_correction_conflict", "Some offline answers differed from the verified corrections. The corrected answers are shown; the differing values are preserved for your data manager to review.")}` : ""}
+        </Text>
+      ) : null}
       <View style={styles.body}>
         {view === "form" ? (
           <NativeSurveyRenderer

@@ -60,7 +60,7 @@ async function withMember<T>(memberId: string, actorId: string, work: (context: 
     if (!actor?.active || !["central_admin", "site_data_manager", "site_research_scientist"].includes(actor.role)) {
       throw new MemberWorkflowCorrectionError(403, "INSUFFICIENT_PERMISSIONS", "Current user cannot correct member workflow");
     }
-    if (actor.staff_id) {
+    if (actor.role !== "central_admin" && actor.staff_id) {
       const [profile] = await tx.select().from(schema.dataAccessProfiles).where(eq(schema.dataAccessProfiles.staff_id, actor.staff_id));
       if (profile && (!profile.can_access_pii || !profile.can_access_raw_crfs)) throw new MemberWorkflowCorrectionError(403, "INSUFFICIENT_DATA_ACCESS", "PII and raw CRF access are required");
     }
@@ -75,8 +75,8 @@ async function withMember<T>(memberId: string, actorId: string, work: (context: 
     }
     if (actor.role !== "central_admin") {
       const assignments = (await tx.select().from(schema.userAreaAssignments).where(eq(schema.userAreaAssignments.user_id, actorId)))
-        .filter(a => (!a.active_from || a.active_from <= today()) && (!a.active_to || a.active_to >= today()));
-      if (actor.site_id !== member.site_id || (assignments.length > 0 && !assignments.some(a => a.site_id === member.site_id && a.locality_code === member.locality_code))) {
+        .filter(a => a.role === actor.role && (!a.active_from || a.active_from <= today()) && (!a.active_to || a.active_to >= today()));
+      if (actor.site_id !== member.site_id || !assignments.some(a => a.site_id === member.site_id && a.locality_code === member.locality_code)) {
         throw new MemberWorkflowCorrectionError(403, "OUT_OF_SCOPE", "Member is outside the user's current area scope");
       }
     }

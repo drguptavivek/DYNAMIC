@@ -1,4 +1,5 @@
 import { stripHouseholdGpsMetadata } from "../../../../shared/householdGpsStorage.cjs";
+import { mergeBhqDraftCorrections } from "../../../../shared/bhqDraftCorrections.cjs";
 /**
  * Persists mutable questionnaire drafts in browser storage or the shared native SQLite database.
  */
@@ -114,6 +115,7 @@ const DRAFT_MATCH_COLUMNS = [
   "woman_id",
   "structure_map_id",
   "household_number",
+  "completion_state",
 ];
 
 function decodeDraftMatchRow(row) {
@@ -123,7 +125,7 @@ function decodeDraftMatchRow(row) {
   // this empty makes accidental payload reads visible in tests and prevents
   // a caller from treating a summary as a resumable full draft.
   match.json_payload = {};
-  match.completion_state = {};
+  match.completion_state = row.form_code === "HHQ" && typeof row.completion_state === "string" && row.completion_state.includes('"bhq_admin_') ? parseJson(row.completion_state, {}) : {};
   return match;
 }
 
@@ -812,7 +814,11 @@ export async function mergeServerQuestionnaireDrafts(drafts, context = {}) {
           candidates.find((row) => getDraftHouseholdUserKey(row) === incomingHouseholdUserKey) || null;
       }
     }
-    if (existing && String(existing.updated_at) >= String(incoming.updated_at)) continue;
+    const corrections = incoming.form_code === "HHQ" && incoming.completion_state?.bhq_admin_corrections?.length;
+    if (corrections && existing && existing.draft_status !== "active") continue;
+    const hasPendingCorrections = corrections && existing?.completion_state?.bhq_admin_revision !== incoming.completion_state.bhq_admin_corrections[incoming.completion_state.bhq_admin_corrections.length - 1]?.revision;
+    if (existing && String(existing.updated_at) >= String(incoming.updated_at) && !hasPendingCorrections) continue;
+    const corrected = corrections ? mergeBhqDraftCorrections(existing || null, incoming) : incoming;
 
     const draft = {
       draft_id: existing?.draft_id || incoming.draft_id,
@@ -832,12 +838,12 @@ export async function mergeServerQuestionnaireDrafts(drafts, context = {}) {
       subject_id: incoming.subject_id || null,
       device_id: context.deviceId || incoming.device_id,
       user_id: incoming.user_id,
-      json_payload: incoming.json_payload || {},
-      completion_state: incoming.completion_state || {},
+      json_payload: corrected.json_payload || {},
+      completion_state: corrected.completion_state || {},
       draft_status: "active",
       submitted_form_response_id: null,
       created_at: incoming.created_at,
-      updated_at: incoming.updated_at,
+      updated_at: corrected.updated_at,
     };
     await persistDraft(draft);
     await supersedeDuplicateActiveDrafts(draft);
@@ -941,7 +947,7 @@ export async function saveQuestionnaireDraft({
     device_id: deviceId,
     user_id: userId,
     json_payload: stripHouseholdGpsMetadata(payload || {}),
-    completion_state: stripHouseholdGpsMetadata(completionState || {}),
+    completion_state: stripHouseholdGpsMetadata({ ...(completionState || {}), ...Object.fromEntries(Object.entries(existing?.completion_state || {}).filter(([key]) => key.startsWith("bhq_admin_"))) }),
     draft_status: "active",
     created_at: existing?.created_at || timestamp,
     updated_at: timestamp,

@@ -148,6 +148,10 @@ const findNode = (tree, type) => descendants(tree).find((node) => node.type === 
 const textContent = (node) => (node?.props?.children || []).flat(Infinity).map((child) =>
   typeof child === "object" ? textContent(child) : String(child ?? "")).join("");
 const button = (tree, label) => descendants(tree).find((node) => node.type === "Pressable" && textContent(node) === label);
+draftSlot.value.draft.completion_state = { bhq_admin_revision: "verified", bhq_admin_conflicts: [{ path: ["hhq_household_head_name"] }] };
+assert.match(textContent(render()), /corrected this BHQ draft/);
+assert.match(textContent(render()), /differing values are preserved/);
+delete draftSlot.value.draft.completion_state;
 const openSummary = () => {
   const renderer = findNode(render(), "NativeSurveyRenderer");
   assert.equal(renderer.props.onNextRequested(rosterModel, rosterModel.getPageByName("page_02_household_schedule")), true);
@@ -205,11 +209,17 @@ const translatedHostKeys = [
   "bhq_yes_add_member", "bhq_no", "bhq_no_go_section_3", "bhq_edit_roster",
   "bhq_confirm_roster_before_section_03", "bhq_roster_confirmed", "bhq_add_member_required",
   "bhq_add_missing_child", "bhq_add_other_resident", "bhq_complete_roster_fields",
+  "bhq_draft_corrected", "bhq_draft_correction_conflict",
 ];
 rosterModel.nativeText = Object.fromEntries(translatedHostKeys.map((name) => [name, {
   default: nativeFormText.NATIVE_FORM_TEXT.HHQ[name], hi: `हिन्दी ${name}${name.includes("summary_one") || name.includes("summary_many") ? " {count}" : ""}`,
 }]));
 rosterModel.locale = "hi";
+draftSlot.value.draft.completion_state = { bhq_admin_revision: "verified", bhq_admin_conflicts: [{}] };
+for (const key of ["bhq_draft_corrected", "bhq_draft_correction_conflict"]) {
+  assert.ok(textContent(render()).includes(`हिन्दी ${key}`), `${key} uses saved Hindi text`);
+}
+delete draftSlot.value.draft.completion_state;
 const viewSlot = slots.find((slot) => slot?.value === "form");
 const checklistSlot = slots.find((slot) => slot?.value === "b");
 viewSlot.value = "member-summary";

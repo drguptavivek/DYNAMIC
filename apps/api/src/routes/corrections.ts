@@ -8,8 +8,25 @@ import { correctMemberSex, MemberSexCorrectionError } from "../services/memberSe
 import { getMemberCorrectionContext, previewMemberWorkflowCorrection, applyMemberWorkflowCorrection,
   MemberWorkflowCorrectionError } from "../services/memberWorkflowCorrection";
 import { getBhqFormCorrectionContext, previewBhqFormCorrection, applyBhqFormCorrection, BhqFormCorrectionError } from "../services/bhqFormCorrection";
+import {listBhqDraftCorrections,getBhqDraftCorrectionContext,previewBhqDraftCorrection,applyBhqDraftCorrection} from "../services/bhqDraftCorrection";
 
 const router = Router();
+
+router.get("/bhq-drafts",requireRole("central_admin","site_data_manager","site_research_scientist"),async(req:Request,res:Response)=>{
+  res.setHeader("Cache-Control","no-store");
+  try {sendSuccess(res,await listBhqDraftCorrections(req.user!.sub,req.query));}
+  catch(error){if(error instanceof BhqFormCorrectionError){sendError(res,error.status,error.code,error.message);return;} console.error("BHQ draft list error");sendError(res,500,"INTERNAL_ERROR","Could not load BHQ drafts");}
+});
+for(const action of ["context","preview","apply"] as const){
+  const path=`/bhq-drafts/:id/${action==="context"?"correction-context":action==="preview"?"correction-preview":"corrections"}`;
+  const handler=async(req:Request,res:Response)=>{
+    res.setHeader("Cache-Control","no-store");
+    try {const result=action==="context"?await getBhqDraftCorrectionContext(req.params.id,req.user!.sub):action==="preview"?await previewBhqDraftCorrection(req.params.id,req.user!.sub,req.body):await applyBhqDraftCorrection(req.params.id,req.user!.sub,req.body);sendSuccess(res,result,action==="apply"?201:200);}
+    catch(error){if(error instanceof BhqFormCorrectionError){sendError(res,error.status,error.code,error.message);return;}console.error("BHQ draft correction error");sendError(res,500,"INTERNAL_ERROR","Could not review or save the BHQ draft correction");}
+  };
+  const roles=requireRole("central_admin","site_data_manager","site_research_scientist");
+  if(action==="context")router.get(path,roles,handler);else router.post(path,roles,handler);
+}
 
 for (const action of ["context", "preview", "apply"] as const) {
   const path = `/members/:id/${action === "context" ? "bhq-correction-context" : action === "preview" ? "bhq-correction-preview" : "bhq-corrections"}`;

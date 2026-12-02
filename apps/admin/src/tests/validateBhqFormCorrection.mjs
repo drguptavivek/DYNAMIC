@@ -8,6 +8,7 @@ const definition = { pages: [{ name: "identification", title: "Identification", 
   question("hhq_site_id", "Site", { type: "radiogroup", choices: [{ value: 2, text: "Ballabhgarh" }] }),
   question("hhq_household_head_name", "Head name"), question("hhq_household_address", "Address"),
   question("hhq_interview_date", "Interview date", { inputType: "date" }),
+  question("hhq_language_questionnaire", "Questionnaire language", { type: "radiogroup", choices: [{ value: 7, text: "English" }, { value: 1, text: "Hindi" }, { value: 6, text: "Urdu" }] }),
   { type: "paneldynamic", name: "hhq_contact_mobile_numbers", title: "Phone numbers", templateElements: [question("mobile_number", "Phone number", { inputType: "tel" })] },
   question("hhq_gps_latitude", "Latitude", { inputType: "number" }), question("hhq_gps_longitude", "Longitude", { inputType: "number" }),
 ] }, { name: "members", title: "Household members", elements: [{ type: "paneldynamic", name: "hhq_household_members", title: "Roster", templateElements: [
@@ -42,7 +43,7 @@ const same = (a,b) => a && b && a.length === b.length && a.every((value,index) =
 globalThis.bhqCorrectionHarness = {
   useState(initial) { const index=cursor++;if(!(index in slots))slots[index]=typeof initial==='function'?initial():initial;return [slots[index],value=>{slots[index]=typeof value==='function'?value(slots[index]):value;dirty=true;}]; },
   useEffect(callback,deps) { const index=cursor++;if(!slots[index]||!same(slots[index].deps,deps)){slots[index]?.cleanup?.();slots[index]={deps};effects.push(()=>{slots[index].cleanup=callback();});} },
-  api: { get: async () => { if(loadError)throw new Error(loadError);return structuredClone(context); }, post: async(path,body) => {posts.push({path,body});if(path.endsWith('/bhq-correction-preview')){if(previewError)throw new Error(previewError);return structuredClone(response);}if(saveError)throw new Error(saveError);return {message:'BHQ correction saved.'};} },
+  api: { get: async () => { if(loadError)throw new Error(loadError);return structuredClone(context); }, post: async(path,body) => {posts.push({path,body});if(/\/(?:bhq-)?correction-preview$/.test(path)){if(previewError)throw new Error(previewError);return structuredClone(response);}if(saveError)throw new Error(saveError);return {message:'BHQ correction saved.'};} },
 };
 const bundled=await build({entryPoints:['apps/admin/src/components/BhqFormCorrection.tsx'],bundle:true,write:false,format:'cjs',platform:'node',jsx:'automatic',plugins:[{name:'bhq-correction-mocks',setup(b){
   b.onResolve({filter:/^(react|react\/jsx-runtime)$|\/lib\/api$|\.css$/},args=>({path:args.path,namespace:'mock'}));
@@ -78,5 +79,13 @@ try {
   response=impact;await preview();await change('Address','Verified address');assert.ok(!nodes().some(node=>node.type==='button'&&text(node)==='Confirm BHQ corrections'),'answer changes invalidate preview');await preview();await change('BHQ correction reason','Updated verification');assert.ok(!nodes().some(node=>node.type==='button'&&text(node)==='Confirm BHQ corrections'),'reason changes invalidate preview');
   await preview();await check('Verify BHQ corrections',true);await button('Confirm BHQ corrections').props.onClick();await settle();assert.equal(saved.length,1);assert.ok(saved[0].includes('sync the app'));assert.equal(posts.at(-1).path,`/members/${member.household_member_id}/bhq-corrections`);assert.equal(posts.at(-1).body.preview_token,'preview-signature');assert.equal(busyStates.at(-1),false);
   assert.ok(readFileSync('apps/admin/src/components/MemberCorrectionPanel.tsx','utf8').includes('Edit filled BHQ'));
-  console.log('Filled BHQ correction UI: complete prefill, stable identities, nested roster/phones/GPS, coded choices/None, conditional fields, source preservation, reason/preview/verification/final confirmation, errors and stale invalidation passed.');
+  slots.forEach(slot=>slot?.cleanup?.());slots=[];cursor=0;effects=[];dirty=true;
+  delete props.member;props.draftId='draft-one';props.householdId=member.household_id;context.draft_id='draft-one';context.conflicts=[{path:['hhq_household_address'],local_value:'Worker value',corrected_value:'Reviewed value'}];
+  posts=[];response={...impact,tasks_to_create:[],tasks_to_withdraw:[]};await settle();
+  assert.match(text(),/Edit BHQ draft/);assert.match(text(),/resumes at the saved section/);assert.match(text(),/Worker value/);assert.ok(!text().includes('Changes to this field require separate workflow review'));
+  const urdu=nodes(field('Questionnaire language')).find(node=>node.type==='option'&&node.props.value==='6');assert.equal(urdu.props.disabled,true);
+  await change('Questionnaire language','1');await change('BHQ correction reason','Wrong language selected by mistake');await preview();
+  assert.equal(posts.at(-1).path,'/bhq-drafts/draft-one/correction-preview');assert.equal(posts.at(-1).body.draft_id,'draft-one');assert.equal(posts.at(-1).body.form_response_id,undefined);assert.equal(posts.at(-1).body.answers.hhq_language_questionnaire,1);assert.match(text(),/No tasks are generated by a draft correction/);
+  await check('Verify BHQ corrections',true);await button('Confirm BHQ corrections').props.onClick();await settle();assert.equal(posts.at(-1).path,'/bhq-drafts/draft-one/corrections');assert.match(prompts.at(-1),/saved section/);
+  console.log('BHQ correction UI: submitted flow unchanged; draft source, language, conflict history, no-task messaging and confirmed save passed.');
 } finally {slots.forEach(slot=>slot?.cleanup?.());delete globalThis.bhqCorrectionHarness;delete globalThis.window;delete globalThis.document;}

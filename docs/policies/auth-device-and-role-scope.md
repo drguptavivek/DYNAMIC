@@ -114,6 +114,7 @@ Role rules:
 - US collaborators can log in to approved dashboards and data views, but can access only non-PII aggregate, de-identified, or analysis-ready study data.
 - US collaborators must not access participant names, direct identifiers, contact details, free-text notes that may contain identifiers, device/user audit trails that identify participants, or raw CRF answers unless explicitly de-identified for their view.
 - Admin correction and data-quality permissions must follow role and site/locality scope.
+- BHQ submitted-form corrections, BHQ draft corrections and the member-workflow shortcut require an active assignment for the exact village matching the current Site Data Manager/Scientist role and account site. Empty, expired or former-role village assignments grant no correction access. Central Admin has unrestricted correction scope and does not inherit site-staff raw-form/PII profile limits.
 
 ## Operational Dashboard Scope
 

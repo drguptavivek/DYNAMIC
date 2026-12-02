@@ -13,6 +13,7 @@ import UfManagerPage from "./pages/UfManagerPage";
 import MastersPage from "./pages/MastersPage";
 import HouseholdsPage from "./pages/HouseholdsPage";
 import HouseholdMembersPage from "./pages/HouseholdMembersPage";
+import BhqDraftsPage from "./pages/BhqDraftsPage";
 import TasksPage from "./pages/TasksPage";
 import DataQualityPage from "./pages/DataQualityPage";
 import SyncLogsPage from "./pages/SyncLogsPage";
@@ -43,6 +44,7 @@ export default function App() {
               <Route path="/masters" element={<MastersPage />} />
               <Route path="/households" element={<HouseholdsPage />} />
               <Route path="/household-members" element={<HouseholdMembersPage />} />
+              <Route path="/bhq-drafts" element={<BhqDraftsPage />} />
               <Route path="/household-members/:householdId" element={<HouseholdMembersPage />} />
               <Route path="/tasks" element={<TasksPage />} />
               <Route path="/data-quality" element={<DataQualityPage />} />

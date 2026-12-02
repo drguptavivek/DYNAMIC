@@ -1,0 +1,46 @@
+import assert from 'node:assert/strict';
+import { build } from 'esbuild';
+import { readFileSync } from 'node:fs';
+
+let slots=[],cursor=0,effects=[],dirty=true,tree;
+let user={user_id:'manager',role:'site_data_manager',site_id:2};
+const requests=[];
+const same=(a,b)=>a&&b&&a.length===b.length&&a.every((v,i)=>Object.is(v,b[i]));
+globalThis.bhqDraftPageHarness={
+ useState(initial){const i=cursor++;if(!(i in slots))slots[i]=typeof initial==='function'?initial():initial;return[slots[i],v=>{slots[i]=typeof v==='function'?v(slots[i]):v;dirty=true;}];},
+ useEffect(callback,deps){const i=cursor++;if(!slots[i]||!same(slots[i].deps,deps)){slots[i]?.cleanup?.();const slot=slots[i]={deps};effects.push(()=>{slot.cleanup=callback();});}},
+ useAuth:()=>({user}),api:{get:path=>new Promise((resolve,reject)=>requests.push({path,resolve,reject}))}
+};
+const bundle=await build({entryPoints:['apps/admin/src/pages/BhqDraftsPage.tsx'],bundle:true,write:false,platform:'node',format:'cjs',jsx:'automatic',plugins:[{name:'bhq-draft-fixtures',setup(b){
+ b.onResolve({filter:/^(react|react\/jsx-runtime|react-router-dom)$|\/lib\/(api|auth-context)$|BhqFormCorrection$|\.css$/},a=>({path:a.path,namespace:'mock'}));
+ b.onLoad({filter:/.*/,namespace:'mock'},a=>({contents:a.path==='react'?'export const {useState,useEffect}=globalThis.bhqDraftPageHarness;':a.path==='react/jsx-runtime'?'export const jsx=(type,props,key)=>({type,props,key});export const jsxs=jsx;export const Fragment="fragment";':a.path==='react-router-dom'?'export const Navigate="navigate";':a.path.endsWith('/api')?'export const api=globalThis.bhqDraftPageHarness.api;':a.path.endsWith('/auth-context')?'export const useAuth=globalThis.bhqDraftPageHarness.useAuth;':a.path.endsWith('BhqFormCorrection')?'export default "draft-editor";':'export default new Proxy({}, {get:(_,key)=>key});'}));
+}}]});
+const compiled={exports:{}};new Function('module','exports',bundle.outputFiles[0].text)(compiled,compiled.exports);
+function resolve(n){if(Array.isArray(n))return n.map(resolve);if(!n||typeof n!=='object')return n;if(typeof n.type==='function')return resolve(n.type(n.props));return{...n,props:{...n.props,children:resolve(n.props?.children)}};}
+function render(){for(let i=0;i<20&&dirty;i++){dirty=false;cursor=0;tree=resolve(compiled.exports.default());effects.splice(0).forEach(cb=>cb());}}
+const nodes=n=>Array.isArray(n)?n.flatMap(nodes):!n||typeof n!=='object'?[]:[n,...nodes(n.props?.children)];
+const text=n=>Array.isArray(n)?n.map(text).join(''):n&&typeof n==='object'?text(n.props?.children):String(n??'');
+const field=label=>{const n=nodes(tree).find(n=>n.props?.['aria-label']===label);assert.ok(n,`Missing ${label}`);return n;};
+const button=label=>{const n=nodes(tree).find(n=>n.type==='button'&&text(n)===label);assert.ok(n,`Missing ${label}`);return n;};
+const last=()=>requests.at(-1),query=()=>new URL(last().path,'https://test.invalid').searchParams;
+async function flush(){await new Promise(done=>setImmediate(done));render();}
+function reset(role){slots.forEach(s=>s?.cleanup?.());slots=[];effects=[];dirty=true;user={...user,role};}
+function change(label,value){field(label).props.onChange({target:{value}});render();}
+const row={draft_id:'draft-1',household_id:'2-39-0001-01',household_head_name:'Head',user_id:'worker',username:'worker',display_name:'Worker',site_id:2,site_name:'Ballabhgarh',locality_code:'39',locality_name:'Fatehpur',updated_at:'2026-12-02T08:00:00Z'};
+const result=(rows=[row],total=rows.length)=>({rows,total,page:Number(query().get('page')),page_size:50,sites:[{site_id:2,site_name:'Ballabhgarh'},{site_id:3,site_name:'Belagavi'}],villages:[{site_id:2,locality_code:'39',locality_name:'Fatehpur'},{site_id:3,locality_code:'03',locality_name:'Other village'}],users:[{user_id:'worker',username:'worker',display_name:'Worker'}]});
+async function answer(rows,total){last().resolve(result(rows,total));await flush();}
+try {
+ for(const role of ['field_worker','field_supervisor','central_data_manager']){reset(role);const before=requests.length;render();assert.equal(tree.type,'navigate');assert.equal(requests.length,before);}
+ for(const role of ['central_admin','site_data_manager','site_research_scientist']){reset(role);render();assert.ok(last().path.startsWith('/bhq-drafts?'));await answer();assert.match(text(tree),/Head/);}
+ assert.match(text(tree),/Device-only drafts appear after the worker syncs/);assert.match(text(tree),/do not submit the BHQ or generate tasks/);
+ change('Draft site','2');assert.equal(query().get('site_id'),'2');assert.equal(nodes(field('Draft village')).some(n=>n.type==='option'&&n.props.value==='03'),false);await answer();
+ change('Draft village','39');assert.equal(query().get('locality_code'),'39');await answer();change('Draft field worker','worker');assert.equal(query().get('user_id'),'worker');await answer();
+ change('Search BHQ drafts',' old ');const stale=last();change('Search BHQ drafts','Head');assert.equal(query().get('search'),'Head');await answer([row],51);stale.resolve(result([{...row,household_head_name:'STALE'}]));await flush();assert.ok(!text(tree).includes('STALE'));
+ button('Next').props.onClick();render();assert.equal(query().get('page'),'2');await answer([row],51);
+ change('Draft site','3');assert.equal(query().get('page'),'1');assert.equal(query().has('locality_code'),false);assert.equal(query().has('user_id'),false);await answer([]);assert.match(text(tree),/No active server-backed BHQ drafts match/);
+ button('Clear filters').props.onClick();render();assert.equal(query().has('site_id'),false);await answer();field(`Edit BHQ draft ${row.household_id} by worker`).props.onClick();render();const editor=nodes(tree).find(n=>n.type==='draft-editor');assert.equal(editor.props.draftId,row.draft_id);assert.equal(editor.props.householdId,row.household_id);
+ editor.props.onSaved('Saved; sync to continue');render();assert.equal(nodes(tree).some(n=>n.type==='draft-editor'),false);assert.match(text(tree),/Saved; sync/);await answer();
+ button('Refresh').props.onClick();render();last().reject(new Error('Scope denied'));await flush();assert.match(text(tree),/Scope denied/);assert.match(text(tree),/Count unavailable/);assert.equal(button('Next').props.disabled,true);button('Retry').props.onClick();render();await answer();assert.ok(!text(tree).includes('Scope denied'));
+ assert.match(readFileSync('apps/admin/src/App.tsx','utf8'),/path="\/bhq-drafts" element={<BhqDraftsPage/);assert.match(readFileSync('apps/admin/src/components/Layout.tsx','utf8'),/canManageFormLanguage \? \[\{ path: "\/bhq-drafts"/);
+ console.log('BHQ drafts UI: three-role access, server filters, site cascade, pagination, stale replies, empty/error states and editor save/refresh passed.');
+} finally {slots.forEach(s=>s?.cleanup?.());delete globalThis.bhqDraftPageHarness;}

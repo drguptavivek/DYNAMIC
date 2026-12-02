@@ -157,6 +157,12 @@ The member correction surface also offers the complete submitted BHQ for verifie
 - Apply the existing verified member workflow rules for changed sex, BHQ age or marital status. Update supported household and member projections without resetting later residency, tracking, clinical or completed-task history. Block unsupported household consent, exclusion, revisit or scheduling-anchor transitions for explicit review rather than silently changing lifecycle or ignoring their task impact.
 - BHQ and BHQ Members exports, administrative saved-form views and BHQ replay resolve approved BHQ corrections. Ordinary mobile sync retains immutable finalized evidence and sends corrected typed household/member state and authoritative tasks through the existing channels. Existing drafts are not overwritten.
 
+## Backed-Up BHQ Draft Corrections
+
+- The BHQ drafts portal lists only active, server-backed HHQ drafts. Central Admin has all-site access; Site Data Managers and Site Research Scientists require their account site and active assigned villages, plus raw-form/PII access. Draft ownership, task/context and member identities cannot be transferred by editing answers.
+- Reuse the filled-BHQ controls with incomplete-draft validation, a reason, no-write preview, verification and final confirmation. Save audited field corrections and a correction revision atomically with the active draft, rejecting stale previews or a draft whose task/interview has finalized. Drafts produce no clinical projections or follow-up tasks until normal final submission.
+- Preserve the worker's section, checklist progress, unrelated newer answers and immutable submitted evidence. Sync applies only unacknowledged verified field patches. Same-field conflicts retain the displaced local value for review and display the verified corrected value with a worker notice. A roster identity mismatch fails visibly rather than modifying another person. Corrected language must update both the answer and recovery locale; unsupported display locales cannot be newly selected.
+
 ## Form Submission Review
 
 Form Submission Status is separate from the open Issue flag/count.

@@ -83,7 +83,9 @@ Rules:
 - Sync uploads local active and terminal draft states through the dedicated draft channel.
 - Sync returns only active drafts owned by the authenticated user and within that user's current area scope.
 - Server-backed drafts remain mutable recovery data and must never enter finalized-response processing.
-- Admin review/edit workflows operate on submitted responses, not active field drafts.
+- Central Admin may correct backed-up active BHQ drafts across sites. Site Data Managers and Site Research Scientists may correct them only within their assigned site and active assigned villages. Other forms retain the existing draft workflow. Device-only drafts are unavailable to the portal until backed up.
+- Draft corrections require a reason, stale-safe preview, verification and confirmation, with before/after audit history. They change recovery answers only: they do not promote household/member state, complete tasks or generate BWQ/PEF tasks before final submission. Household/member identity and roster membership remain protected.
+- BHQ correction revisions sync as field patches, not whole-draft replacement. Apply verified corrections while retaining unrelated newer offline answers and the latest saved section. Preserve differing same-field offline values in correction conflict metadata and show the worker a review notice; never silently apply a roster patch to another person. Submitted/terminal local drafts are not revived. Language corrections update both the recorded language answer and draft locale.
 
 ## Resume
 

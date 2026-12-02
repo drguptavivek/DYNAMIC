@@ -92,10 +92,23 @@ test("current actor role, active status, site and area determine authorization",
   }
   const f = fixture();
   f.rows.set(schema.users, [{ active: true, role: "site_data_manager", site_id: 1 }]);
-  f.rows.set(schema.userAreaAssignments, [{ site_id: 1, locality_code: "02" }]);
+  f.rows.set(schema.userAreaAssignments, [{ site_id: 1, locality_code: "02", role: "site_data_manager" }]);
   await assert.rejects(f.correct(), (e: any) => e.code === "OUT_OF_SCOPE");
-  f.rows.set(schema.userAreaAssignments, [{ site_id: 1, locality_code: "01" }]);
+  f.rows.set(schema.userAreaAssignments, [{ site_id: 1, locality_code: "01", role: "site_data_manager" }]);
   assert.equal((await f.correct()).bwq_task_created, true);
+});
+
+test("site corrections require a live village grant for the actor's current role", async () => {
+  for (const assignments of [[], [{site_id:1,locality_code:"01",role:"field_worker"}],
+    [{site_id:1,locality_code:"01",role:"site_data_manager",active_to:"2000-01-01"}],
+    [{site_id:1,locality_code:"01",role:"site_data_manager",active_from:"2099-01-01"}]]) {
+    const f=fixture();f.rows.set(schema.users,[{active:true,role:"site_data_manager",site_id:1}]);f.rows.set(schema.userAreaAssignments,assignments);
+    await assert.rejects(f.correct(),(error:any)=>error.code==="OUT_OF_SCOPE");assert.equal(f.writes.length,0);
+  }
+  const denied=fixture();denied.rows.set(schema.users,[{active:true,role:"site_data_manager",site_id:1,staff_id:"staff"}]);denied.rows.set(schema.dataAccessProfiles,[{can_access_pii:false,can_access_raw_crfs:false}]);
+  await assert.rejects(denied.correct(),(error:any)=>error.code==="INSUFFICIENT_DATA_ACCESS");assert.equal(denied.writes.length,0);
+  const central=fixture();central.rows.set(schema.users,[{active:true,role:"central_admin",site_id:null,staff_id:"staff"}]);central.rows.set(schema.dataAccessProfiles,[{can_access_pii:false,can_access_raw_crfs:false}]);
+  assert.equal((await central.correct()).bwq_task_created,true);
 });
 
 test("BHQ age and marital eligibility boundaries reject unknowns and preserve corrections", async () => {

@@ -24,6 +24,10 @@ export async function correctMemberSex(memberId: string, actorId: string, input:
     if (!actor?.active || !["central_admin", "site_data_manager", "site_research_scientist"].includes(actor.role)) {
       throw new MemberSexCorrectionError(403, "INSUFFICIENT_PERMISSIONS", "Current user cannot correct member sex");
     }
+    if (actor.role !== "central_admin" && actor.staff_id) {
+      const [profile] = await tx.select().from(schema.dataAccessProfiles).where(eq(schema.dataAccessProfiles.staff_id, actor.staff_id));
+      if (profile && (!profile.can_access_pii || !profile.can_access_raw_crfs)) throw new MemberSexCorrectionError(403, "INSUFFICIENT_DATA_ACCESS", "PII and raw CRF access are required");
+    }
     const [knownMember] = await tx.select().from(schema.householdMembers)
       .where(eq(schema.householdMembers.household_member_id, memberId));
     if (!knownMember) throw new MemberSexCorrectionError(404, "MEMBER_NOT_FOUND", "Member not found");
@@ -40,12 +44,12 @@ export async function correctMemberSex(memberId: string, actorId: string, input:
       throw new MemberSexCorrectionError(409, "MEMBER_CONTEXT_CHANGED", "Member household context needs review");
     }
     if (actor.role !== "central_admin") {
-      const today = new Date().toISOString().slice(0, 10);
+      const today = new Intl.DateTimeFormat("en-CA", {timeZone:"Asia/Kolkata",year:"numeric",month:"2-digit",day:"2-digit"}).format(new Date());
       const assignments = (await tx.select().from(schema.userAreaAssignments)
         .where(eq(schema.userAreaAssignments.user_id, actorId)))
-        .filter((a) => (!a.active_from || a.active_from <= today) && (!a.active_to || a.active_to >= today));
-      if (actor.site_id !== member.site_id || (assignments.length > 0 && !assignments.some(
-        (a) => a.site_id === member.site_id && a.locality_code === member.locality_code))) {
+        .filter((a) => a.role === actor.role && (!a.active_from || a.active_from <= today) && (!a.active_to || a.active_to >= today));
+      if (actor.site_id !== member.site_id || !assignments.some(
+        (a) => a.site_id === member.site_id && a.locality_code === member.locality_code)) {
         throw new MemberSexCorrectionError(403, "OUT_OF_SCOPE", "Member is outside the user's current area scope");
       }
     }

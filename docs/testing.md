@@ -2,6 +2,10 @@
 
 Use the smallest relevant verification set for the files changed. This document records the detailed command order; `AGENTS.md` only points here.
 
+## BHQ Draft Corrections
+
+Run `validateBhqDraftsPage.mjs` and the existing filled-BHQ/member correction UI validators, draft correction API tests and both typechecks. On mobile run `validateBhqDraftCorrections.mjs`, `validateQuestionnaireDraftRepositoryNative.mjs`, `validateQuestionnaireDraftWorkflow.mjs`, `validateFormStartupLifecycle.mjs` and translation inventory checks. Cover site/village/role isolation, current scope/options, incomplete drafts, missing members, stale previews, final-task/submitted-state rejection, immutable final evidence and zero task/projection changes. Verify admin revision delivery through push-before-pull, older apps without acknowledgements, newer unrelated offline answers, preserved section/checklist/locale, multiple corrections, retries, same-field displaced-value preservation, malformed history and roster-identity conflicts, and terminal drafts never being revived. Run any PostgreSQL fixture only against an isolated localhost schema with one DB test owner. Do not submit test corrections to AWS. Deploying the portal/API alone is insufficient for the full client conflict-safe merge; release the corresponding production APK only after explicit build/publication approval.
+
 ## UF Manager
 
 Verify active Central Admin listing, village options, private images and UF marking across sites, including accounts without a site or PII/raw-CRF profile permissions. Preserve scientist own-site isolation, capability checks, stale-role/site rejection and ANC view-only behavior. UF/ANC scientists must see only actively assigned villages; test missing, expired, removed, former-role and foreign-site assignments for lists, options, image reads and UF marking. Central Admin bypasses village scope.

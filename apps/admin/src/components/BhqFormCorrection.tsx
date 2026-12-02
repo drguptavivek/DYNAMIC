@@ -5,7 +5,7 @@ import styles from "./BhqFormCorrection.module.css";
 
 type Answers = Record<string, unknown>;
 type Question = Record<string, any>;
-type Context = { form_response_id: string; household_id: string; form_version: string; definition: Question; answers: Answers; locked_fields: string[] };
+type Context = { conflicts?: { path: (string | number)[]; local_value: unknown; corrected_value: unknown }[]; form_response_id?: string; draft_id?: string; household_id: string; form_version: string; definition: Question; answers: Answers; locked_fields: string[] };
 type Preview = { preview_token: string; can_apply: boolean; changes: { field: string; label: string; old_value: unknown; new_value: unknown }[]; tasks_to_create: { form_code: string; target_date: string }[]; tasks_to_withdraw: { task_id: string; form_code: string }[]; warnings: string[] };
 type Path = (string | number)[];
 const text = (value: unknown): string => typeof value === "string" ? value : value && typeof value === "object" ? text((value as Question).default || (value as Question).en || Object.values(value).find(entry => typeof entry === "string" && entry)) : "";
@@ -33,10 +33,11 @@ function definitionQuestions(definition: Question, questions = new Map<string, Q
   return questions;
 }
 
-export default function BhqFormCorrection({ member, onClose, onSaved, onBusyChange }: {
-  member: { household_member_id: string; household_id: string; name?: string };
-  onClose: () => void; onSaved: (message: string) => void; onBusyChange: (busy: boolean) => void;
-}) {
+type Props = { onClose: () => void; onSaved: (message: string) => void; onBusyChange: (busy: boolean) => void } & (
+  { member: { household_member_id: string; household_id: string; name?: string }; draftId?: never; householdId?: never } |
+  { member?: never; draftId: string; householdId: string }
+);
+export default function BhqFormCorrection({ member, draftId, householdId, onClose, onSaved, onBusyChange }: Props) {
   const [context, setContext] = useState<Context | null>(null);
   const [answers, setAnswers] = useState<Answers>({});
   const [reason, setReason] = useState("");
@@ -46,20 +47,22 @@ export default function BhqFormCorrection({ member, onClose, onSaved, onBusyChan
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [revision, setRevision] = useState(0);
-  const path = `/members/${encodeURIComponent(member.household_member_id)}`;
+  const expectedHousehold = householdId || member?.household_id;
+  const path = draftId ? `/bhq-drafts/${encodeURIComponent(draftId)}` : `/members/${encodeURIComponent(member!.household_member_id)}`;
+  const endpoint = (action: string) => `${path}/${draftId ? action : `bhq-${action}`}`;
   const dirty = !!context && JSON.stringify(answers) !== JSON.stringify(context.answers);
 
   useEffect(() => {
     let cancelled = false;
     setLoading(true); setError(""); setContext(null); setPreview(null); setVerified(false); setReason("");
-    api.get<Context>(`${path}/bhq-correction-context`).then(result => {
+    api.get<Context>(endpoint("correction-context")).then(result => {
       if (cancelled) return;
-      if (result.household_id !== member.household_id) throw new Error("The saved BHQ does not belong to this household.");
+      if (result.household_id !== expectedHousehold || draftId && result.draft_id !== draftId) throw new Error("The saved BHQ does not belong to this household.");
       setContext(result); setAnswers(clone(result.answers));
     }).catch(value => { if (!cancelled) setError(value instanceof Error ? value.message : "Could not load the saved BHQ."); })
       .finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
-  }, [path, member.household_id, revision]);
+  }, [path, expectedHousehold, revision]);
 
   useEffect(() => {
     const previous = document.activeElement as HTMLElement | null;
@@ -102,21 +105,21 @@ export default function BhqFormCorrection({ member, onClose, onSaved, onBusyChan
     });
     invalidate();
   }
-  function payload() { return { form_response_id: context!.form_response_id, answers, reason: reason.trim() }; }
+  function payload() { return { ...(draftId ? { draft_id: context!.draft_id } : { form_response_id: context!.form_response_id }), answers, reason: reason.trim() }; }
   async function requestPreview(event: React.FormEvent) {
     event.preventDefault();
     if (!context || busy || !dirty || !reason.trim()) return;
     setBusy(true); onBusyChange(true); invalidate();
-    try { setPreview(await api.post<Preview>(`${path}/bhq-correction-preview`, payload())); }
+    try { setPreview(await api.post<Preview>(endpoint("correction-preview"), payload())); }
     catch (value) { setError(value instanceof Error ? value.message : "Could not preview the BHQ corrections."); }
     finally { setBusy(false); onBusyChange(false); }
   }
   async function save() {
     if (!context || !preview?.can_apply || !verified || busy) return;
-    if (!window.confirm(`Apply these verified BHQ corrections for household ${context.household_id}? The original submission and completed history will be preserved.`)) return;
+    if (!window.confirm(`Apply these verified BHQ corrections for household ${context.household_id}? ${draftId ? "The worker will receive the corrected draft on sync and resume at the saved section. No tasks are generated until final submission." : "The original submission and completed history will be preserved."}`)) return;
     setBusy(true); onBusyChange(true); setError("");
     try {
-      const result = await api.post<{ message: string }>(`${path}/bhq-corrections`, { ...payload(), preview_token: preview.preview_token });
+      const result = await api.post<{ message: string }>(endpoint("corrections"), { ...payload(), preview_token: preview.preview_token });
       onSaved(`${result.message} Ask the assigned field worker to sync the app.`);
     } catch (value) { setError(value instanceof Error ? value.message : "Could not save the BHQ corrections. Preview again before retrying."); setPreview(null); setVerified(false); }
     finally { setBusy(false); onBusyChange(false); }
@@ -152,7 +155,7 @@ export default function BhqFormCorrection({ member, onClose, onSaved, onBusyChan
     const description = text(question.description);
     const control = yearsWithSpecialCodes && question.type === "text" ? <div className={styles.specialYears}>
       <label>Completed years<input aria-label={title} type="number" min="0" max="25" step="1" value={choices.some((choice: any) => String(choice.value) === String(value)) ? "" : typeof value === "number" || typeof value === "string" ? value : ""} disabled={locked} onChange={event => change(answerPath, event.target.value === "" ? "" : Number(event.target.value))} /></label>
-      <label>Or select a recorded answer<select aria-label={`${title}: special answer`} value={choices.some((choice: any) => String(choice.value) === String(value)) ? JSON.stringify(choices.find((choice: any) => String(choice.value) === String(value)).value) : ""} disabled={locked} onChange={event => change(answerPath, event.target.value ? JSON.parse(event.target.value) : "")}><option value="">Enter completed years</option>{choices.map((choice: any) => <option key={String(choice.value)} value={JSON.stringify(choice.value)}>{choice.label}</option>)}</select></label>
+      <label>Or select a recorded answer<select aria-label={`${title}: special answer`} value={choices.some((choice: any) => String(choice.value) === String(value)) ? JSON.stringify(choices.find((choice: any) => String(choice.value) === String(value)).value) : ""} disabled={locked} onChange={event => change(answerPath, event.target.value ? JSON.parse(event.target.value) : "")}><option value="">Enter completed years</option>{choices.map((choice: any) => <option key={String(choice.value)} value={JSON.stringify(choice.value)} disabled={!!draftId && name === "hhq_language_questionnaire" && Number(choice.value) === 6}>{choice.label}</option>)}</select></label>
     </div> : question.type === "checkbox" ? <div className={styles.choices}>{choices.map((choice: any) => {
       const selected = Array.isArray(value) ? value : value === undefined || value === null || value === "" ? [] : [value];
       const exclusive = choice.exclusive || name === "hhq_observation_only" && choice.value === "C";
@@ -162,11 +165,11 @@ export default function BhqFormCorrection({ member, onClose, onSaved, onBusyChan
       }} />{choice.label}</label>;
     })}</div> : ["radiogroup", "dropdown"].includes(question.type) && choices.length ? <select aria-label={title} value={!hasValue(value) ? "" : JSON.stringify(choices.find((choice: any) => String(choice.value) === String(value))?.value ?? value)} disabled={locked} onChange={event => change(answerPath, event.target.value ? JSON.parse(event.target.value) : "")}>
       <option value="">Not recorded</option>{value !== undefined && value !== null && value !== "" && !choices.some((choice: any) => String(choice.value) === String(value)) && <option value={JSON.stringify(value)}>{display(value)} (recorded value)</option>}
-      {choices.map((choice: any) => <option key={String(choice.value)} value={JSON.stringify(choice.value)}>{choice.label}</option>)}
+      {choices.map((choice: any) => <option key={String(choice.value)} value={JSON.stringify(choice.value)} disabled={!!draftId && name === "hhq_language_questionnaire" && Number(choice.value) === 6}>{choice.label}</option>)}
     </select> : question.type === "comment" ? <textarea aria-label={title} value={typeof value === "string" ? value : ""} disabled={locked} maxLength={question.maxLength} onChange={event => change(answerPath, event.target.value)} />
       : (question.type === "text" || question.type === "expression") && (!hasValue(value) || typeof value === "string" || typeof value === "number") ? <input aria-label={title} type={question.type === "expression" ? "text" : question.inputType || "text"} step={question.inputType === "number" ? "any" : undefined} value={typeof value === "string" || typeof value === "number" ? value : ""} disabled={locked || question.type === "expression"} min={question.min ?? question.validators?.find((item: Question) => item.type === "numeric")?.minValue} max={question.max ?? question.validators?.find((item: Question) => item.type === "numeric")?.maxValue} maxLength={question.maxLength} onChange={event => change(answerPath, question.inputType === "number" && event.target.value !== "" ? Number(event.target.value) : event.target.value)} />
       : <p className={styles.recorded}>{display(value)}</p>;
-    return <div key={key} className={styles.question}><label>{title}</label>{description && <p>{description}</p>}{["hhq_interview_date", "hhq_competent_respondent_available", "hhq_consent_study_provide_pis_explain_study_adult_member", "hhq_result_interview"].includes(name) && <p>Changes to this field require separate workflow review and cannot be applied through this editor.</p>}{control}{!applicable ? <span className={styles.readOnly}>Not applicable to current answers. The recorded value is preserved.</span> : locked && <span className={styles.readOnly}>Read only</span>}</div>;
+    return <div key={key} className={styles.question}><label>{title}</label>{description && <p>{description}</p>}{!draftId && ["hhq_interview_date", "hhq_competent_respondent_available", "hhq_consent_study_provide_pis_explain_study_adult_member", "hhq_result_interview"].includes(name) && <p>Changes to this field require separate workflow review and cannot be applied through this editor.</p>}{control}{!applicable ? <span className={styles.readOnly}>Not applicable to current answers. The recorded value is preserved.</span> : locked && <span className={styles.readOnly}>Read only</span>}</div>;
   }
   const questions = context ? definitionQuestions(context.definition) : new Map<string, Question>();
   function previewValue(field: string, value: unknown): string {
@@ -180,23 +183,24 @@ export default function BhqFormCorrection({ member, onClose, onSaved, onBusyChan
   }
   const additional = Object.entries(answers).filter(([name]) => !questions.has(name));
   return <div className={styles.backdrop}><section id="bhq-correction-dialog" className={styles.dialog} role="dialog" aria-modal="true" aria-labelledby="bhq-correction-title">
-    <header><div><h2 id="bhq-correction-title">Edit filled BHQ</h2><p>Household {member.household_id}{context && ` · Version ${context.form_version}`}</p></div><button id="bhq-correction-close" type="button" disabled={busy} onClick={close}>Close</button></header>
-    <div className={styles.content} tabIndex={0} aria-label="Filled BHQ correction form">
-      {loading ? <p role="status">Loading the filled BHQ…</p> : context ? <form noValidate onSubmit={requestPreview}>
-        <p>Correct verified mistakes only. Original answers and completed history are preserved. Household and member identities stay fixed.</p>
+    <header><div><h2 id="bhq-correction-title">{draftId ? "Edit BHQ draft" : "Edit filled BHQ"}</h2><p>Household {expectedHousehold}{context && ` · Version ${context.form_version}`}</p></div><button id="bhq-correction-close" type="button" disabled={busy} onClick={close}>Close</button></header>
+    <div className={styles.content} tabIndex={0} aria-label={draftId ? "BHQ draft correction form" : "Filled BHQ correction form"}>
+      {loading ? <p role="status">{draftId ? "Loading the BHQ draft…" : "Loading the filled BHQ…"}</p> : context ? <form noValidate onSubmit={requestPreview}>
+        <p>{draftId ? "Correct this server-backed draft only after verifying the mistake. The worker receives corrections on sync and resumes at the saved section. Unrelated answers are preserved; tasks are generated only after final submission. Household and member identities stay fixed." : "Correct verified mistakes only. Original answers and completed history are preserved. Household and member identities stay fixed."}</p>
+        {!!context.conflicts?.length && <details className={styles.additional}><summary>Worker edits that conflicted with earlier corrections</summary>{context.conflicts.map((conflict, index) => <p key={index}><strong>{conflict.path.join(".")}</strong>: worker value {display(conflict.local_value)}; corrected value {display(conflict.corrected_value)}</p>)}</details>}
         {(context.definition.pages || [{ name: "bhq", title: "BHQ", elements: context.definition.elements || [] }]).map((page: Question) => <section key={page.name} className={styles.section}><h3>{text(page.title) || page.name}</h3>{page.elements?.map((question: Question) => renderQuestion(visible(page, answers) ? question : { ...question, visible: false }))}</section>)}
         {!!additional.length && <details className={styles.additional}><summary>Additional recorded fields (read only)</summary>{additional.map(([name, value]) => <p key={name}><strong>{name}</strong>: {display(value)}</p>)}</details>}
         <section className={styles.review}><label htmlFor="bhq-correction-reason">Reason and verification details</label><textarea id="bhq-correction-reason" aria-label="BHQ correction reason" maxLength={1000} value={reason} disabled={busy} onChange={event => { setReason(event.target.value); invalidate(); }} />
           <button type="submit" disabled={busy || !dirty || !reason.trim()}>{busy ? "Checking…" : "Preview BHQ changes and tasks"}</button>
           {preview && <div aria-label="BHQ correction impact preview"><h3>Review before saving</h3>{preview.changes.map(change => <p key={change.field}><strong>{change.label}</strong>: {previewValue(change.field, change.old_value)} → {previewValue(change.field, change.new_value)}</p>)}
-            <p>{preview.tasks_to_create.length} tasks to create · {preview.tasks_to_withdraw.length} unfinished tasks to withdraw</p>
+            <p>{draftId ? "No tasks are generated by a draft correction." : <>{preview.tasks_to_create.length} tasks to create · {preview.tasks_to_withdraw.length} unfinished tasks to withdraw</>}</p>
             {preview.tasks_to_create.map((task, index) => <p key={`create-${index}`}>Create {formName(task.form_code)} · {task.target_date}</p>)}
             {preview.tasks_to_withdraw.map(task => <p key={task.task_id}>Withdraw {formName(task.form_code)} · {task.task_id}</p>)}
             {preview.warnings.map((warning, index) => <p key={index} className={styles.warning}>{warning}</p>)}
             {preview.can_apply && <><label className={styles.verify}><input type="checkbox" aria-label="Verify BHQ corrections" checked={verified} disabled={busy} onChange={event => setVerified(event.target.checked)} />I verified these corrections and reviewed their task impact.</label><button type="button" disabled={busy || !verified} onClick={save}>{busy ? "Saving…" : "Confirm BHQ corrections"}</button></>}
           </div>}
         </section>
-      </form> : <button type="button" onClick={() => setRevision(value => value + 1)}>Reload filled BHQ</button>}
+      </form> : <button type="button" onClick={() => setRevision(value => value + 1)}>{draftId ? "Reload BHQ draft" : "Reload filled BHQ"}</button>}
       {error && <p role="alert" className={styles.warning}>{error}</p>}
     </div>
   </section></div>;

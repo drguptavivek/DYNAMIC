@@ -18,6 +18,7 @@ import { ensureAssignedPendingHhqTasks } from "../lib/assignedHhqTasks";
 import { canResumePsfAfterNeverPregnantPff } from "../lib/psfResumeEligibility";
 import { requireSyncedHouseholdBaseline } from "../lib/syncDependencies";
 import { stripHouseholdGpsMetadata } from "../../../../shared/householdGpsStorage.cjs";
+import {bhqDraftLockKey,mergeBhqDraftBackup} from "../services/bhqDraftCorrection";
 
 const router = Router();
 const attachmentUpload = multer({
@@ -476,7 +477,8 @@ router.post(
             throw new Error("Invalid draft timestamp");
           }
           const contextKey = buildDraftContextKey(req.user!.sub, draft);
-          const matchingDrafts = await db
+          const persist = async (store:typeof db) => {
+          const matchingQuery = store
             .select()
             .from(schema.questionnaireDrafts)
             .where(
@@ -485,15 +487,17 @@ router.post(
                 eq(schema.questionnaireDrafts.context_key, contextKey),
               ),
             );
+          const matchingDrafts = await (draft.form_code === "HHQ" ? matchingQuery.for("update") : matchingQuery);
           const existingByContext = matchingDrafts.find((row) => row.context_key === contextKey);
           const existingById = matchingDrafts.find((row) => row.draft_id === draftId);
+          if(existingById && (existingById.user_id!==req.user!.sub || existingById.context_key!==contextKey)) throw new Error("Draft identity belongs to a different workflow context");
 
           // A previous client version could create a second draft_id for the
           // same workflow context. Keep the context-key row as canonical and
           // retire the stale draft-id row before updating it; otherwise the
           // unique context_key constraint rejects every retry.
           if (existingByContext && existingById && existingByContext.draft_id !== existingById.draft_id) {
-            await db
+            await store
               .update(schema.questionnaireDrafts)
               .set({ draft_status: "superseded", server_updated_at: new Date() })
               .where(eq(schema.questionnaireDrafts.draft_id, existingById.draft_id));
@@ -501,8 +505,9 @@ router.post(
 
           const existing = existingByContext || existingById;
           if (existing && existing.client_updated_at >= clientUpdatedAt) {
-            continue;
+            return;
           }
+          const corrected = draft.form_code === "HHQ" ? mergeBhqDraftBackup(draft,existing) : draft;
 
           const values = {
             draft_id: existing?.draft_id || draftId,
@@ -517,8 +522,8 @@ router.post(
             locality_code: scope.locality_code,
             user_id: req.user!.sub,
             device_id: deviceId,
-            json_payload: draft.json_payload || {},
-            completion_state: draft.completion_state || {},
+            json_payload: corrected.json_payload || {},
+            completion_state: corrected.completion_state || {},
             draft_status: draft.draft_status === "active" ? "active" : String(draft.draft_status || "active"),
             submitted_form_response_id: draft.submitted_form_response_id || null,
             client_created_at: existing?.client_created_at || clientCreatedAt,
@@ -526,14 +531,21 @@ router.post(
             server_updated_at: new Date(),
           };
           if (existing) {
-            await db
+            await store
               .update(schema.questionnaireDrafts)
               .set(values)
               .where(eq(schema.questionnaireDrafts.draft_id, existing.draft_id));
           } else {
-            await db.insert(schema.questionnaireDrafts).values(values);
+            await store.insert(schema.questionnaireDrafts).values(values);
           }
           synced += 1;
+          };
+          if(draft.form_code === "HHQ") {
+            await db.transaction(async tx=>{
+              await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${bhqDraftLockKey(contextKey)},0))`);
+              await persist(tx as unknown as typeof db);
+            });
+          } else await persist(db);
         } catch (error) {
           const message = describeDraftSyncError(error);
           console.error("Draft sync rejected", {

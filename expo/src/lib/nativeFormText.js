@@ -140,6 +140,8 @@ export const NATIVE_FORM_TEXT = {
     "bhq_edit_roster": "Edit roster",
     "bhq_confirm_roster_before_section_03": "Confirm the household roster before Section 03.",
     "bhq_roster_confirmed": "Household roster confirmed.",
+    "bhq_draft_corrected": "Your data manager or scientist corrected this BHQ draft. Review the corrected answers, then continue from your saved section.",
+    "bhq_draft_correction_conflict": "Some offline answers differed from the verified corrections. The corrected answers are shown; the differing values are preserved for your data manager to review.",
     "bhq_add_member_required": "Add at least one household member before continuing.",
     "bhq_add_missing_child": "Add the missing small child or infant, then review the listing again.",
     "bhq_add_other_resident": "Add the other usual resident, then review the listing again.",

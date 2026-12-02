@@ -21,6 +21,7 @@ const identityNames = ["hhq_site_id", "hhq_locality_code", "hhq_structure_map_id
   "member_line_number", "member_individual_id", "member_registry_individual_id", "member_registry_uid", "member_registry_status", "member_registry_name", "member_registry_age_years", "member_registry_sex", "member_registry_domicile"];
 const derivedNames = ["hhq_total_household_members", "hhq_total_eligible_women", "member_woman_questionnaire_eligible", "hhq_dwelling_other_specify"];
 const lifecycleNames = ["hhq_interview_date", "hhq_competent_respondent_available", "hhq_consent_study_provide_pis_explain_study_adult_member", "hhq_result_interview"];
+export const bhqCorrectionLockedFields = [...identityNames, ...derivedNames];
 const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
 const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value));
 const blank = (value: unknown) => value === undefined || value === null || value === "" || (Array.isArray(value) && value.length === 0);
@@ -37,6 +38,9 @@ export function getBhqCorrectionDefinition() {
   if (!prepared) throw new BhqFormCorrectionError(503, "FORM_UNAVAILABLE", "BHQ definition is unavailable");
   const definition = clone(prepared);
   for (const question of flatten(definition)) {
+    if (question.name === "hhq_language_questionnaire") {
+      question.visible = true; question.readOnly = false; delete question.visibleIf;
+    }
     // A verified coordinate correction edits both values, rather than capturing a new GPS fix.
     if (["hhq_gps_latitude", "hhq_gps_longitude"].includes(question.name)) {
       question.readOnly = false; question.inputType = "number";
@@ -136,6 +140,19 @@ export function validateBhqCorrectionAnswers(definition: Question, original: Ans
   if (Object.prototype.hasOwnProperty.call(next, "hhq_total_household_members")) next.hhq_total_household_members = rows.length;
   if (Object.prototype.hasOwnProperty.call(next, "hhq_total_eligible_women")) next.hhq_total_eligible_women = rows.filter((row: Answers) => Number(row.member_sex) === 2 && Number(row.member_age_years) >= 18 && Number(row.member_age_years) <= 49 && !blank(row.member_marital_status) && Number(row.member_marital_status) !== 7).length;
   if (Object.prototype.hasOwnProperty.call(original, "hhq_dwelling_other_specify")) next.hhq_dwelling_other_specify = next.hhq_competent_respondent_other_specify || original.hhq_dwelling_other_specify;
+  return next;
+}
+
+export function validateBhqDraftCorrectionAnswers(original: Answers, submitted: Answers, householdId: string) {
+  const definition = getBhqCorrectionDefinition();
+  // A draft is incomplete recovery state, not a final-submission validation gate.
+  for (const question of flatten(definition)) question.isRequired = false;
+  const next = validateBhqCorrectionAnswers(definition,
+    {...original, [rosterName]: original[rosterName] || []},
+    {...submitted, [rosterName]: submitted[rosterName] || []}, householdId);
+  if (!same(original.hhq_language_questionnaire, next.hhq_language_questionnaire) &&
+    ![1,2,3,4,5,7].includes(Number(next.hhq_language_questionnaire))) invalid("Choose a supported questionnaire language");
+  if (!(rosterName in original) && !(rosterName in submitted)) delete next[rosterName];
   return next;
 }
 

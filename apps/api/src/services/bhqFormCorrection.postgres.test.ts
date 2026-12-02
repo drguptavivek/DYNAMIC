@@ -8,6 +8,8 @@ import {getTableConfig,PgDialect,PgTable} from 'drizzle-orm/pg-core';
 import {schema} from '../db';
 import {runWithDb} from '../lib/dbContext';
 import {getBhqFormCorrectionContext,previewBhqFormCorrection,applyBhqFormCorrection} from './bhqFormCorrection';
+import {getMemberCorrectionContext,previewMemberWorkflowCorrection} from './memberWorkflowCorrection';
+import {correctMemberSex} from './memberSexCorrection';
 const url=process.env.BHQ_CORRECTION_TEST_DATABASE_URL;
 test('full BHQ corrections preserve evidence and allocations with scoped atomic workflow updates',{skip:!url},async()=>{
  const target=new URL(url!);assert.ok(['localhost','127.0.0.1'].includes(target.hostname));
@@ -36,6 +38,17 @@ test('full BHQ corrections preserve evidence and allocations with scoped atomic 
   const context=()=>call(()=>getBhqFormCorrectionContext(one,'manager'));
   const preview=(answers:Record<string,any>)=>call(()=>previewBhqFormCorrection(one,'manager',{form_response_id:source,answers,reason:'Verified correction'}));
   const apply=(answers:Record<string,any>,preview_token:string)=>call(()=>applyBhqFormCorrection(one,'manager',{form_response_id:source,answers,reason:'Verified correction',preview_token}));
+  const genericContext=(actor='manager')=>call(()=>getMemberCorrectionContext(one,actor));
+  const legacyCorrection=()=>call(()=>correctMemberSex(one,'manager',{field:'sex',old_value:1,new_value:2,reason:'Verified correction'}));
+  await database.update(schema.users).set({site_id:2}).where(eq(schema.users.user_id,'foreign'));await assert.rejects(genericContext('foreign'),/outside/);
+  for(const grant of [{role:'field_worker',active_to:null,active_from:null},{role:'site_data_manager',active_to:'2000-01-01',active_from:null},{role:'site_data_manager',active_to:null,active_from:'2099-01-01'}]){
+   await database.update(schema.userAreaAssignments).set(grant).where(eq(schema.userAreaAssignments.assignment_id,'area'));
+   await assert.rejects(genericContext(),/outside/);await assert.rejects(legacyCorrection(),/outside/);
+  }
+  await database.update(schema.userAreaAssignments).set({role:'site_data_manager',active_to:null,active_from:null}).where(eq(schema.userAreaAssignments.assignment_id,'area'));
+  await database.update(schema.users).set({staff_id:'boss-staff'}).where(eq(schema.users.user_id,'central'));
+  await database.insert(schema.dataAccessProfiles).values({profile_id:'boss-profile',staff_id:'boss-staff',can_access_pii:false,can_access_raw_crfs:false});
+  assert.equal((await genericContext('central')).member_id,one);assert.equal((await call(()=>previewMemberWorkflowCorrection(one,'central',{changes:{sex:2},reason:'Verified correction'}))).can_apply,true);
   await assert.rejects(call(()=>getBhqFormCorrectionContext(one,'foreign')),/outside/);
   await assert.rejects(call(()=>getBhqFormCorrectionContext(one,'worker')),/cannot correct/);
   const allocation=await database.select().from(schema.fieldWorkerHouseholdAssignments);
