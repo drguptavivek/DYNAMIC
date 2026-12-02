@@ -1,0 +1,203 @@
+import { useEffect, useState } from "react";
+import { ConditionRunner } from "survey-core";
+import { api } from "../lib/api";
+import styles from "./BhqFormCorrection.module.css";
+
+type Answers = Record<string, unknown>;
+type Question = Record<string, any>;
+type Context = { form_response_id: string; household_id: string; form_version: string; definition: Question; answers: Answers; locked_fields: string[] };
+type Preview = { preview_token: string; can_apply: boolean; changes: { field: string; label: string; old_value: unknown; new_value: unknown }[]; tasks_to_create: { form_code: string; target_date: string }[]; tasks_to_withdraw: { task_id: string; form_code: string }[]; warnings: string[] };
+type Path = (string | number)[];
+const text = (value: unknown): string => typeof value === "string" ? value : value && typeof value === "object" ? text((value as Question).default || (value as Question).en || Object.values(value).find(entry => typeof entry === "string" && entry)) : "";
+const clone = <T,>(value: T): T => JSON.parse(JSON.stringify(value));
+const formName = (value: string) => value === "WQ" ? "BWQ" : value === "HHQ" ? "BHQ" : value;
+const display = (value: unknown): string => value === undefined || value === null || value === "" ? "Not recorded" : Array.isArray(value) ? value.map(display).join("; ") : typeof value === "object" ? Object.entries(value).map(([key, entry]) => `${key}: ${display(entry)}`).join("; ") : String(value);
+const hasValue = (value: unknown) => value !== undefined && value !== null && value !== "";
+function visible(definition: Question, answers: Answers, row?: Answers): boolean {
+  if (definition.visible === false) return false;
+  if (!definition.visibleIf) return true;
+  try { return !!new ConditionRunner(definition.visibleIf).runValues({ ...answers, ...row, panel: row }); }
+  catch { return false; }
+}
+function atPath(answers: Answers, path: Path): unknown { return path.reduce<any>((value, part) => value?.[part], answers); }
+function changedAt(answers: Answers, path: Path, value: unknown): Answers {
+  const next = clone(answers);
+  let target: any = next;
+  for (let index = 0; index < path.length - 1; index++) target = target[path[index]] ??= typeof path[index + 1] === "number" ? [] : {};
+  target[path[path.length - 1]] = value;
+  return next;
+}
+function definitionQuestions(definition: Question, questions = new Map<string, Question>()): Map<string, Question> {
+  if (definition.name) questions.set(definition.name, definition);
+  for (const key of ["pages", "elements", "templateElements", "items"]) for (const child of definition[key] || []) definitionQuestions(child, questions);
+  return questions;
+}
+
+export default function BhqFormCorrection({ member, onClose, onSaved, onBusyChange }: {
+  member: { household_member_id: string; household_id: string; name?: string };
+  onClose: () => void; onSaved: (message: string) => void; onBusyChange: (busy: boolean) => void;
+}) {
+  const [context, setContext] = useState<Context | null>(null);
+  const [answers, setAnswers] = useState<Answers>({});
+  const [reason, setReason] = useState("");
+  const [preview, setPreview] = useState<Preview | null>(null);
+  const [verified, setVerified] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [revision, setRevision] = useState(0);
+  const path = `/members/${encodeURIComponent(member.household_member_id)}`;
+  const dirty = !!context && JSON.stringify(answers) !== JSON.stringify(context.answers);
+
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true); setError(""); setContext(null); setPreview(null); setVerified(false); setReason("");
+    api.get<Context>(`${path}/bhq-correction-context`).then(result => {
+      if (cancelled) return;
+      if (result.household_id !== member.household_id) throw new Error("The saved BHQ does not belong to this household.");
+      setContext(result); setAnswers(clone(result.answers));
+    }).catch(value => { if (!cancelled) setError(value instanceof Error ? value.message : "Could not load the saved BHQ."); })
+      .finally(() => { if (!cancelled) setLoading(false); });
+    return () => { cancelled = true; };
+  }, [path, member.household_id, revision]);
+
+  useEffect(() => {
+    const previous = document.activeElement as HTMLElement | null;
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    document.getElementById("bhq-correction-close")?.focus();
+    return () => { document.body.style.overflow = previousOverflow; previous?.focus(); };
+  }, []);
+  useEffect(() => {
+    const handleKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") { event.preventDefault(); close(); return; }
+      if (event.key !== "Tab") return;
+      const dialog = document.getElementById("bhq-correction-dialog");
+      const controls = [...(dialog?.querySelectorAll<HTMLElement>('button:not(:disabled),input:not(:disabled),select:not(:disabled),textarea:not(:disabled),[tabindex="0"]') || [])];
+      const first = controls[0], last = controls[controls.length - 1];
+      if (event.shiftKey && (document.activeElement === first || !dialog?.contains(document.activeElement))) { event.preventDefault(); last?.focus(); }
+      if (!event.shiftKey && (document.activeElement === last || !dialog?.contains(document.activeElement))) { event.preventDefault(); first?.focus(); }
+    };
+    window.addEventListener("keydown", handleKey);
+    return () => window.removeEventListener("keydown", handleKey);
+  }, [busy, dirty, onClose]);
+  useEffect(() => {
+    if (!dirty) return;
+    const preventLeaving = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = ""; };
+    window.addEventListener("beforeunload", preventLeaving);
+    return () => window.removeEventListener("beforeunload", preventLeaving);
+  }, [dirty]);
+
+  function close() {
+    if (busy || dirty && !window.confirm("Discard the unsaved BHQ corrections?")) return;
+    onClose();
+  }
+  function invalidate() { setPreview(null); setVerified(false); setError(""); }
+  function change(answerPath: Path, value: unknown) {
+    setAnswers(current => {
+      let next = changedAt(current, answerPath, value);
+      if (answerPath[answerPath.length - 1] === "member_living_since_birth" && Number(value) === 95) next = changedAt(next, [...answerPath.slice(0, -1), "member_residence_duration"], { years: "", months: "" });
+      if (answerPath[answerPath.length - 2] === "member_residence_duration" && hasValue(value)) next = changedAt(next, [...answerPath.slice(0, -2), "member_living_since_birth"], "");
+      return next;
+    });
+    invalidate();
+  }
+  function payload() { return { form_response_id: context!.form_response_id, answers, reason: reason.trim() }; }
+  async function requestPreview(event: React.FormEvent) {
+    event.preventDefault();
+    if (!context || busy || !dirty || !reason.trim()) return;
+    setBusy(true); onBusyChange(true); invalidate();
+    try { setPreview(await api.post<Preview>(`${path}/bhq-correction-preview`, payload())); }
+    catch (value) { setError(value instanceof Error ? value.message : "Could not preview the BHQ corrections."); }
+    finally { setBusy(false); onBusyChange(false); }
+  }
+  async function save() {
+    if (!context || !preview?.can_apply || !verified || busy) return;
+    if (!window.confirm(`Apply these verified BHQ corrections for household ${context.household_id}? The original submission and completed history will be preserved.`)) return;
+    setBusy(true); onBusyChange(true); setError("");
+    try {
+      const result = await api.post<{ message: string }>(`${path}/bhq-corrections`, { ...payload(), preview_token: preview.preview_token });
+      onSaved(`${result.message} Ask the assigned field worker to sync the app.`);
+    } catch (value) { setError(value instanceof Error ? value.message : "Could not save the BHQ corrections. Preview again before retrying."); setPreview(null); setVerified(false); }
+    finally { setBusy(false); onBusyChange(false); }
+  }
+  function renderQuestion(question: Question, parent: Path = [], row?: Answers, parentLocked = false): React.ReactNode {
+    const name = question.name;
+    if (typeof name !== "string") return question.elements?.map((entry: Question) => renderQuestion(entry, parent, row, parentLocked));
+    if (name === "member_living_since_birth") return null;
+    const answerPath = [...parent, name], value = atPath(answers, answerPath);
+    const key = answerPath.join(".");
+    const title = (text(question.title) || name).replace(/\{panel\.([^}]+)\}/g, (_, field) => display(row?.[field]));
+    const applicable = visible(question, answers, row);
+    const locked = busy || parentLocked || !applicable || question.readOnly === true || !!question.expression || !!context?.locked_fields.includes(name) || !!context?.locked_fields.includes(key);
+    if (!applicable && !hasValue(value) && !question.elements) return null;
+    if (question.type === "html") return <p key={key} className={styles.instruction}>{text(question.html).replace(/<[^>]*>/g, " ")}</p>;
+    if (question.type === "panel") return <fieldset key={key}><legend>{title}</legend>{question.elements?.map((entry: Question) => renderQuestion(applicable ? entry : { ...entry, visible: false }, parent, row, locked))}</fieldset>;
+    if (question.type === "paneldynamic") {
+      const rows = Array.isArray(value) ? value as Answers[] : [];
+      const roster = name === "hhq_household_members";
+      return <fieldset key={key} className={styles.repeat}><legend>{title}</legend><p>{roster ? "Existing members retain their IDs and order." : "Recorded contact numbers"}</p>
+        {rows.map((entry, index) => <fieldset key={index} className={styles.repeatRow}><legend>{roster ? `Member ${display(entry.member_line_number || index + 1)}: ${display(entry.member_name)}` : `Entry ${index + 1}`}</legend>{question.templateElements?.map((child: Question) => renderQuestion(applicable ? child : { ...child, visible: false }, [...answerPath, index], entry, locked))}
+          {!roster && !locked && <button type="button" onClick={() => change(answerPath, rows.filter((_, rowIndex) => rowIndex !== index))}>Remove contact {index + 1}</button>}
+        </fieldset>)}
+        {!rows.length && <p>None recorded.</p>}
+        {!roster && !locked && <button type="button" onClick={() => change(answerPath, [...rows, {}])}>Add contact number</button>}
+      </fieldset>;
+    }
+    if (question.type === "multipletext") return <fieldset key={key}><legend>{title}</legend>{(question.items || []).map((item: Question) => renderQuestion({ ...item, type: "text", readOnly: locked }, answerPath, row, locked))}
+      {(question.specialChoices || []).map((choice: Question) => <label className={styles.verify} key={choice.name}><input type="checkbox" aria-label={`${title}: ${text(choice.text)}`} checked={String(atPath(answers, [...parent, choice.name])) === String(choice.value)} disabled={locked} onChange={event => change([...parent, choice.name], event.target.checked ? choice.value : "")} />{text(choice.text)}</label>)}
+    </fieldset>;
+    const choices = Array.isArray(question.choices) ? question.choices.map((choice: any) => typeof choice === "object" ? { value: choice.value, label: text(choice.text) || String(choice.value), exclusive: choice.isExclusive } : { value: choice, label: String(choice), exclusive: false }) : [];
+    const yearsWithSpecialCodes = question.allowYearsOverrideSpecialCodes || question.renderAs === "years_with_special_codes" || question.renderingHint?.render_as === "years_with_special_codes";
+    const description = text(question.description);
+    const control = yearsWithSpecialCodes && question.type === "text" ? <div className={styles.specialYears}>
+      <label>Completed years<input aria-label={title} type="number" min="0" max="25" step="1" value={choices.some((choice: any) => String(choice.value) === String(value)) ? "" : typeof value === "number" || typeof value === "string" ? value : ""} disabled={locked} onChange={event => change(answerPath, event.target.value === "" ? "" : Number(event.target.value))} /></label>
+      <label>Or select a recorded answer<select aria-label={`${title}: special answer`} value={choices.some((choice: any) => String(choice.value) === String(value)) ? JSON.stringify(choices.find((choice: any) => String(choice.value) === String(value)).value) : ""} disabled={locked} onChange={event => change(answerPath, event.target.value ? JSON.parse(event.target.value) : "")}><option value="">Enter completed years</option>{choices.map((choice: any) => <option key={String(choice.value)} value={JSON.stringify(choice.value)}>{choice.label}</option>)}</select></label>
+    </div> : question.type === "checkbox" ? <div className={styles.choices}>{choices.map((choice: any) => {
+      const selected = Array.isArray(value) ? value : value === undefined || value === null || value === "" ? [] : [value];
+      const exclusive = choice.exclusive || name === "hhq_observation_only" && choice.value === "C";
+      return <label key={String(choice.value)}><input type="checkbox" aria-label={`${title}: ${choice.label}`} checked={selected.some(entry => String(entry) === String(choice.value))} disabled={locked} onChange={event => {
+        const next = event.target.checked ? exclusive ? [choice.value] : [...selected.filter(entry => !choices.some((other: any) => (other.exclusive || name === "hhq_observation_only" && other.value === "C") && String(other.value) === String(entry))), choice.value] : selected.filter(entry => String(entry) !== String(choice.value));
+        change(answerPath, next);
+      }} />{choice.label}</label>;
+    })}</div> : ["radiogroup", "dropdown"].includes(question.type) && choices.length ? <select aria-label={title} value={!hasValue(value) ? "" : JSON.stringify(choices.find((choice: any) => String(choice.value) === String(value))?.value ?? value)} disabled={locked} onChange={event => change(answerPath, event.target.value ? JSON.parse(event.target.value) : "")}>
+      <option value="">Not recorded</option>{value !== undefined && value !== null && value !== "" && !choices.some((choice: any) => String(choice.value) === String(value)) && <option value={JSON.stringify(value)}>{display(value)} (recorded value)</option>}
+      {choices.map((choice: any) => <option key={String(choice.value)} value={JSON.stringify(choice.value)}>{choice.label}</option>)}
+    </select> : question.type === "comment" ? <textarea aria-label={title} value={typeof value === "string" ? value : ""} disabled={locked} maxLength={question.maxLength} onChange={event => change(answerPath, event.target.value)} />
+      : (question.type === "text" || question.type === "expression") && (!hasValue(value) || typeof value === "string" || typeof value === "number") ? <input aria-label={title} type={question.type === "expression" ? "text" : question.inputType || "text"} step={question.inputType === "number" ? "any" : undefined} value={typeof value === "string" || typeof value === "number" ? value : ""} disabled={locked || question.type === "expression"} min={question.min ?? question.validators?.find((item: Question) => item.type === "numeric")?.minValue} max={question.max ?? question.validators?.find((item: Question) => item.type === "numeric")?.maxValue} maxLength={question.maxLength} onChange={event => change(answerPath, question.inputType === "number" && event.target.value !== "" ? Number(event.target.value) : event.target.value)} />
+      : <p className={styles.recorded}>{display(value)}</p>;
+    return <div key={key} className={styles.question}><label>{title}</label>{description && <p>{description}</p>}{["hhq_interview_date", "hhq_competent_respondent_available", "hhq_consent_study_provide_pis_explain_study_adult_member", "hhq_result_interview"].includes(name) && <p>Changes to this field require separate workflow review and cannot be applied through this editor.</p>}{control}{!applicable ? <span className={styles.readOnly}>Not applicable to current answers. The recorded value is preserved.</span> : locked && <span className={styles.readOnly}>Read only</span>}</div>;
+  }
+  const questions = context ? definitionQuestions(context.definition) : new Map<string, Question>();
+  function previewValue(field: string, value: unknown): string {
+    if (!hasValue(value)) return "Not recorded";
+    const key = field.split(/[.\[\]]/).filter(Boolean).at(-1) || field;
+    const question = questions.get(key) || questions.get(({ sex: "member_sex", reported_age_years: "member_age_years", marital_status: "member_marital_status" } as Record<string, string>)[key]);
+    if (Array.isArray(value)) return value.map(entry => previewValue(field, entry)).join("; ");
+    if (typeof value === "object") return Object.entries(value as Answers).map(([name, entry]) => `${text(questions.get(name)?.title) || name}: ${previewValue(name, entry)}`).join("; ");
+    const choice = question?.choices?.find((entry: any) => String(typeof entry === "object" ? entry.value : entry) === String(value));
+    return choice !== undefined ? typeof choice === "object" ? text(choice.text) || String(choice.value) : String(choice) : String(value);
+  }
+  const additional = Object.entries(answers).filter(([name]) => !questions.has(name));
+  return <div className={styles.backdrop}><section id="bhq-correction-dialog" className={styles.dialog} role="dialog" aria-modal="true" aria-labelledby="bhq-correction-title">
+    <header><div><h2 id="bhq-correction-title">Edit filled BHQ</h2><p>Household {member.household_id}{context && ` · Version ${context.form_version}`}</p></div><button id="bhq-correction-close" type="button" disabled={busy} onClick={close}>Close</button></header>
+    <div className={styles.content} tabIndex={0} aria-label="Filled BHQ correction form">
+      {loading ? <p role="status">Loading the filled BHQ…</p> : context ? <form noValidate onSubmit={requestPreview}>
+        <p>Correct verified mistakes only. Original answers and completed history are preserved. Household and member identities stay fixed.</p>
+        {(context.definition.pages || [{ name: "bhq", title: "BHQ", elements: context.definition.elements || [] }]).map((page: Question) => <section key={page.name} className={styles.section}><h3>{text(page.title) || page.name}</h3>{page.elements?.map((question: Question) => renderQuestion(visible(page, answers) ? question : { ...question, visible: false }))}</section>)}
+        {!!additional.length && <details className={styles.additional}><summary>Additional recorded fields (read only)</summary>{additional.map(([name, value]) => <p key={name}><strong>{name}</strong>: {display(value)}</p>)}</details>}
+        <section className={styles.review}><label htmlFor="bhq-correction-reason">Reason and verification details</label><textarea id="bhq-correction-reason" aria-label="BHQ correction reason" maxLength={1000} value={reason} disabled={busy} onChange={event => { setReason(event.target.value); invalidate(); }} />
+          <button type="submit" disabled={busy || !dirty || !reason.trim()}>{busy ? "Checking…" : "Preview BHQ changes and tasks"}</button>
+          {preview && <div aria-label="BHQ correction impact preview"><h3>Review before saving</h3>{preview.changes.map(change => <p key={change.field}><strong>{change.label}</strong>: {previewValue(change.field, change.old_value)} → {previewValue(change.field, change.new_value)}</p>)}
+            <p>{preview.tasks_to_create.length} tasks to create · {preview.tasks_to_withdraw.length} unfinished tasks to withdraw</p>
+            {preview.tasks_to_create.map((task, index) => <p key={`create-${index}`}>Create {formName(task.form_code)} · {task.target_date}</p>)}
+            {preview.tasks_to_withdraw.map(task => <p key={task.task_id}>Withdraw {formName(task.form_code)} · {task.task_id}</p>)}
+            {preview.warnings.map((warning, index) => <p key={index} className={styles.warning}>{warning}</p>)}
+            {preview.can_apply && <><label className={styles.verify}><input type="checkbox" aria-label="Verify BHQ corrections" checked={verified} disabled={busy} onChange={event => setVerified(event.target.checked)} />I verified these corrections and reviewed their task impact.</label><button type="button" disabled={busy || !verified} onClick={save}>{busy ? "Saving…" : "Confirm BHQ corrections"}</button></>}
+          </div>}
+        </section>
+      </form> : <button type="button" onClick={() => setRevision(value => value + 1)}>Reload filled BHQ</button>}
+      {error && <p role="alert" className={styles.warning}>{error}</p>}
+    </div>
+  </section></div>;
+}

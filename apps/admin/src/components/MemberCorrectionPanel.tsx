@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { api } from "../lib/api";
 import styles from "../pages/HouseholdMemberCorrection.module.css";
+import BhqFormCorrection from "./BhqFormCorrection";
 
 interface CorrectionField {
   key: string;
@@ -44,6 +45,7 @@ export default function MemberCorrectionPanel({ member, onCancel, onSaved, onBus
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [revision, setRevision] = useState(0);
+  const [editBhq, setEditBhq] = useState(false);
   const path = `/members/${encodeURIComponent(member.household_member_id)}`;
 
   useEffect(() => {
@@ -86,10 +88,11 @@ export default function MemberCorrectionPanel({ member, onCancel, onSaved, onBus
     } finally { setBusy(false); onBusyChange(false); }
   }
 
-  return <section className={styles.panel} aria-labelledby="member-correction-title">
+  return <><section className={styles.panel} aria-labelledby="member-correction-title">
     <h2 id="member-correction-title">Correct member details and review task impact</h2>
     <p><strong>{member.name || member.household_member_id}</strong> · Member {member.household_member_id} · Household {member.household_id}</p>
     <p>Leave fields unchanged unless an entry was a verified mistake. Original submissions and completed work are preserved. A pregnancy correction applies to the saved BWQ interview; a newly detected pregnancy follows the usual field workflow.</p>
+    <div className={styles.actions}><button type="button" disabled={busy || editBhq} onClick={() => setEditBhq(true)}>Edit filled BHQ</button></div>
     {loading ? <p role="status">Loading current details…</p> : context && <form onSubmit={requestPreview}>
       <div className={styles.fieldGrid}>{context.fields.map((field) => <label key={field.key}>
         {field.label}<span className={styles.current}>Current: {labelValue(field.key, context.current[field.key])}</span>
@@ -113,5 +116,5 @@ export default function MemberCorrectionPanel({ member, onCancel, onSaved, onBus
     {error && <p role="alert" className={styles.warning}>{error}</p>}
     {!loading && !context && <button type="button" disabled={busy} onClick={() => setRevision((value) => value + 1)}>Reload correction details</button>}
     <div className={styles.actions}><button type="button" disabled={busy} onClick={onCancel}>Cancel correction</button></div>
-  </section>;
+  </section>{editBhq && <BhqFormCorrection member={member} onClose={() => setEditBhq(false)} onSaved={onSaved} onBusyChange={onBusyChange} />}</>;
 }

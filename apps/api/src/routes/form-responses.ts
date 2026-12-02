@@ -8,6 +8,7 @@ import { getRequestDataAccessProfile, requireDataAccess } from "../lib/dataAcces
 import { getEffectiveFormJson } from "../lib/formLanguage";
 import { getPreparedSurveyJson } from "../../../../expo/src/modules/questionnaires/questionnaireSurveyJsonTransforms.js";
 import { FORM_EXPORT_MASK, maskFormExportValue } from "../lib/formExportPrivacy";
+import { getEffectiveBhqAnswers, getEffectiveBhqAnswersForResponses } from "../services/effectiveBhqAnswers";
 
 const router = Router();
 
@@ -213,6 +214,7 @@ router.get("/export", requireDataAccess("can_access_raw_crfs"), async (req: Requ
       sendError(res, 404, "FORM_NOT_FOUND", `Form code ${formCode} not found`);
       return;
     }
+    const effectiveBhqAnswers = formCode === "HHQ" ? await getEffectiveBhqAnswersForResponses(responses) : new Map();
     const submitterIds = [...new Set(
       responses
         .map((response) => response.submitted_by_user_id)
@@ -244,7 +246,7 @@ router.get("/export", requireDataAccess("can_access_raw_crfs"), async (req: Requ
     const knownMemberKeys = new Set([...fields, ...(preparedForm ? rosterFields(preparedForm) : [])].map((field) => field.key));
     if (exportType === "members") {
       for (const response of responses) {
-        for (const member of householdMembers((response.answers_json || {}) as Record<string, unknown>)) {
+        for (const member of householdMembers(effectiveBhqAnswers.get(response.form_response_id) ?? (response.answers_json || {}) as Record<string, unknown>)) {
           for (const key of Object.keys(member)) fields.push({ key, choices: new Map(), definition: {} });
         }
       }
@@ -277,7 +279,7 @@ router.get("/export", requireDataAccess("can_access_raw_crfs"), async (req: Requ
     }
     const headers = [...metadataHeaders, ...fieldHeaders];
     const rows = responses.flatMap((response) => {
-      const rawAnswers = (response.answers_json || {}) as Record<string, unknown>;
+      const rawAnswers = (effectiveBhqAnswers.get(response.form_response_id) ?? response.answers_json ?? {}) as Record<string, unknown>;
       const answers = (privacy === "non_pis" ? maskFormExportValue("", rawAnswers) : rawAnswers) as Record<string, unknown>;
       const submitter = response.submitted_by_user_id
         ? submitterById.get(response.submitted_by_user_id)
@@ -456,6 +458,7 @@ router.get("/:id", requireDataAccess("can_access_raw_crfs"), async (req: Request
     const result = {
       ...response,
       answers_json: answers,
+      ...(response.form_code === "HHQ" ? { effective_answers_json: await getEffectiveBhqAnswers(response) } : {}),
       prefill_snapshot_json: prefillSnapshot,
       task: taskSummary,
     };

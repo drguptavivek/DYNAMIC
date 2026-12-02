@@ -20,6 +20,8 @@ ANC images uses `validateUfManager.mjs`, `uf-manager.test.ts` and both typecheck
 
 ## Runtime Prerequisites
 
+Full saved BHQ corrections: run `node apps/admin/src/tests/validateBhqFormCorrection.mjs`, the existing `validateMemberSexCorrection.mjs`, API `services/bhqFormCorrection.test.ts`, `services/effectiveBhqAnswers.test.ts`, `routes/corrections.test.ts`, the BHQ export/viewer/replay regression tests and both typechecks. Run the BHQ real transaction test only against its explicitly configured isolated localhost test database, serially with other database tests. Verify source/role/site/village checks, immutable raw answers, exact stable roster/identity protection, nested choices and conditional required values, education years/special codes, Q62 None exclusivity, paired GPS bounds, phone repeats, legacy missing-value tolerance, nonrouting projection updates, member eligibility/task effects, stale/double-submit rejection and rollback. Compare corrected BHQ/member exports before masking and preserved raw versus effective detail answers; ensure BWQ/clinical forms and mobile finalized evidence remain unchanged. No synthetic corrections may be submitted to AWS.
+
 - Use root Make targets for local services. Do not hand-roll Docker or port-kill commands when a Make target exists.
 - The dev DB workflow uses full schema push/reset, not migration churn.
 - `make db-migrate` is legacy only.

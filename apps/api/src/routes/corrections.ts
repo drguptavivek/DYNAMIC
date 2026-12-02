@@ -7,8 +7,29 @@ import { requireDataAccess } from "../lib/dataAccess";
 import { correctMemberSex, MemberSexCorrectionError } from "../services/memberSexCorrection";
 import { getMemberCorrectionContext, previewMemberWorkflowCorrection, applyMemberWorkflowCorrection,
   MemberWorkflowCorrectionError } from "../services/memberWorkflowCorrection";
+import { getBhqFormCorrectionContext, previewBhqFormCorrection, applyBhqFormCorrection, BhqFormCorrectionError } from "../services/bhqFormCorrection";
 
 const router = Router();
+
+for (const action of ["context", "preview", "apply"] as const) {
+  const path = `/members/:id/${action === "context" ? "bhq-correction-context" : action === "preview" ? "bhq-correction-preview" : "bhq-corrections"}`;
+  const handler = async (req: Request, res: Response) => {
+    res.setHeader("Cache-Control","no-store");
+    try {
+      if (!req.user?.sub) { sendError(res,401,"MISSING_AUTH","User ID not found in token"); return; }
+      const result = action === "context" ? await getBhqFormCorrectionContext(req.params.id,req.user.sub)
+        : action === "preview" ? await previewBhqFormCorrection(req.params.id,req.user.sub,req.body)
+        : await applyBhqFormCorrection(req.params.id,req.user.sub,req.body);
+      sendSuccess(res,result,action === "apply" ? 201 : 200);
+    } catch (error) {
+      if (error instanceof BhqFormCorrectionError || error instanceof MemberWorkflowCorrectionError) { sendError(res,error.status,error.code,error.message); return; }
+      console.error("BHQ correction error:",error);
+      sendError(res,500,"INTERNAL_ERROR","Could not review or save the BHQ correction");
+    }
+  };
+  const roles = requireRole("central_admin", "site_data_manager", "site_research_scientist");
+  if (action === "context") router.get(path,roles,handler); else router.post(path,roles,handler);
+}
 
 for (const action of ["context", "preview"] as const) {
   const path = action === "context" ? "/members/:id/correction-context" : "/members/:id/correction-preview";

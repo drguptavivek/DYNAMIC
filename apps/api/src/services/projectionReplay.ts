@@ -9,6 +9,7 @@ import { and, eq, inArray } from "drizzle-orm";
 import { isWomanTerminated } from "./taskWriter";
 import { schema } from "../db";
 import { getDb } from "../lib/dbContext";
+import { getEffectiveBhqAnswers } from "./effectiveBhqAnswers";
 import {
   toHhqProjectionEvent,
   type FormAnswers,
@@ -52,8 +53,9 @@ export async function rebuildHhqHouseholdProjection(householdId: string): Promis
       continue;
     }
 
-    exclusionsByResponse.set(response.form_response_id, getHhqDwellingExclusion(response.answers_json as FormAnswers));
-    envelopes.push(toHhqProjectionEvent(event, response));
+    const effectiveAnswers = await getEffectiveBhqAnswers(response);
+    exclusionsByResponse.set(response.form_response_id, getHhqDwellingExclusion(effectiveAnswers));
+    envelopes.push(toHhqProjectionEvent(event, { ...response, answers_json: effectiveAnswers }));
   }
 
   const projection = reduceHouseholdProjectionEvents(envelopes);

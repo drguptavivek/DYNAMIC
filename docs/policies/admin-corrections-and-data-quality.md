@@ -146,6 +146,17 @@ Central Admin and own-site Site Data Managers/Research Scientists may correct ve
 - Inferred birth dates follow a corrected BHQ age; reported dates of birth are not silently rewritten. Original source answers and ordinary mobile questionnaire/task-generation flows remain unchanged.
 - Existing apps receive corrected typed member data and authoritative tasks on normal sync. Clinical/LMP answer editing and correction-aware clinical prefill are outside this field registry and must be separately implemented before exposing those fields.
 
+## Full Saved BHQ Corrections
+
+The member correction surface also offers the complete submitted BHQ for verified answer corrections. This editor is BHQ-only; it does not grant full-answer editing of BWQ or clinical questionnaires.
+
+- Load the saved BHQ plus its response-scoped correction history, including later verified member corrections, before editing. Render labeled questionnaire controls and existing roster entries rather than an editable JSON payload.
+- Preserve the original finalized `answers_json`. Store each corrected top-level answer as an audited, source-response-specific correction event with actor, reason and before/after JSON values. Corrected answers are administrative effective values, not replacement raw evidence under the same response ID.
+- Keep household/site/village/structure/member identifiers, registry provenance, roster membership and entry order protected. Counts and eligibility are derived. Adding/removing members or transferring identities requires a separate verified workflow.
+- Require a no-write preview, reason, explicit verification and final confirmation. Recheck current role, area permissions, source, corrections, projections, saved drafts and task state under transaction locks; reject stale previews.
+- Apply the existing verified member workflow rules for changed sex, BHQ age or marital status. Update supported household and member projections without resetting later residency, tracking, clinical or completed-task history. Block unsupported household consent, exclusion, revisit or scheduling-anchor transitions for explicit review rather than silently changing lifecycle or ignoring their task impact.
+- BHQ and BHQ Members exports, administrative saved-form views and BHQ replay resolve approved BHQ corrections. Ordinary mobile sync retains immutable finalized evidence and sends corrected typed household/member state and authoritative tasks through the existing channels. Existing drafts are not overwritten.
+
 ## Form Submission Review
 
 Form Submission Status is separate from the open Issue flag/count.

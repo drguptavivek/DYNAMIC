@@ -1,0 +1,39 @@
+.backdrop { position: fixed; inset: 0; z-index: 1100; display: flex; align-items: center; justify-content: center; padding: 18px; background: #0f172a80; }
+.dialog { display: flex; flex-direction: column; width: min(1080px,100%); max-height: calc(100dvh - 36px); background: #fff; color: #182435; border-radius: 10px; box-shadow: 0 20px 65px #0f172a40; overflow: hidden; }
+.dialog header { display: flex; justify-content: space-between; align-items: flex-start; gap: 14px; flex-shrink: 0; padding: 16px 20px; border-bottom: 1px solid #dce2ea; }
+.dialog h2 { margin: 0; font-size: 1.15rem; }
+.dialog header p { margin: 6px 0 0; font-size: .82rem; color: #64748b; }
+.dialog button { padding: 8px 13px; border: 1px solid #cbd5e1; border-radius: 5px; background: white; color: #1d4ed8; cursor: pointer; font: inherit; }
+.dialog button:disabled { opacity: .5; cursor: default; }
+.dialog :is(button,input,select,textarea):focus-visible { outline: 3px solid #93c5fd; outline-offset: 2px; }
+.content { min-height: 0; overflow: auto; padding: 16px 20px 24px; overscroll-behavior: contain; }
+.content > form > p { font-size: .84rem; line-height: 1.5; color: #475569; }
+.section { border: 1px solid #dce2ea; border-radius: 7px; margin: 18px 0; overflow: hidden; }
+.section h3 { margin: 0; padding: 13px 15px; font-size: .98rem; background: #f0fdfa; color: #185b54; }
+.question { padding: 12px 15px; border-top: 1px solid #e8edf2; }
+.question > label, .review > label { display: block; font-size: .87rem; font-weight: 600; line-height: 1.5; margin-bottom: 7px; }
+.question > p { margin: 0 0 8px; color: #64748b; font-size: .8rem; line-height: 1.5; white-space: pre-line; }
+.question :is(input:not([type=checkbox]),select,textarea), .review > textarea { width: 100%; box-sizing: border-box; min-width: 0; padding: 9px; border: 1px solid #cbd5e1; border-radius: 5px; font: inherit; color: #182435; background: white; }
+.question :is(input,select,textarea):disabled { color: #64748b; background: #f1f5f9; }
+.question textarea, .review > textarea { min-height: 72px; resize: vertical; }
+.choices { display: flex; flex-wrap: wrap; gap: 10px 18px; }
+.specialYears { display: flex; gap: 12px; flex-wrap: wrap; }
+.specialYears > label { flex: 1; min-width: 150px; display: flex; flex-direction: column; gap: 6px; font-size: .82rem; }
+.choices label, .verify { display: flex; align-items: center; gap: 8px; font-size: .88rem; line-height: 1.5; min-height: 36px; }
+.choices input, .verify input { width: 18px; height: 18px; flex-shrink: 0; }
+.section fieldset { margin: 14px; min-width: 0; padding: 9px 0; border: 1px solid #dce2ea; border-radius: 6px; }
+.section legend { max-width: calc(100% - 24px); padding: 0 8px; font-size: .9rem; font-weight: 600; line-height: 1.5; }
+.section fieldset > p { margin: 5px 15px; color: #64748b; font-size: .8rem; }
+.section fieldset > button { margin: 8px 15px; }
+.repeatRow { background: #fbfdff; }
+.readOnly { display: block; margin-top: 5px; color: #64748b; font-size: .72rem; }
+.instruction { padding: 0 15px; font-size: .85rem; line-height: 1.5; white-space: pre-line; }
+.recorded { white-space: pre-wrap; overflow-wrap: anywhere; }
+.additional { margin: 16px 0; font-size: .8rem; color: #64748b; overflow-wrap: anywhere; }
+.additional p { white-space: pre-wrap; }
+.review { padding: 16px; border: 1px solid #bfdbfe; background: #f8fbff; border-radius: 6px; }
+.review > button { display: block; margin: 12px 0; }
+.review h3 { font-size: .98rem; }
+.review p { overflow-wrap: anywhere; font-size: .85rem; line-height: 1.5; }
+.warning { color: #b91c1c; line-height: 1.5; }
+@media (max-width: 600px) { .backdrop { padding: 0; } .dialog { width: 100%; height: 100dvh; max-height: 100dvh; border-radius: 0; } .dialog header, .content { padding: 14px; } .question { padding: 11px; } .section fieldset { margin: 10px; } }

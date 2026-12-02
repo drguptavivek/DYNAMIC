@@ -3,8 +3,9 @@ import test from "node:test";
 import { db,schema } from "../db";
 import router from "./dashboard-household-forms";
 test("saved form endpoint rejects invalid actors and filters before database reads",async()=>{
-  const original=db.execute;const originalSelect=db.select;let reads=0;let formRows:any[]=[];
+  const original=db.execute;const originalSelect=db.select;let reads=0;let formRows:any[]=[];let corrections:any[]=[];
   (db as any).select=(columns:any)=>({from:(table:any)=>({where:async()=>{
+    if(table===schema.adminCorrectionEvents)return corrections;
     if(table!==schema.formAttachments)return [];
     assert.deepEqual(Object.keys(columns).sort(),["attachment_id","question_name","display_name","report_sequence","image_sequence","ultrasound_date","mime_type"].sort());
     return [{attachment_id:"image",question_name:"anc",display_name:"ANC card",report_sequence:1,image_sequence:1,ultrasound_date:null,mime_type:"image/png"}];
@@ -29,6 +30,13 @@ test("saved form endpoint rejects invalid actors and filters before database rea
     assert.equal(filled.body.data.forms[0].attachments[0].display_name,"ANC card");
     assert.equal(filled.body.data.forms[0].attachments[0].relative_path,undefined);
     assert.equal(filled.body.data.forms[0].answers_json,undefined,"Only labeled app review output is exposed");
+    const rawEvidence=JSON.stringify(formRows);
+    corrections=[{correction_event_id:"correction",subject_type:"form_response",subject_id:"saved",reason_code:"bhq_form_correction",
+      source_reference:"form_responses:saved",field_name:"hhq_household_members",new_value:JSON.stringify([{member_name:"Corrected Member",member_sex:2}]),corrected_at:new Date()}];
+    const corrected=await get("site_data_manager",{household_id:"hh",user_id:"worker",period:"all"});
+    assert.equal(corrected.status,200);assert.match(JSON.stringify(corrected.body.data.forms[0].preview),/Corrected Member/);
+    assert.doesNotMatch(JSON.stringify(corrected.body.data.forms[0].preview),/Saved Member/);
+    assert.equal(JSON.stringify(formRows),rawEvidence,"Saved-form review never overwrites finalized evidence");
 
   }finally{(db as any).execute=original;(db as any).select=originalSelect;}
 });

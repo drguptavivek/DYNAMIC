@@ -119,6 +119,7 @@ for (const outcome of [7, 8, 9, 11, 12]) test(`actual household replay retains t
     form_response_id: "current", site_id: 2, locality_code: "11", apply_status: "applied", created_at: new Date() });
   modules["@dynamic/event-core"] = { reduceHouseholdProjectionEvents };
   modules["./promotionEventBridge"] = { toHhqProjectionEvent };
+  modules["./effectiveBhqAnswers"] = { getEffectiveBhqAnswers: async (response: Row) => response.answers_json };
   const compiled = ts.transpileModule(readFileSync(new URL("./projectionReplay.ts", import.meta.url), "utf8"), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
   }).outputText;
@@ -130,6 +131,26 @@ for (const outcome of [7, 8, 9, 11, 12]) test(`actual household replay retains t
   assert.equal(rows.households[0].cohort_status, "excluded");
   assert.equal(rows.households[0].result_interview, outcome);
   if (outcome === 12) assert.equal(rows.households[0].closed_reason, "  Exact replay reason  ");
+});
+
+test("household replay uses corrected BHQ answers without rewriting the source", async () => {
+  const { rows, modules } = fixture();
+  const source = rows.formResponses.at(-1)!;
+  source.answers_json = { hhq_interview_date: "2026-10-24", hhq_competent_respondent_available: 1, hhq_result_interview: 1 };
+  const original = JSON.stringify(source);
+  rows.domainEvents.push({ event_id: "event", event_type: "household_baseline_confirmed", household_id: source.household_id,
+    form_response_id: source.form_response_id, site_id: 2, locality_code: "11", apply_status: "applied", created_at: new Date() });
+  modules["@dynamic/event-core"] = { reduceHouseholdProjectionEvents };
+  modules["./promotionEventBridge"] = { toHhqProjectionEvent };
+  modules["./effectiveBhqAnswers"] = { getEffectiveBhqAnswers: async (response: Row) => ({ ...response.answers_json, hhq_interview_date: "2026-10-25" }) };
+  const compiled = ts.transpileModule(readFileSync(new URL("./projectionReplay.ts", import.meta.url), "utf8"), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const exports: Row = {};
+  runInNewContext(compiled, { exports, require: (id: string) => modules[id] });
+  assert.equal((await exports.rebuildHhqHouseholdProjection(source.household_id)).rebuilt, 1);
+  assert.equal(rows.households[0].baseline_completed_date, "2026-10-25");
+  assert.equal(JSON.stringify(source), original, "Replay changes projections only, not finalized answers");
 });
 
 

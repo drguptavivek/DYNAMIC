@@ -56,6 +56,7 @@ test("BHQ exports stored GPS coordinates without changing answers, scope or othe
     }, getRequestDataAccessProfile: async () => ({ can_access_pii: true, can_access_deidentified_exports: true }) },
     "../../../../expo/src/modules/questionnaires/questionnaireSurveyJsonTransforms.js": { getPreparedSurveyJson },
     "../lib/formExportPrivacy": { FORM_EXPORT_MASK, maskFormExportValue },
+    "../services/effectiveBhqAnswers": { getEffectiveBhqAnswersForResponses: async (rows: any[]) => new Map(rows.map(row => [row.form_response_id, row.answers_json])) },
     "../lib/formLanguage": { getEffectiveFormJson: async (code: string, siteId: number) => {
       assert.equal(code, formCode); assert.equal(siteId, 2); return formJson;
     } },
@@ -156,7 +157,8 @@ test("BHQ roster split, coded/labelled data, submitter filters and privacy prese
   ];
   const evidence = JSON.stringify(responses);
   let canPii = true, canDeidentified = true, reads = 0;
-  const tables = { formResponses: { form_code: "form_code", submitted_by_user_id: "submitted_by_user_id", created_at: "created_at", created_offline_at: "created_offline_at", synced_at: "synced_at" }, users: { user_id: "user_id" }, studySites: {}, studyLocalities: {} };
+  const answerOverrides = new Map<string, Record<string, unknown>>();
+  const tables = { formResponses: { form_response_id: "form_response_id", form_code: "form_code", submitted_by_user_id: "submitted_by_user_id", created_at: "created_at", created_offline_at: "created_offline_at", synced_at: "synced_at" }, users: { user_id: "user_id" }, studySites: {}, studyLocalities: {} };
   let visibleSites: (number | null)[] = [2];
   const submitters = [{ user_id: "worker-a", username: "staff-a", display_name: "Worker A" }, { user_id: "worker-b", username: "staff-b", display_name: "Worker B" }, { user_id: "worker-other", username: "other", display_name: "Other site" }];
   const modules: Record<string, unknown> = {
@@ -170,6 +172,7 @@ test("BHQ roster split, coded/labelled data, submitter filters and privacy prese
       if (table === tables.users) return Promise.resolve(submitters.filter((user) => conditions.values.includes(user.user_id)));
       assert.equal(table, tables.formResponses);
       assert.ok(conditions.some((condition: any) => condition.site_id === 2), "Every export query must carry server area scope");
+      if (conditions[0].field === "form_response_id") return Promise.resolve(responses.filter(response => response.form_response_id === conditions[0].value).map(response => ({ ...response, form_code: formCode })));
       assert.equal(conditions[0].value, formCode);
       const rows = responses.filter((response) => visibleSites.includes(response.site_id) && conditions.every((condition: any) => condition.sql ? (() => { const time = response.created_offline_at ?? response.synced_at ?? response.created_at; return time && time >= condition.values[1] && time < condition.values[3]; })() : condition.field !== "submitted_by_user_id" || response.submitted_by_user_id === condition.value));
       return { orderBy: async () => rows, then: (resolve: any, reject: any) => Promise.resolve(rows).then(resolve, reject) };
@@ -181,6 +184,10 @@ test("BHQ roster split, coded/labelled data, submitter filters and privacy prese
     "../lib/formLanguage": { getEffectiveFormJson: async () => formJson },
     "../../../../expo/src/modules/questionnaires/questionnaireSurveyJsonTransforms.js": { getPreparedSurveyJson },
     "../lib/formExportPrivacy": { FORM_EXPORT_MASK, maskFormExportValue },
+    "../services/effectiveBhqAnswers": {
+      getEffectiveBhqAnswersForResponses: async (rows: any[]) => new Map(rows.map(row => [row.form_response_id, { ...row.answers_json, ...answerOverrides.get(row.form_response_id) }])),
+      getEffectiveBhqAnswers: async (row: any) => ({ ...row.answers_json, ...answerOverrides.get(row.form_response_id) }),
+    },
   };
   const compiled = ts.transpileModule(readFileSync(new URL("./form-responses.ts", import.meta.url), "utf8"), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
   const exports: any = {};
@@ -284,6 +291,26 @@ test("BHQ roster split, coded/labelled data, submitter filters and privacy prese
   canDeidentified = false;
   assert.equal((await download({ privacy: "non_pis" })).status, 403);
   canPii = canDeidentified = true;
+  const beforeCorrectionExport = JSON.stringify(responses);
+  answerOverrides.set("response-a", { hhq_household_head_name: "Corrected head", hhq_household_members: [
+    { member_name: "Corrected woman", member_sex: 2, corrected_private_field: "New private note" },
+  ] });
+  const corrected = await download();
+  assert.equal(corrected.rows[0][corrected.names.indexOf("hhq_household_head_name")], "Corrected head");
+  assert.equal(corrected.rows[0][corrected.names.indexOf("hhq_household_members")], "Corrected woman");
+  const correctedMembers = await download({ export_type: "members" });
+  assert.equal(correctedMembers.rows[0][correctedMembers.names.indexOf("member_name")], "Corrected woman");
+  assert.equal(correctedMembers.rows[0][correctedMembers.names.indexOf("corrected_private_field")], "New private note", "Effective roster determines extra export columns");
+  const correctedMasked = await download({ export_type: "members", privacy: "non_pis" });
+  assert.equal(correctedMasked.rows[0][correctedMasked.names.indexOf("member_name")], FORM_EXPORT_MASK);
+  assert.equal(correctedMasked.rows[0][correctedMasked.names.indexOf("corrected_private_field")], FORM_EXPORT_MASK);
+  const detailRoute = exports.default.stack.find((layer: any) => layer.route?.path === "/:id").route;
+  let detail: any;
+  await detailRoute.stack.at(-1).handle({ params: { id: "response-a" }, user: { site_id: 2 } }, { status() { return this; }, json(value: any) { detail = value.data; } });
+  assert.equal(detail.answers_json.hhq_household_head_name, responses[0].answers_json.hhq_household_head_name, "Detail retains immutable raw answers explicitly");
+  assert.equal(detail.effective_answers_json.hhq_household_head_name, "Corrected head", "Detail exposes corrected administrative answers separately");
+  assert.equal(JSON.stringify(responses), beforeCorrectionExport, "Effective exports preserve original response evidence");
+  answerOverrides.clear();
   const beforeInvalid = reads;
   for (const query of [{ export_type: "invalid" }, { value_format: "invalid" }, { privacy: "invalid" }, { submitted_by_user_id: [] }, { date: [] }, { date: "2026-02-30" }, { date: "" }, { date: null }, { date_from: "2026-11-11" }, { date_to: "2026-11-11" }, { date_from: "2026-11-12", date_to: "2026-11-11" }, { date: "2026-11-11", date_from: "2026-11-11", date_to: "2026-11-12" }, { date_from: [], date_to: "2026-11-11" }, { date_from: "2026-11-11", date_to: "2026-02-30" }]) assert.equal((await download(query)).status, 400);
   assert.equal(reads, beforeInvalid, "Invalid modes must fail before response reads");
