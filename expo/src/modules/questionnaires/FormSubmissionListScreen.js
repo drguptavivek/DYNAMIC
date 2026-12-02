@@ -1,6 +1,8 @@
 import { getFormDisplayCode } from "../../lib/formDisplayCodes.js";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useFocusEffect } from "expo-router";
+import { useFieldApp } from "../../shell/FieldAppProvider.js";
+import { BHQ_EDIT_WINDOW_MS, getBhqEditWindowEligibility } from "./bhqEditWindow.js";
 import {
   ActivityIndicator,
   FlatList,
@@ -81,7 +83,7 @@ function InlineFilter({ label, value, options, onChange, compact, formatOption =
   );
 }
 
-function FormCard({ response, nowMs, onEditExcludedWq }) {
+function FormCard({ response, nowMs, onEditExcludedWq, bhqWindow, onEditBhq }) {
   const hasUploadError = response.sync_status === "upload_error" || Boolean(response.sync_error);
   const canEditExcludedWq = canCorrectExcludedWqResponse(response, nowMs);
   const hasCorrectionDraft = Boolean(getWqVisitorCorrectionDraftId(response));
@@ -125,6 +127,13 @@ function FormCard({ response, nowMs, onEditExcludedWq }) {
           <Text style={styles.detailValue}>{response.locality_code || "-"}</Text>
         </View>
       </View>
+      {bhqWindow?.eligible && bhqWindow.expiresAt > nowMs ? (
+        <Pressable onPress={() => onEditBhq?.(response)} style={styles.editButton}>
+          <Text style={styles.editButtonText}>
+            {`Edit BHQ (${Math.ceil((bhqWindow.expiresAt - nowMs) / 1000)}s remaining)`}
+          </Text>
+        </Pressable>
+      ) : null}
       {canEditExcludedWq ? (
         <Pressable onPress={() => onEditExcludedWq?.(response)} style={styles.editButton}>
           <Text style={styles.editButtonText}>
@@ -172,6 +181,9 @@ function HhqHistoryCard({ group }) {
 }
 
 export function FormSubmissionListScreen({ mode }) {
+  const { user } = useFieldApp();
+  const userId = user?.user_id || user?.id;
+  const [bhqWindows, setBhqWindows] = useState({});
   const uploaded = mode === "uploaded";
   const uploadErrors = mode === "uploadErrors";
   const { width } = useWindowDimensions();
@@ -202,11 +214,16 @@ export function FormSubmissionListScreen({ mode }) {
   );
 
   useFocusEffect(useCallback(() => {
-    setNowMs(Date.now());
-    if (!hasLiveCorrection) return undefined;
-    const interval = setInterval(() => setNowMs(Date.now()), 1000);
+    const openedAt = Date.now();
+    const monotonicAt = globalThis.performance?.now?.();
+    setNowMs(openedAt);
+    if (!hasLiveCorrection && !Object.values(bhqWindows).some(window => window.eligible)) return undefined;
+    const interval = setInterval(() => {
+      const elapsed = Number.isFinite(monotonicAt) ? globalThis.performance.now() - monotonicAt : 0;
+      setNowMs(Math.max(Date.now(), openedAt + elapsed));
+    }, 1000);
     return () => clearInterval(interval);
-  }, [hasLiveCorrection]));
+  }, [hasLiveCorrection, bhqWindows]));
 
   const { siteOptions, formOptions, localityOptions } = useMemo(
     () => ({
@@ -253,11 +270,19 @@ export function FormSubmissionListScreen({ mode }) {
   const loadResponses = useCallback(async () => {
     const requestId = ++loadRequestRef.current;
     const rows = (await listFormResponseSummaries({ sync_status: syncStatus })).map(normalizeFormResponse);
+    const windows = {};
+    if (!uploaded && !uploadErrors) {
+      for (const response of rows) {
+        if (response.form_code !== "HHQ" || Date.now() - Date.parse(response.submitted_at) >= BHQ_EDIT_WINDOW_MS) continue;
+        windows[response.id] = await getBhqEditWindowEligibility(response, { userId });
+      }
+    }
     if (requestId === loadRequestRef.current) {
+      setBhqWindows(windows);
       setNowMs(Date.now());
       setResponses(rows);
     }
-  }, [syncStatus]);
+  }, [syncStatus, uploaded, uploadErrors, userId]);
 
   useEffect(() => {
     if (!expiredCorrectionKey || uploaded || uploadErrors) return;
@@ -271,6 +296,15 @@ export function FormSubmissionListScreen({ mode }) {
       console.error("Error discarding expired WQ correction drafts:", error);
     }
   }, [expiredCorrectionKey, loadResponses, uploaded, uploadErrors]);
+
+  const editBhq = useCallback(async (response) => {
+    const window = await getBhqEditWindowEligibility(response, { userId });
+    if (!window.eligible) {
+      await loadResponses();
+      return;
+    }
+    navigateTo(`${ROUTES.questionnaireNew("HHQ")}?taskId=${encodeURIComponent(response.task_id || "")}&correctionResponseId=${encodeURIComponent(response.id)}&openKey=${Date.now()}`);
+  }, [loadResponses, userId]);
 
   const editExcludedWq = useCallback((response) => {
     if (!canCorrectExcludedWqResponse(response, Date.now())) {
@@ -317,9 +351,10 @@ export function FormSubmissionListScreen({ mode }) {
       item.type === "hhq-history" ? (
         <HhqHistoryCard group={item} />
       ) : (
-        <FormCard nowMs={nowMs} onEditExcludedWq={editExcludedWq} response={item.response} />
+        <FormCard nowMs={nowMs} onEditExcludedWq={editExcludedWq} response={item.response}
+          bhqWindow={bhqWindows[item.response.id]} onEditBhq={editBhq} />
       ),
-    [editExcludedWq, nowMs],
+    [editExcludedWq, editBhq, bhqWindows, nowMs],
   );
 
   const keyExtractor = useCallback((item) => item.key || item.response?.id, []);

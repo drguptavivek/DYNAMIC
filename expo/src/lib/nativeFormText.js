@@ -138,6 +138,11 @@ export const NATIVE_FORM_TEXT = {
     "bhq_no": "No",
     "bhq_no_go_section_3": "No, go to Section 3",
     "bhq_edit_roster": "Edit roster",
+    "bhq_edit_review_title": "Review BHQ corrections",
+    "bhq_edit_save": "Save corrections",
+    "bhq_edit_tasks_create": "{count} tasks to create or restore",
+    "bhq_edit_tasks_withdraw": "{count} unfinished tasks to withdraw",
+    "bhq_edit_preserve_completed": "Completed forms and completed tasks will be preserved.",
     "bhq_confirm_roster_before_section_03": "Confirm the household roster before Section 03.",
     "bhq_roster_confirmed": "Household roster confirmed.",
     "bhq_draft_corrected": "Your data manager or scientist corrected this BHQ draft. Review the corrected answers, then continue from your saved section.",
@@ -295,6 +300,14 @@ for (const [code, texts] of Object.entries(NATIVE_FORM_TEXT_EXTRA)) {
 }
 
 const sectionDialogText = Object.fromEntries(Object.entries(NATIVE_FORM_DIALOG_TEXT).filter(([key]) => key !== "preview_row"));
+for (const code of ["WQ", "PEF"]) {
+  NATIVE_FORM_TEXT[code] = { ...NATIVE_FORM_TEXT[code],
+    bhq_downstream_lock_title: "End BHQ editing?",
+    bhq_downstream_lock_message: "Starting this form permanently ends the household's BHQ editing period, even if time remains. Continue?",
+    bhq_downstream_cancel: "Cancel",
+    bhq_downstream_continue: "Continue",
+  };
+}
 for (const [code, texts] of Object.entries(NATIVE_FORM_POPUP_TEXT)) {
   NATIVE_FORM_TEXT[code] = { ...sectionDialogText, ...texts, ...NATIVE_FORM_TEXT[code] };
 }

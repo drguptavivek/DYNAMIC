@@ -139,6 +139,8 @@ Rules:
 
 ## Time
 
+Study-data sync is manual only: use the labelled Sync controls. Startup, login, PIN unlock, foreground/focus, reconnect and final submission do not upload or download study data. Worklist pull-to-refresh reloads the local cache only. Keep authentication renewal, local autosave, clock checks and local worklist refresh independent of data sync. Manual Sync immediately locks pending BHQ worker-edit windows before taking upload snapshots; the selected response and matching event must reflect the same latest correction.
+
 - Protocol dates are `YYYY-MM-DD` calendar dates.
 - Do not convert protocol dates to UTC instants.
 - Device wall-clock time is audit/fallback metadata, not the only ordering authority.

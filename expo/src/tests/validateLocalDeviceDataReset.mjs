@@ -29,6 +29,7 @@ for (const key of [
 }
 
 for (const table of [
+  "bhq_response_revisions",
   "follow_up_tasks",
   "task_attempts",
   "form_responses",

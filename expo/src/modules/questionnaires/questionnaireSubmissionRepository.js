@@ -1,5 +1,6 @@
 import { getHhqDwellingExclusion } from "../../../../shared/householdDwellingOutcome.cjs";
 import { stripHouseholdGpsMetadata } from "../../../../shared/householdGpsStorage.cjs";
+import { createBhqEditWindow } from "./bhqEditWindow.js";
 import {
   childDeathRecorded,
   eligibleWomanIdentified,
@@ -604,6 +605,28 @@ export function getHhqGeneratedTaskKeys(response) {
     ...(promotion?.task_descriptors || []).map((task) => task.task_key),
     ...buildHhqDerivedWorkflow(record, response).map(({ wqTask }) => wqTask.task_key),
   ])].sort();
+}
+
+export function buildBhqEditProjection(response) {
+  const record = extractHouseholdRegistryFields(response.answers_json || {});
+  if (response.form_code !== "HHQ" || record.household_id !== response.household_id ||
+      isHhqEarlyStopResponse(response) || getHhqDwellingExclusion(response.answers_json)) {
+    throw new Error("This BHQ outcome requires data-manager review before correction.");
+  }
+  const promotion = buildHhqPromotion(response, record);
+  const derived = buildHhqDerivedWorkflow(record, response);
+  return {
+    record,
+    event: promotion?.event,
+    tasks: [
+      ...(promotion?.task_descriptors || []).map(descriptor => toLocalTask(descriptor, {
+        submittedAt: response.submitted_at, localityCode: record.locality_code,
+        sourceFormResponseId: response.id,
+      })),
+      ...derived.map(row => row.wqTask),
+    ],
+    eligibleWomen: derived.map(row => row.eligibleWoman),
+  };
 }
 
 function buildHhqPromotion(response, record) {
@@ -1385,6 +1408,9 @@ export async function saveQuestionnaireSubmission({
   }
 
   await saveCanonicalFormResponse(response);
+  if (response.form_code === "HHQ" && !response.server_response_status && !isHhqEarlyStopResponse(response)) {
+    await createBhqEditWindow(response, { userId });
+  }
   if (correctionResponseId) {
     taskRepository?.supersedePendingWqVisitorResponse?.(correctionResponseId, response.id);
   }

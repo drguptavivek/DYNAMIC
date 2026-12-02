@@ -1,5 +1,7 @@
 # DYNAMIC Testing
 
+Pending BHQ worker corrections: run `validateBhqEditWindow.mjs`, `validateBhqDownstreamEditGuard.mjs`, `validateBhqPostSubmitCorrection.mjs`, `validateBhqPostSubmitRepository.mjs`, `validateBhqPostSubmitCorrectionUi.mjs` and `validateManualSyncOnly.mjs` under `expo/src/tests/`. Cover the original ten-minute boundary, native SecureStore key validity, clock rollback/jumps, process restart, restored/missing grants, owner isolation, no timer extension, cancel/dismiss/confirm before BWQ and direct PEF, stale preview, pending-only upload lock, real SQLite rollback/revisions/outbox/projection/task changes, female-to-male-to-female restoration, preservation of completed work and unrelated households, local-reset removal of revision PII, and all labelled/manual versus lifecycle sync callers. Also run startup, navigation, submission/history, task provenance, sync batching/workflow and canonical translation regressions. No server resets/seeding or live test entries. APK and phone verification require separate build/install authorization.
+
 Use the smallest relevant verification set for the files changed. This document records the detailed command order; `AGENTS.md` only points here.
 
 ## BHQ Draft Corrections

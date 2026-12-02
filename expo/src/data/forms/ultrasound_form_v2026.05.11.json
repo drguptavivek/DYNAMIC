@@ -953,36 +953,6 @@
           "validationRulesSource": [
             "single coded option"
           ]
-        },
-        {
-          "type": "file",
-          "name": "uf_upload_photo_pdf_usg_report_ancy",
-          "title": {
-            "default": "Upload Photo / PDF of the USG report",
-            "hi": "",
-            "kn": "",
-            "mr": "",
-            "ta": "",
-            "te": "",
-            "ur": ""
-          },
-          "order": 22,
-          "section_order": 1,
-          "sourceCode": "21",
-          "sourceType": "file_upload",
-          "renderingHint": {
-            "render_as": "file_upload"
-          },
-          "rawText": "Upload Photo / PDF of the USG report",
-          "description": {
-            "default": "Upload the scanned/photo/PDF copy of the ultrasound report.",
-            "hi": "",
-            "kn": "",
-            "mr": "",
-            "ta": "",
-            "te": "",
-            "ur": ""
-          }
         }
       ],
       "source_order": 1

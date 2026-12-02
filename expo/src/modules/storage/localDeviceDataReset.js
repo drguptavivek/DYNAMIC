@@ -18,6 +18,7 @@ const WEB_STORAGE_KEYS = [
 ];
 
 const NATIVE_TABLES_TO_CLEAR = [
+  "bhq_response_revisions",
   "domain_events_outbox",
   "task_attempts",
   "follow_up_tasks",

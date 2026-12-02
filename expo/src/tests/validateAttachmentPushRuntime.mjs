@@ -25,6 +25,8 @@ try {
   const requests = [];
   let failing = true;
   let retries = 0;
+  let lockUnavailable = false;
+  const editLocks = [];
   const taskRepository = {
     retryAttachmentUploadErrors() {
       retries += 1;
@@ -32,6 +34,8 @@ try {
     },
     retryHhqTaskPlanErrors() {}, retryMissingHhqResponses() {},
     countPendingResponses: async () => responses.filter((row) => row.sync_status === "pending").length,
+    listFormResponseSummaries: async ({ sync_status } = {}) => responses.filter(row => !sync_status || row.sync_status === sync_status),
+    getFormResponseById: id => responses.find(row => row.id === id) || null,
     getPendingResponseBatch: async () => responses.filter((row) => row.sync_status === "pending"),
     getLocalPregnancyWomanId: () => "2-02-0001-01-02",
     recoverFormResponseTaskKey: () => null, getGeneratedTaskKeys: () => [],
@@ -51,6 +55,10 @@ try {
   };
   const context = vm.createContext({
     console, taskRepository, ...workflow, resolveAttachmentWomanId,
+    lockBhqEditWindow: async (id, reason) => {
+      editLocks.push({ id, reason });
+      return { eligible: false, reason: lockUnavailable ? "storage_unavailable" : reason };
+    },
     API_BASE_URL: "https://fixture.invalid/api/v1", getMeta: () => "device-1", getHhqGeneratedTaskKeys: () => [], setClockMetadata() {},
     authStore: { getToken: () => "fixture", getUser: () => ({ id: "worker-1" }) },
     unwrapApiData: (payload) => payload.data || payload,
@@ -66,6 +74,7 @@ try {
       return { status: 201, body: JSON.stringify({ data: failing ? {} : { relative_path: `imageuploads/${attachment.attachment_id}.png` } }) };
     } }),
     fetch: async (_url, options) => {
+      assert.ok(editLocks.some(row => row.id === "HHQ" && row.reason === "manual_sync"), "Pending BHQ edits must lock before its upload snapshot is sent");
       const body = JSON.parse(options.body);
       requests.push(body);
       timeline.push(`forms:${body.records.filter((row) => row.type === "form_response").map((row) => row.data.id).join(",")}`);
@@ -78,6 +87,8 @@ try {
     .replace("export async function pushSync", "async function pushSync").replace(/\bimport\(/g, "loadFixture(");
   vm.runInContext(`${pushSource}\nthis.runPush = pushSync;`, context);
   const first = await context.runPush();
+  assert.ok(editLocks.length > 0);
+  assert.ok(editLocks.every(row => row.id === "HHQ" && row.reason === "manual_sync"));
   assert.equal(first.uploadErrors, 2);
   assert.equal(first.pushed, 2);
   assert.equal(requests.length, 2);
@@ -99,6 +110,12 @@ try {
   assert.ok(responses.every((row) => row.sync_status === "synced"));
   assert.ok(images.every((row) => row.sync_status === "synced" && row.relative_path));
   assert.deepEqual(await readFile(localFile), imageBytes);
+  responses.find(row => row.id === "HHQ").sync_status = "pending";
+  lockUnavailable = true;
+  const requestCount = requests.length;
+  await assert.rejects(context.runPush(), /Could not lock BHQ editing before upload/);
+  assert.equal(requests.length, requestCount, "A failed durable edit lock aborts before any server request");
+  assert.equal(responses.find(row => row.id === "HHQ").sync_status, "pending");
   console.log("Validated actual sync push runtime: HHQ first, image failures block owning forms/events, preserve local bytes, and successful retry permits forms.");
 } finally {
   await rm(root, { recursive: true, force: true });

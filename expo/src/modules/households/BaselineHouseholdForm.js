@@ -38,6 +38,7 @@ import {
 } from "../questionnaires/questionnaireDraftRepository.js";
 import { getDraftSavedMessage } from "../questionnaires/draftSaveMessages.js";
 import { saveQuestionnaireSubmission } from "../questionnaires/questionnaireSubmissionRepository.js";
+import { previewBhqPostSubmitCorrection, saveBhqPostSubmitCorrection } from "../questionnaires/bhqPostSubmitRepository.js";
 import { getPreparedSurveyJson } from "../questionnaires/questionnaireSurveyJsonTransforms.js";
 import { buildHhqPrefill, mergePrefillIntoBlankValues } from "../../lib/prefillMapper.js";
 import { getHouseholdSync } from "../../lib/householdSync.js";
@@ -235,6 +236,7 @@ export function BaselineHouseholdForm({
   selectedLocalityCode,
   taskContext,
   preferredDraftId,
+  correctionContext,
   onClose,
   onScrollOffsetChange,
   onSaved,
@@ -291,7 +293,8 @@ export function BaselineHouseholdForm({
     deviceId: draftContext.deviceId,
     userId: draftContext.userId,
     preferredDraftId: draftContext.preferredDraftId || null,
-  }), [draftContext]);
+    correctionResponseId: correctionContext?.responseId || null,
+  }), [draftContext, correctionContext?.responseId]);
 
   const showTransientMessage = useCallback((text) => {
     if (messageTimerRef.current) clearTimeout(messageTimerRef.current);
@@ -307,6 +310,12 @@ export function BaselineHouseholdForm({
   }, []);
 
   useEffect(() => {
+    if (correctionContext) {
+      if (draftLookup.key !== draftLookupKey || draftLookup.loading) {
+        setDraftLookup({ key: draftLookupKey, loading: false, draft: null });
+      }
+      return undefined;
+    }
     // A locale change rerenders this screen, but must not restart the same
     // draft lookup or replace the loaded form with the loading screen.
     if (
@@ -342,7 +351,7 @@ export function BaselineHouseholdForm({
     return () => {
       cancelled = true;
     };
-  }, [draftContext, draftLookupKey]);
+  }, [draftContext, draftLookupKey, correctionContext?.responseId]);
 
   // Refreshed context objects must not replace the live interview with its initial draft.
   const model = useMemo(() => {
@@ -378,7 +387,13 @@ export function BaselineHouseholdForm({
     const initialDraft = draftLookup.key === draftLookupKey && !draftLookup.loading
       ? draftLookup.draft
       : null;
-    if (initialDraft) {
+    if (correctionContext) {
+      draftIdRef.current = null;
+      draftPersistenceEnabledRef.current = false;
+      applySurveyDataValues(survey, cloneSurveyData(correctionContext.answers || {}));
+      applyHhqTaskHouseholdPrefill(survey, taskContext);
+      answerSnapshotRef.current = cloneSurveyData(survey.data || {});
+    } else if (initialDraft) {
       draftIdRef.current = initialDraft.draft_id;
       draftPersistenceEnabledRef.current = true;
       isRestoringDraftRef.current = true;
@@ -492,8 +507,8 @@ export function BaselineHouseholdForm({
     if (draftLookup.key !== draftLookupKey || draftLookup.loading) return;
     if (languageInitializedKeyRef.current === draftLookupKey) return;
     languageInitializedKeyRef.current = draftLookupKey;
-    if (draftLookup.draft) {
-      const restoredLocale = getDraftFormLocale(draftLookup.draft, model, initialLocale);
+    if (correctionContext || draftLookup.draft) {
+      const restoredLocale = getDraftFormLocale(correctionContext ? { json_payload: correctionContext.answers } : draftLookup.draft, model, initialLocale);
       formLocaleRef.current = restoredLocale;
       setFormLocale(restoredLocale);
       setLanguageState("locked");
@@ -551,6 +566,7 @@ export function BaselineHouseholdForm({
 
   const saveDraft = useCallback(async ({ silent = false, manual = false, reason = "" } = {}) => {
     try {
+      if (correctionContext) return { skipped: true };
       if (!model) return { skipped: true };
       if (isRestoringDraftRef.current) return null;
       if (!formLocaleRef.current) return { skipped: true };
@@ -609,7 +625,7 @@ export function BaselineHouseholdForm({
       setMessage(`Could not save draft: ${error.message}`);
       return null;
     }
-  }, [draftContext, form, locale, model, onDraftSaved, onManualDraftSaved, showTransientMessage, taskContext]);
+  }, [correctionContext, draftContext, form, locale, model, onDraftSaved, onManualDraftSaved, showTransientMessage, taskContext]);
 
   // Keep every hook unconditional. The draft-loading screen below is a
   // render state, not a separate hook path; declaring this before the early
@@ -831,6 +847,31 @@ export function BaselineHouseholdForm({
       }
       const availabilityStop = isHhqAvailabilityStop(model);
       const registryRecord = extractHouseholdRegistryFields(model.data);
+      if (correctionContext) {
+        const correctionInput = { responseId: correctionContext.responseId, payload: cloneSurveyData(model.data), userId: user?.user_id || user?.id || null };
+        const preview = await previewBhqPostSubmitCorrection(correctionInput);
+        if (preview.canApply === false) throw new Error(preview.warnings?.join(" ") || "This BHQ can no longer be edited.");
+        const created = [...(preview.tasksToCreate || []), ...(preview.tasksToRestore || [])];
+        const withdrawn = preview.tasksToWithdraw || [];
+        const taskLabel = task => `${task.form_code || task.task_type || "Task"}${task.subject_name ? `: ${task.subject_name}` : ""}`;
+        const summary = [
+          `${formatNativeFormText(model, "bhq_edit_tasks_create", "{count} tasks to create or restore", { count: created.length })}${created.length ? `: ${created.map(taskLabel).join(", ")}` : ""}`,
+          `${formatNativeFormText(model, "bhq_edit_tasks_withdraw", "{count} unfinished tasks to withdraw", { count: withdrawn.length })}${withdrawn.length ? `: ${withdrawn.map(taskLabel).join(", ")}` : ""}`,
+          getNativeFormText(model, "bhq_edit_preserve_completed", "Completed forms and completed tasks will be preserved."),
+        ].join("\n");
+        const confirmed = await new Promise(resolve => {
+          showFormAlert(model, Alert.alert, getNativeFormText(model, "bhq_edit_review_title", "Review BHQ corrections"), summary, [
+            { text: getNativeFormText(model, "cancel", "Cancel"), style: "cancel", onPress: () => resolve(false) },
+            { text: getNativeFormText(model, "bhq_edit_save", "Save corrections"), onPress: () => resolve(true) },
+          ], { cancelable: true, onDismiss: () => resolve(false) });
+        });
+        if (!confirmed) return;
+        await saveBhqPostSubmitCorrection({ ...correctionInput, previewToken: preview.previewToken });
+        dirtyRef.current = false;
+        await waitForSubmissionAcknowledgement(Alert.alert, model);
+        await onSaved?.(registryRecord);
+        return;
+      }
       const submission = await saveQuestionnaireSubmission({
         formCode: form.form_code,
         formVersion: form.version,
@@ -937,7 +978,7 @@ export function BaselineHouseholdForm({
               }
               return false;
             }}
-            onSaveDraft={saveDraft}
+            onSaveDraft={correctionContext ? undefined : saveDraft}
           />
         ) : (
           <>

@@ -11,6 +11,7 @@ import { ROUTES, navigateTo } from "../../navigation/routes";
 import * as syncService from "../sync/syncService.js";
 import { createDirectPefTask, getDirectPefEligibility } from "../pregnancy/directPef.js";
 import { BaselineHouseholdForm } from "./BaselineHouseholdForm.js";
+import { confirmBhqDownstreamStart } from "../questionnaires/bhqDownstreamEditGuard.js";
 import {
   formatSite,
   getHouseholdCacheInfo,
@@ -33,6 +34,7 @@ function isFieldWorker(user) {
 
 export function HouseholdModule({
   locale,
+  correctionContext,
   mode,
   onLocaleChange,
   user,
@@ -211,6 +213,14 @@ export function HouseholdModule({
 
   async function handleDirectPef(member) {
     try {
+      const eligibility = await getDirectPefEligibility({ member, householdId: member?.household_id || selectedHousehold?.household_id });
+      if (!eligibility.eligible) {
+        setSaveMessage("Direct PEF is not available for this woman yet.");
+        return;
+      }
+      if (!await confirmBhqDownstreamStart({
+        task: { task_type: "PEF", household_id: member?.household_id || selectedHousehold?.household_id }, user, locale,
+      })) return;
       const result = await createDirectPefTask({ member, household: selectedHousehold });
       if (!result.task) {
         setSaveMessage("Direct PEF is not available for this woman yet.");
@@ -278,6 +288,7 @@ export function HouseholdModule({
         localities={localities}
         selectedLocalityCode={selectedLocalityCode}
         taskContext={taskContext}
+        correctionContext={correctionContext}
         preferredDraftId={draftId}
         onClose={() => navigateTo(ROUTES.households)}
         onDraftSaved={onDraftSaved}

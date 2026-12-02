@@ -1,5 +1,6 @@
 import { saveAssignedHouseholdIds } from "./householdAssignmentScope.js";
 import { recordServerTime } from "./trustedClock.js";
+import { lockBhqEditWindow } from "../questionnaires/bhqEditWindow.js";
 import { startTiming } from "../../lib/perfLog.js";
 import { getDb } from "../tasks/taskSchema.js";
 import * as taskRepository from "../tasks/taskRepository.js";
@@ -1040,6 +1041,14 @@ async function pushRecordBatch({ token, deviceId, formResponses = [], domainEven
   };
 }
 
+async function freezePendingBhqEdits() {
+  for (const response of await taskRepository.listFormResponseSummaries({ sync_status: "pending" })) {
+    if (response.form_code !== "HHQ") continue;
+    const lock = await lockBhqEditWindow(response.id, "manual_sync");
+    if (lock.reason === "storage_unavailable") throw new Error("Could not lock BHQ editing before upload. Please retry Sync.");
+  }
+}
+
 export async function pushSync() {
   const token = authStore.getToken();
   if (!token) {
@@ -1052,6 +1061,8 @@ export async function pushSync() {
   taskRepository.retryHhqTaskPlanErrors();
   taskRepository.retryMissingHhqResponses();
   const pendingResponseCount = await taskRepository.countPendingResponses();
+  // Freeze edits before reading the response/event snapshots sent by this manual sync.
+  await freezePendingBhqEdits();
   const { getPendingEvents } = await import("../events/eventOutbox.js");
   const pendingEvents = getPendingEvents();
 
@@ -1142,7 +1153,12 @@ export async function pushSync() {
       // HHQ promotes household members on the server. Send it before later
       // forms in the same local batch so their attachment ownership check
       // can see the woman even when every form was completed offline.
-      const hhqResponses = pendingBatch.filter((item) => item.form_code === "HHQ");
+      const hhqResponses = [];
+      for (const item of pendingBatch.filter(response => response.form_code === "HHQ")) {
+        const lock = await lockBhqEditWindow(item.id, "manual_sync");
+        if (lock.reason === "storage_unavailable") throw new Error("Could not lock BHQ editing before upload. Please retry Sync.");
+        hhqResponses.push(taskRepository.getFormResponseById(item.id) || item);
+      }
       const responsesToPush = hhqResponses.length > 0 ? hhqResponses : pendingBatch;
       const eventPartition = partitionDomainEventsForResponses(remainingPendingEvents, responsesToPush);
       remainingPendingEvents = eventPartition.remaining;
@@ -1184,6 +1200,7 @@ export async function pushSync() {
 
 export async function syncAll(options = {}) {
   const { onProgress } = options;
+  await freezePendingBhqEdits();
   const endSync = startTiming("sync.all");
   try {
     emitProgress(onProgress, {

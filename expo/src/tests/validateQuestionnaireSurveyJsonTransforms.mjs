@@ -15,6 +15,19 @@ const {
 );
 
 const root = path.dirname(fileURLToPath(import.meta.url));
+const uf = JSON.parse(fs.readFileSync(path.resolve(root, "../data/forms/ultrasound_form_v2026.05.11.json"), "utf8"));
+const retiredUfUpload = "uf_upload_photo_pdf_usg_report_ancy";
+const ufQuestions = uf.pages.flatMap(page => page.elements);
+assert.equal(ufQuestions.some(question => question.name === retiredUfUpload), false);
+assert.equal(ufQuestions.at(-1).name, "uf_organ_status_placenta");
+const cachedUf = structuredClone(uf);
+cachedUf.pages.at(-1).elements.push({ type: "file", name: retiredUfUpload, title: "Old upload", isRequired: true });
+const preparedUf = prepareQuestionnaireSurveyJson(cachedUf);
+assert.equal(new Model(preparedUf).getQuestionByName(retiredUfUpload), null, "Older cached UF definitions cannot require the retired upload");
+assert.equal(formTranslation.flattenFormText(preparedUf).some(row => row.name === retiredUfUpload), false);
+assert.ok(cachedUf.pages.at(-1).elements.some(question => question.name === retiredUfUpload), "Preparation preserves stored definitions/evidence");
+assert.deepEqual(preparedUf.pages.flatMap(page => page.elements).map(question => question.name),
+  prepareQuestionnaireSurveyJson(uf).pages.flatMap(page => page.elements).map(question => question.name));
 const hhqPath = path.resolve(
   root,
   "../data/forms/baseline_household_questionnaire_v2026.05.09.json"

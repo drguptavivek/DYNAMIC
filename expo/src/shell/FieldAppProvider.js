@@ -19,6 +19,7 @@ import {
 import * as syncService from "../modules/sync/syncService.js";
 import { initTaskDb } from "../modules/tasks/taskSchema.js";
 import { getTask } from "../modules/tasks/taskRepository.js";
+import { confirmBhqDownstreamStart } from "../modules/questionnaires/bhqDownstreamEditGuard.js";
 import { getRouteForTaskForm } from "../navigation/appNavigation.js";
 import { setNavigationHandler } from "../navigation/routes.js";
 import { loadLocalePreference, saveLocalePreference } from "../modules/preferences/localePreference.js";
@@ -307,6 +308,13 @@ export function FieldAppProvider({ children }) {
       Alert.alert("Correct device date and time", guard.message);
       return;
     }
+    const latestTask = getTask(task.id || task.task_id || task.task_key) || task;
+    try {
+      if (!await confirmBhqDownstreamStart({ task: latestTask, user, locale })) return;
+    } catch (error) {
+      Alert.alert("Could not open form", error.message);
+      return;
+    }
     setShowTaskModal(false);
     setSelectedTask(null);
     openTaskIdRef.current = null;
@@ -348,7 +356,7 @@ export function FieldAppProvider({ children }) {
     }
 
     router.push(getRouteForTaskForm(taskForOpen));
-  }, [refreshClockGuard, resolveActiveDraftForTask, router]);
+  }, [refreshClockGuard, resolveActiveDraftForTask, router, user, locale]);
 
   useEffect(() => {
     setNavigationHandler((route, options = {}) => {

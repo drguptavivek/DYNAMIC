@@ -64,6 +64,8 @@ Do question-by-question PDF comparison before questionnaire JSON changes.
 
 ## After JSON Changes
 
+UF no longer asks the final Q21 report-photo/PDF upload. Remove it from bundled definitions and preparation of older synced definitions; retain the other UF questions and existing stored upload evidence/privacy protections. PEF/PFF ultrasound and ANC uploads remain unchanged.
+
 After questionnaire JSON changes:
 
 1. Update `expo/src/data/forms/`.

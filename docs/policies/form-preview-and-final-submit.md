@@ -52,6 +52,14 @@ Repeating values:
 
 Derived summary duplicates should not crowd preview when the base field is already shown.
 
+## Pending BHQ correction window
+
+Only a newly finalized, pending completed BHQ on its original device may be corrected by its submitting worker for at most ten minutes from the original `submitted_at`. Completed Forms exposes the edit action only while the device's durable window grant remains valid. Every save rechecks ownership, pending status, deadline, source revision and task impact. Editing never changes the response identity or original submission time. Local revision evidence preserves the prior response and unsent promotion event; only the effective pending payload is updated before its first upload. Household identity remains fixed. Excluded/early-stop outcomes require the existing data-manager review flow.
+
+Before saving, show tasks to create/restore and unfinished tasks to withdraw. Keep stable task identities and completed evidence. Reconcile only the affected provisional tasks atomically with the pending response, unsent event, household/member projection and revision evidence. Any existing descendant submission or active draft blocks worker correction; completed or unrelated closed tasks must not be reopened. A task withdrawn by this same correction may be restored within the original window if no subsequent work has started.
+
+Before opening BWQ or direct PEF while the window is active, warn that continuing permanently ends BHQ editing. Cancel/dismiss must leave the window and form/task state unchanged; Continue persists the lock before navigation or direct-task creation. Manual Sync also permanently ends editing before network work begins, including when the network subsequently fails. Expiry, logout/login, restore, reinstall or another edit never grant a replacement window. Missing/corrupt timing evidence, detected clock changes or loss of monotonic continuity after an app-process restart close editing conservatively. This offline deadline is best effort, not protection against arbitrary device/storage tampering. Once locked, use authorized admin corrections.
+
 ## Completion Path
 
 After Confirm and Submit passes:

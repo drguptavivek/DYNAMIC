@@ -1,7 +1,7 @@
 /**
  * Routes questionnaire launches to either the native HHQ flow or the generic form dashboard.
  */
-import React, { useMemo } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { StyleSheet, Text, View } from "react-native";
 
 import { getRuntimeFormByCode } from "../data/runtimeFormCatalog.js";
@@ -9,6 +9,8 @@ import { getFormDisplayCode } from "../lib/formDisplayCodes.js";
 import { QuestionnaireDashboard } from "../modules/questionnaires/QuestionnaireDashboard.js";
 import { HouseholdModule } from "../modules/households/HouseholdModule.js";
 import { getFormResponseById, getTask } from "../modules/tasks/taskRepository.js";
+import { confirmBhqDownstreamStart } from "../modules/questionnaires/bhqDownstreamEditGuard.js";
+import { getBhqEditWindowEligibility } from "../modules/questionnaires/bhqEditWindow.js";
 import {
   buildWqVisitorCorrectionDraftId,
   canCorrectExcludedWqResponse,
@@ -41,7 +43,7 @@ export function QuestionnaireRouteScreen({ correctionResponseId, draftId, formCo
     () => (normalizedCorrectionResponseId ? getFormResponseById(normalizedCorrectionResponseId) : null),
     [normalizedCorrectionResponseId],
   );
-  const correctionContext = canCorrectExcludedWqResponse(correctionResponse)
+  const wqCorrectionContext = canCorrectExcludedWqResponse(correctionResponse)
     ? {
         responseId: correctionResponse.id,
         draftId:
@@ -57,13 +59,74 @@ export function QuestionnaireRouteScreen({ correctionResponseId, draftId, formCo
       : app.currentTaskContext || routeTaskContext;
   const hasValidTaskContext = Boolean(taskContext?.id);
   const isHhqHouseholdEntry = normalizedFormCode === "HHQ";
+  const isBhqCorrection = isHhqHouseholdEntry && Boolean(normalizedCorrectionResponseId);
+  const bhqCorrectionKey = isBhqCorrection
+    ? `${normalizedCorrectionResponseId}:${app.user?.user_id || app.user?.id || ""}:${taskContext?.household_id || ""}` : null;
+  const [bhqCorrectionAccess, setBhqCorrectionAccess] = useState(null);
+  useEffect(() => {
+    if (!bhqCorrectionKey) return;
+    let active = true;
+    async function checkBhqCorrection() {
+      const freshResponse = getFormResponseById(normalizedCorrectionResponseId);
+      const userId = app.user?.user_id || app.user?.id;
+      const owned = freshResponse && userId && String(freshResponse.user_id) === String(userId)
+        && ["HHQ", "BHQ"].includes(String(freshResponse.form_code).toUpperCase())
+        && freshResponse.household_id && taskContext?.household_id
+        && String(freshResponse.household_id) === String(taskContext.household_id);
+      const eligibility = owned ? await getBhqEditWindowEligibility(freshResponse, { userId }) : { eligible: false };
+      let context = null;
+      if (eligibility.eligible) {
+        const answers = typeof freshResponse.answers_json === "string"
+          ? JSON.parse(freshResponse.answers_json) : freshResponse.answers_json || {};
+        context = { responseId: freshResponse.id, answers, submittedAt: freshResponse.submitted_at };
+      }
+      if (active) setBhqCorrectionAccess({ key: bhqCorrectionKey, context });
+    }
+    checkBhqCorrection().catch(() => { if (active) setBhqCorrectionAccess({ key: bhqCorrectionKey, context: null }); });
+    return () => { active = false; };
+  }, [bhqCorrectionKey]);
+  const correctionContext = isBhqCorrection
+    ? bhqCorrectionAccess?.key === bhqCorrectionKey ? bhqCorrectionAccess.context : null
+    : wqCorrectionContext;
+  const downstreamGuardKey = isEntryRoute && ["WQ", "BWQ", "PEF"].includes(normalizedFormCode) && hasValidTaskContext
+    ? `${taskContext.id}:${taskContext.household_id}:${app.user?.user_id || app.user?.id || app.user?.username || ""}`
+    : null;
+  const [downstreamAccess, setDownstreamAccess] = useState(null);
+  useEffect(() => {
+    if (!downstreamGuardKey || app.clockGuard?.status === "blocked") return;
+    let active = true;
+    const freshTask = getTask(taskContext.id) || taskContext;
+    confirmBhqDownstreamStart({ task: { ...freshTask, task_type: normalizedFormCode }, user: app.user, locale: app.locale })
+      .then((allowed) => { if (active) setDownstreamAccess({ key: downstreamGuardKey, allowed }); })
+      .catch((error) => { if (active) setDownstreamAccess({ key: downstreamGuardKey, allowed: false, error: error.message }); });
+    return () => { active = false; };
+  }, [downstreamGuardKey, app.clockGuard?.status]);
+
+  if (downstreamGuardKey && (downstreamAccess?.key !== downstreamGuardKey || !downstreamAccess.allowed)) {
+    return (
+      <FieldAppShell route={route} title={title}>
+        <BlockedPanel
+          title={downstreamAccess?.key === downstreamGuardKey ? "Form not opened" : "Checking BHQ editing period"}
+          message={downstreamAccess?.key === downstreamGuardKey
+            ? downstreamAccess.error || "Opening was cancelled. Return to the worklist when ready to continue."
+            : "Please wait before entering this form."}
+        />
+      </FieldAppShell>
+    );
+  }
+
+  if (isBhqCorrection && bhqCorrectionAccess?.key !== bhqCorrectionKey) {
+    return <FieldAppShell route={route} title={title}><BlockedPanel title="Checking BHQ editing period" message="Please wait before editing this form." /></FieldAppShell>;
+  }
 
   if (normalizedCorrectionResponseId && !correctionContext) {
     return (
       <FieldAppShell route={route} title={title}>
         <BlockedPanel
           title="Correction period ended"
-          message="This excluded form is synced or its 10-minute mobile correction period has expired."
+          message={isBhqCorrection
+            ? "This BHQ cannot be edited. Its editing period ended, a linked form was started, or it is no longer available to this user."
+            : "This excluded form is synced or its 10-minute mobile correction period has expired."}
         />
       </FieldAppShell>
     );
@@ -108,6 +171,7 @@ export function QuestionnaireRouteScreen({ correctionResponseId, draftId, formCo
           localities={app.localities}
           selectedLocalityCode={app.selectedLocalityCode}
           taskContext={taskContext}
+          correctionContext={correctionContext}
           draftId={normalizeSearchParam(draftId)}
           onDataSynced={app.refreshLocalities}
           onDraftSaved={app.notifyTaskWorklistChanged}

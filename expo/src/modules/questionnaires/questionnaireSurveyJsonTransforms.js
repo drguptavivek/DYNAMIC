@@ -1556,6 +1556,12 @@ export function getPreparedSurveyJson(form) {
 export function prepareQuestionnaireSurveyJson(form) {
   const nativeTitleFallbacks = {};
   let surveyJson = prepareSurveyJson(form);
+  if (String(form?.form_code || "").toUpperCase() === "UF") {
+    // Older synced definitions must not restore the retired final report upload.
+    surveyJson.pages = surveyJson.pages.map(page => ({ ...page,
+      elements: (page.elements || []).filter(element => element.name !== "uf_upload_photo_pdf_usg_report_ancy"),
+    }));
+  }
   surveyJson = scopeDynamicPanelExpressions(surveyJson);
   surveyJson = hideQuestionnaireLanguageFields(surveyJson);
   if (isPefForm(form)) {

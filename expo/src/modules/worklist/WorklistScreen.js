@@ -21,7 +21,6 @@ import {
   Modal,
 } from "react-native";
 import MaterialCommunityIcons from "@expo/vector-icons/MaterialCommunityIcons";
-import * as syncService from "../sync/syncService.js";
 import { listTaskWorklistPage } from "./taskWorklistRepository.js";
 import { buildTaskLocalityOptions, filterTaskWorklist, getTaskUrgencyBucket } from "./taskWorklist.js";
 import { getTaskWorklistDate, isAssignedBaselineHhq } from "./taskWorklistDate.js";
@@ -488,7 +487,6 @@ const TaskRow = memo(function TaskRow({ task, onPress, onLongPress, onViewHouseh
 export function WorklistScreen({
   onOpenTask,
   localities = [],
-  syncService: syncServiceProp,
   selectedLocalityCode,
   worklistRevision,
 }) {
@@ -613,12 +611,11 @@ export function WorklistScreen({
   async function handleRefresh() {
     setRefreshing(true);
     try {
-      const syncSvc = syncServiceProp || syncService;
-      await syncSvc.syncAll();
+      // Pull-to-refresh reloads local work; only the labelled Sync actions transfer study data.
       await loadTasks({ reset: true });
     } catch (error) {
-      console.error("Sync error:", error);
-      setSyncError(describeNetworkError(error, { action: "Sync" }));
+      console.error("Worklist refresh error:", error);
+      setSyncError(describeNetworkError(error, { action: "Refreshing tasks" }));
     } finally {
       setRefreshing(false);
     }
