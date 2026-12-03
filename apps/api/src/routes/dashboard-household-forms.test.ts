@@ -38,5 +38,14 @@ test("saved form endpoint rejects invalid actors and filters before database rea
     assert.doesNotMatch(JSON.stringify(corrected.body.data.forms[0].preview),/Saved Member/);
     assert.equal(JSON.stringify(formRows),rawEvidence,"Saved-form review never overwrites finalized evidence");
 
+    formRows=[{form_response_id:"bwq",form_code:"WQ",form_version:"historic",site_id:2,submitted_by_user_id:"worker",
+      submitted_at:"2026-11-13",answers_json:{wq_name_woman:"Original woman",wq_pregnant:2}}];
+    corrections=[{correction_event_id:"clinical-correction",subject_type:"form_response",subject_id:"bwq",reason_code:"clinical_form_correction",
+      source_reference:"form_responses:bwq",field_name:"wq_name_woman",new_value:JSON.stringify("Corrected woman"),corrected_at:new Date()}];
+    const clinical=await get("site_data_manager",{household_id:"hh",user_id:"worker",period:"all"});
+    assert.equal(clinical.status,200);assert.match(JSON.stringify(clinical.body.data.forms[0].preview),/Corrected woman/);
+    assert.doesNotMatch(JSON.stringify(clinical.body.data.forms[0].preview),/Original woman/);
+    assert.equal(formRows[0].answers_json.wq_name_woman,"Original woman");
+
   }finally{(db as any).execute=original;(db as any).select=originalSelect;}
 });

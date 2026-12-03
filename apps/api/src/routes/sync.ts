@@ -19,6 +19,7 @@ import { canResumePsfAfterNeverPregnantPff } from "../lib/psfResumeEligibility";
 import { requireSyncedHouseholdBaseline } from "../lib/syncDependencies";
 import { stripHouseholdGpsMetadata } from "../../../../shared/householdGpsStorage.cjs";
 import {bhqDraftLockKey,mergeBhqDraftBackup} from "../services/bhqDraftCorrection";
+import { getEffectiveFormAnswers } from "../services/effectiveFormAnswers";
 
 const router = Router();
 const attachmentUpload = multer({
@@ -1463,7 +1464,7 @@ router.post(
                 }
                 let validDirectPef = false;
                 if (isDirectContextualPef(data) && acceptedWq) {
-                  validDirectPef = !isPregnantWqAnswer(acceptedWq.answers_json);
+                  validDirectPef = !isPregnantWqAnswer(await getEffectiveFormAnswers(acceptedWq));
                 }
                 if (!validDirectPef) {
                   responseClassification = {

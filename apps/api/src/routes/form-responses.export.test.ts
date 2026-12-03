@@ -56,7 +56,7 @@ test("BHQ exports stored GPS coordinates without changing answers, scope or othe
     }, getRequestDataAccessProfile: async () => ({ can_access_pii: true, can_access_deidentified_exports: true }) },
     "../../../../expo/src/modules/questionnaires/questionnaireSurveyJsonTransforms.js": { getPreparedSurveyJson },
     "../lib/formExportPrivacy": { FORM_EXPORT_MASK, maskFormExportValue },
-    "../services/effectiveBhqAnswers": { getEffectiveBhqAnswersForResponses: async (rows: any[]) => new Map(rows.map(row => [row.form_response_id, row.answers_json])) },
+    "../services/effectiveFormAnswers": { getEffectiveFormAnswersForResponses: async (rows: any[]) => new Map(rows.map(row => [row.form_response_id, row.answers_json])) },
     "../lib/formLanguage": { getEffectiveFormJson: async (code: string, siteId: number) => {
       assert.equal(code, formCode); assert.equal(siteId, 2); return formJson;
     } },
@@ -184,9 +184,9 @@ test("BHQ roster split, coded/labelled data, submitter filters and privacy prese
     "../lib/formLanguage": { getEffectiveFormJson: async () => formJson },
     "../../../../expo/src/modules/questionnaires/questionnaireSurveyJsonTransforms.js": { getPreparedSurveyJson },
     "../lib/formExportPrivacy": { FORM_EXPORT_MASK, maskFormExportValue },
-    "../services/effectiveBhqAnswers": {
-      getEffectiveBhqAnswersForResponses: async (rows: any[]) => new Map(rows.map(row => [row.form_response_id, { ...row.answers_json, ...answerOverrides.get(row.form_response_id) }])),
-      getEffectiveBhqAnswers: async (row: any) => ({ ...row.answers_json, ...answerOverrides.get(row.form_response_id) }),
+    "../services/effectiveFormAnswers": {
+      getEffectiveFormAnswersForResponses: async (rows: any[]) => new Map(rows.map(row => [row.form_response_id, { ...row.answers_json, ...answerOverrides.get(row.form_response_id) }])),
+      getEffectiveFormAnswers: async (row: any) => ({ ...row.answers_json, ...answerOverrides.get(row.form_response_id) }),
     },
   };
   const compiled = ts.transpileModule(readFileSync(new URL("./form-responses.ts", import.meta.url), "utf8"), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;

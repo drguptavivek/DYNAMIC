@@ -9,8 +9,36 @@ import { getMemberCorrectionContext, previewMemberWorkflowCorrection, applyMembe
   MemberWorkflowCorrectionError } from "../services/memberWorkflowCorrection";
 import { getBhqFormCorrectionContext, previewBhqFormCorrection, applyBhqFormCorrection, BhqFormCorrectionError } from "../services/bhqFormCorrection";
 import {listBhqDraftCorrections,getBhqDraftCorrectionContext,previewBhqDraftCorrection,applyBhqDraftCorrection} from "../services/bhqDraftCorrection";
+import { listMemberFilledForms, getClinicalFormCorrectionContext, previewClinicalFormCorrection, applyClinicalFormCorrection, readClinicalCorrectionImage, ClinicalFormCorrectionError } from "../services/clinicalFormCorrection";
+import { DashboardImageError } from "../lib/dashboardAttachmentImage";
 
 const router = Router();
+
+for (const action of ["list", "context", "preview", "apply", "image"] as const) {
+  const base = "/members/:id/forms/:responseId";
+  const path = action === "list" ? "/members/:id/filled-forms" : `${base}/${action === "context" ? "correction-context" : action === "preview" ? "correction-preview" : action === "image" ? "attachments/:attachmentId" : "corrections"}`;
+  const handler = async (req: Request, res: Response) => {
+    res.setHeader("Cache-Control", "no-store");
+    try {
+      if (!req.user?.sub) { sendError(res, 401, "MISSING_AUTH", "User ID not found in token"); return; }
+      if (action === "image") {
+        const image = await readClinicalCorrectionImage(req.params.id, req.params.responseId, req.params.attachmentId, req.user.sub);
+        res.setHeader("X-Content-Type-Options", "nosniff"); res.type(image.mime).send(image.bytes); return;
+      }
+      const result = action === "list" ? await listMemberFilledForms(req.params.id, req.user.sub)
+        : action === "context" ? await getClinicalFormCorrectionContext(req.params.id, req.params.responseId, req.user.sub)
+        : action === "preview" ? await previewClinicalFormCorrection(req.params.id, req.params.responseId, req.user.sub, req.body)
+        : await applyClinicalFormCorrection(req.params.id, req.params.responseId, req.user.sub, req.body);
+      sendSuccess(res, result, action === "apply" ? 201 : 200);
+    } catch (error) {
+      if (error instanceof ClinicalFormCorrectionError || error instanceof BhqFormCorrectionError || error instanceof MemberWorkflowCorrectionError || error instanceof DashboardImageError) { sendError(res, error.status, error.code, error.message); return; }
+      console.error("Clinical form correction failed:", error);
+      sendError(res, 500, "INTERNAL_ERROR", "Could not review or save the questionnaire correction");
+    }
+  };
+  const roles = requireRole("central_admin", "site_data_manager", "site_research_scientist");
+  if (["list", "context", "image"].includes(action)) router.get(path, roles, handler); else router.post(path, roles, handler);
+}
 
 router.get("/bhq-drafts",requireRole("central_admin","site_data_manager","site_research_scientist"),async(req:Request,res:Response)=>{
   res.setHeader("Cache-Control","no-store");

@@ -10,6 +10,7 @@ import { isWomanTerminated } from "./taskWriter";
 import { schema } from "../db";
 import { getDb } from "../lib/dbContext";
 import { getEffectiveBhqAnswers } from "./effectiveBhqAnswers";
+import { getEffectiveFormAnswers } from "./effectiveFormAnswers";
 import {
   toHhqProjectionEvent,
   type FormAnswers,
@@ -214,7 +215,8 @@ async function toStoredPregnancyProjectionEvent(
     locality_code: pregnancy.locality_code,
     household_id: pregnancy.household_id,
     subject_id: response.subject_id,
-    answers_json: (response.answers_json || {}) as FormAnswers,
+    answers_json: ((event.apply_status ?? "applied") === "applied" && (response.response_status ?? "primary") === "primary"
+      ? await getEffectiveFormAnswers(response) : response.answers_json || {}) as FormAnswers,
     recorded_at: (event.event_datetime ?? event.created_at ?? new Date()).toISOString(),
     task_id: response.task_id,
     form_response_id: response.form_response_id,

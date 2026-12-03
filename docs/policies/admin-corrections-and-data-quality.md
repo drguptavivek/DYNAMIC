@@ -148,7 +148,7 @@ Central Admin and own-site Site Data Managers/Research Scientists may correct ve
 
 ## Full Saved BHQ Corrections
 
-The member correction surface also offers the complete submitted BHQ for verified answer corrections. This editor is BHQ-only; it does not grant full-answer editing of BWQ or clinical questionnaires.
+The member correction surface offers the complete submitted BHQ and the selected accepted BWQ, PEF or PFF for verified answer corrections. Other questionnaires and clinical drafts are outside this editor.
 
 - Load the saved BHQ plus its response-scoped correction history, including later verified member corrections, before editing. Render labeled questionnaire controls and existing roster entries rather than an editable JSON payload.
 - Preserve the original finalized `answers_json`. Store each corrected top-level answer as an audited, source-response-specific correction event with actor, reason and before/after JSON values. Corrected answers are administrative effective values, not replacement raw evidence under the same response ID.
@@ -156,6 +156,16 @@ The member correction surface also offers the complete submitted BHQ for verifie
 - Require a no-write preview, reason, explicit verification and final confirmation. Recheck current role, area permissions, source, corrections, projections, saved drafts and task state under transaction locks; reject stale previews.
 - Apply the existing verified member workflow rules for changed sex, BHQ age or marital status. Update supported household and member projections without resetting later residency, tracking, clinical or completed-task history. Block unsupported household consent, exclusion, revisit or scheduling-anchor transitions for explicit review rather than silently changing lifecycle or ignoring their task impact.
 - BHQ and BHQ Members exports, administrative saved-form views and BHQ replay resolve approved BHQ corrections. Ordinary mobile sync retains immutable finalized evidence and sends corrected typed household/member state and authoritative tasks through the existing channels. Existing drafts are not overwritten.
+
+### Full submitted BWQ, PEF and PFF corrections
+
+- Household Members lists the selected member's accepted BWQ/PEF/PFF submissions by questionnaire, date, version and response ID. Each correction targets one exact accepted response, including when several PFF visits exist; another member's response, a duplicate or a different household cannot be selected by forging its ID.
+- The same active Central Admin, Site Data Manager and Site Research Scientist permissions apply to list, context, image reads, preview and save. Site roles require their current account site and an active matching-role assignment for the exact village. Empty, expired or former-role allocations do not grant access. Central Admin bypasses site and raw-form/PII profile restrictions.
+- Reuse labeled questionnaire controls, nested recorded rows, reason, before/after/task-impact preview, verification and final confirmation. Preserve identity/source-prefill fields, derived values, repeated-row membership/order and uploaded attachment provenance. Display uploaded images through authenticated, scope-checked reads; replacing uploads or adding/removing clinical-history rows requires a separate verified workflow. Changed answers and newly applicable required fields are validated server-side against the published questionnaire. Existing legacy omissions are not silently filled or erased.
+- Raw finalized submissions, original submission timestamps and completed tasks remain immutable. Save source-specific `clinical_form_correction` events plus the existing correction audit and a domain event atomically. Recheck actor, areas, evidence, effective answers, projections, drafts and task state before saving; stale previews and failed audit persistence leave all changes unapplied.
+- A pregnancy-answer correction on the latest accepted BWQ invokes the existing verified member workflow planner. Only missing deterministic work is created and invalid unfinished work withdrawn; clinical evidence and active drafts retain the existing review guards. The four-field correction shortcut and the full editor resolve the same effective pregnancy answer.
+- PEF/PFF lifecycle, consent, pregnancy status, vital status and scheduling-anchor changes require explicit clinical workflow review. Do not rerun normal submission promotion on an edit: it can close pregnancies, cancel surveillance or duplicate completed work. Ordinary answer corrections leave task and typed clinical state unchanged. Any future relaxation must implement and test projection/task reconciliation first.
+- Administrative exports, submitted-form views and accepted clinical replay resolve the same source-specific effective answers. Ordinary field sync still preserves immutable finalized payloads; this portal change does not overwrite existing device drafts or completed forms. Updating already-cached clinical prefills requires a separate correction-aware mobile channel and release.
 
 ## Backed-Up BHQ Draft Corrections
 

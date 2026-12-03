@@ -7,6 +7,7 @@ import type { TaskDescriptor } from "@dynamic/shared-workflow";
 import { db, schema } from "../db";
 import { getDb, runWithDb } from "../lib/dbContext";
 import { writeTasksFromDescriptors } from "./taskWriter";
+import { getEffectiveFormAnswers } from "./effectiveFormAnswers";
 
 export class MemberWorkflowCorrectionError extends Error {
   constructor(public status: number, public code: string, message: string) { super(message); }
@@ -91,15 +92,15 @@ async function withMember<T>(memberId: string, actorId: string, work: (context: 
       or(inArray(schema.formResponses.subject_id, allIds), inArray(schema.formResponses.task_id, tasks.map(t => t.task_id)))));
     const drafts = await tx.select().from(schema.questionnaireDrafts).where(and(eq(schema.questionnaireDrafts.household_id, household.household_id),
       or(inArray(schema.questionnaireDrafts.subject_id, allIds), inArray(schema.questionnaireDrafts.task_id, tasks.map(t => t.task_id)))));
-    const corrections = await tx.select().from(schema.adminCorrectionEvents).where(and(eq(schema.adminCorrectionEvents.subject_type, "member"), eq(schema.adminCorrectionEvents.subject_id, memberId)));
-    const source = responses.filter(r => r.form_code === "WQ" && (r.response_status ?? "primary") === "primary")
+    const bwqIds = responses.filter(response => response.form_code === "WQ").map(response => response.form_response_id);
+    const corrections = await tx.select().from(schema.adminCorrectionEvents).where(or(
+      and(eq(schema.adminCorrectionEvents.subject_type, "member"), eq(schema.adminCorrectionEvents.subject_id, memberId)),
+      bwqIds.length ? and(eq(schema.adminCorrectionEvents.subject_type, "form_response"), inArray(schema.adminCorrectionEvents.subject_id, bwqIds), eq(schema.adminCorrectionEvents.reason_code, "clinical_form_correction")) : undefined,
+    ));
+    const rawSource = responses.filter(r => r.form_code === "WQ" && (r.response_status ?? "primary") === "primary")
       .sort((a, b) => completedAt(b).getTime() - completedAt(a).getTime() || b.form_response_id.localeCompare(a.form_response_id))[0];
-    let pregnancyAnswer = source ? Number((source.answers_json as Record<string, unknown>)?.wq_pregnant) : NaN;
-    if (source) {
-      const overlay = corrections.filter(c => c.field_name === "wq_pregnant" && c.source_reference === `form_responses:${source.form_response_id}`)
-        .sort((a, b) => b.corrected_at.getTime() - a.corrected_at.getTime() || b.correction_event_id.localeCompare(a.correction_event_id))[0];
-      if (overlay) pregnancyAnswer = Number(overlay.new_value);
-    }
+    const source = rawSource ? { ...rawSource, answers_json: await getEffectiveFormAnswers(rawSource) } : undefined;
+    const pregnancyAnswer = source ? Number((source.answers_json as Record<string, unknown>)?.wq_pregnant) : NaN;
     return work({ actor, household, member, woman, tasks, responses, pregnancies, drafts, corrections, source,
       current: { sex: member.sex, reported_age_years: member.reported_age_years, marital_status: member.marital_status,
         wq_pregnant: [1, 2, 98].includes(pregnancyAnswer) ? pregnancyAnswer : null } });

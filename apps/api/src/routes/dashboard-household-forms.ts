@@ -10,7 +10,7 @@ import { getLatestFormMetadata } from "../lib/formCatalog";
 import { getEffectiveFormJson } from "../lib/formLanguage";
 import { buildCompletedFormPreview, householdCompletedFormsSql, savedFormAnswers } from "../lib/dashboardHouseholdForms";
 import { sendError, sendSuccess } from "../lib/errors";
-import { getEffectiveBhqAnswersForResponses } from "../services/effectiveBhqAnswers";
+import { getEffectiveFormAnswersForResponses } from "../services/effectiveFormAnswers";
 const router=Router();
 router.get("/",requireAuth,requireDataAccess("can_access_aggregate_dashboards"),requireDataAccess("can_access_pii"),async(req,res)=>{
   res.setHeader("Cache-Control","no-store");
@@ -18,7 +18,7 @@ router.get("/",requireAuth,requireDataAccess("can_access_aggregate_dashboards"),
     const now=new Date();
     const scope=dashboardScope(req.user!,req.query,now,req.user!.role === "field_supervisor" ? await getSupervisorLocalities(req.user!,now):undefined);
     const result=await db.execute(householdCompletedFormsSql(scope,req.query.household_id));
-    const effectiveBhqAnswers=await getEffectiveBhqAnswersForResponses(result.rows as any[]);
+    const effectiveAnswers=await getEffectiveFormAnswersForResponses(result.rows as any[]);
     const definitions=new Map<string,Record<string,unknown>|null>();
     const forms=[];
     for(const row of result.rows as any[]) {
@@ -35,7 +35,7 @@ router.get("/",requireAuth,requireDataAccess("can_access_aggregate_dashboards"),
       forms.push({attachments:attachments.sort((a,b)=>a.report_sequence-b.report_sequence||a.image_sequence-b.image_sequence),form_response_id:row.form_response_id,form_code:row.form_code,form_version:row.form_version,
         subject_id:row.subject_id,submitted_at:row.submitted_at,submitted_by_user_id:row.submitted_by_user_id,
         definition_version:getLatestFormMetadata(row.form_code)?.version ?? null,definition_note:"Read-only review uses the currently published questionnaire and saved submitted answers.",
-        ...(definition ? buildCompletedFormPreview(definition,{...savedFormAnswers(row.prefill_snapshot_json),...(effectiveBhqAnswers.get(row.form_response_id) ?? savedFormAnswers(row.answers_json))}) : {language_code:"en",title:row.form_code,preview:[],definition_note:"Questionnaire definition unavailable; the saved form cannot be rendered."})});
+        ...(definition ? buildCompletedFormPreview(definition,{...savedFormAnswers(row.prefill_snapshot_json),...(effectiveAnswers.get(row.form_response_id) ?? savedFormAnswers(row.answers_json))}) : {language_code:"en",title:row.form_code,preview:[],definition_note:"Questionnaire definition unavailable; the saved form cannot be rendered."})});
     }
     sendSuccess(res,{household_id:req.query.household_id,forms});
   } catch(error) {
