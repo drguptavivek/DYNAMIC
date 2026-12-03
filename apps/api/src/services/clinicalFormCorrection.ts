@@ -9,12 +9,13 @@ import { previewMemberWorkflowCorrection, applyMemberWorkflowCorrection } from "
 import { readDashboardAttachmentImage } from "../lib/dashboardAttachmentImage";
 import { planClinicalCorrectionWorkflow } from "./clinicalCorrectionWorkflow";
 import { writeTasksFromDescriptors } from "./taskWriter";
+import { draftWithdrawalsSchema, planCorrectionDraftWithdrawals, archiveCorrectionDrafts } from "./correctionDraftWithdrawal";
 
 export class ClinicalFormCorrectionError extends Error {
   constructor(public status: number, public code: string, message: string) { super(message); }
 }
 const inputSchema = z.object({ form_response_id: z.string().min(1).max(200), answers: z.record(z.unknown()),
-  reason: z.string().trim().min(1).max(1000), preview_token: z.string().regex(/^[a-f0-9]{64}$/).optional() }).strict();
+  reason: z.string().trim().min(1).max(1000), draft_withdrawals: draftWithdrawalsSchema, preview_token: z.string().regex(/^[a-f0-9]{64}$/).optional() }).strict();
 const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
 const today = () => new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
 const supported = ["WQ", "PEF", "PFF"];
@@ -61,7 +62,7 @@ async function loadContext(memberId: string, actorId: string) {
       return (!pregnancyId || pregnancies.some(pregnancy => pregnancy.pregnancy_id === pregnancyId)) &&
         (!answers?.pef_woman_hh_member_id || personIds.includes(answers.pef_woman_hh_member_id));
     })());
-  const drafts = await database.select().from(schema.questionnaireDrafts).where(eq(schema.questionnaireDrafts.household_id, household.household_id));
+  const drafts = await database.select().from(schema.questionnaireDrafts).where(eq(schema.questionnaireDrafts.household_id, household.household_id)).for("update");
   const events = forms.length ? await database.select().from(schema.domainEvents).where(and(eq(schema.domainEvents.household_id, household.household_id), inArray(schema.domainEvents.form_response_id, forms.map(form => form.form_response_id)))) : [];
   const corrections = await database.select().from(schema.adminCorrectionEvents).where(or(
     and(eq(schema.adminCorrectionEvents.subject_type, "member"), eq(schema.adminCorrectionEvents.subject_id, memberId)),
@@ -119,7 +120,7 @@ async function plan(context: Context, responseId: string, input: ReturnType<type
   const pregnancy = matchedPregnancies.length === 1 ? matchedPregnancies[0]
     : source.form_code === "WQ" && context.pregnancies.length === 1 ? context.pregnancies[0] : undefined;
   const effective = await getEffectiveFormAnswersForResponses(context.responses);
-  const schedule = planClinicalCorrectionWorkflow({ ...context, source, before, after: answers, pregnancy,
+  const schedule = planClinicalCorrectionWorkflow({ ...context, drafts: [], source, before, after: answers, pregnancy,
     effectiveResponses: context.responses.map(response => ({ ...response, answers_json: effective.get(response.form_response_id) ?? response.answers_json })), today: today() });
   const projection = planClinicalProjectionCorrection(source.form_code, before, answers, pregnancy, schedule.handledFields);
   const warnings = [...projection.reviewWarnings, ...schedule.warnings];
@@ -129,20 +130,22 @@ async function plan(context: Context, responseId: string, input: ReturnType<type
     const latest = context.forms.filter(form => form.form_code === "WQ").sort((a, b) => (b.created_offline_at ?? b.synced_at ?? b.created_at ?? new Date(0)).getTime() - (a.created_offline_at ?? a.synced_at ?? a.created_at ?? new Date(0)).getTime() || b.form_response_id.localeCompare(a.form_response_id))[0];
     if (latest?.form_response_id !== source.form_response_id) warnings.push("Pregnancy routing can only be corrected on the latest accepted BWQ. Later interview history is preserved.");
     else {
-      workflow = await previewMemberWorkflowCorrection(context.member.household_member_id, context.actor.user_id, { changes: { wq_pregnant: Number(answers.wq_pregnant) }, reason: input.reason });
+      workflow = await previewMemberWorkflowCorrection(context.member.household_member_id, context.actor.user_id, { changes: { wq_pregnant: Number(answers.wq_pregnant) }, reason: input.reason, draft_withdrawals: input.draft_withdrawals });
       warnings.push(...workflow.warnings);
     }
   }
+  const draftPlan = planCorrectionDraftWithdrawals(context.drafts, schedule.withdrawn, workflow ? [] : input.draft_withdrawals);
+  warnings.push(...draftPlan.warnings);
   const ordered = Object.fromEntries(Object.entries(context).map(([key, value]) => [key, Array.isArray(value) ? [...value].sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b))) : value]));
-  const preview_token = createHash("sha256").update(JSON.stringify({ context: ordered, responseId, definition, answers, reason: input.reason, workflow, projection, schedule })).digest("hex");
-  return { before, answers, changedKeys, projection, workflow, schedule, pregnancy, preview_token, changes, warnings, can_apply: !warnings.length,
+  const preview_token = createHash("sha256").update(JSON.stringify({ context: ordered, responseId, definition, answers, reason: input.reason, draft_withdrawals: input.draft_withdrawals, workflow, projection, schedule })).digest("hex");
+  return { before, answers, changedKeys, projection, workflow, schedule, pregnancy, reviewedDrafts: draftPlan.reviewedDrafts, drafts_to_withdraw: [...workflow?.drafts_to_withdraw || [], ...draftPlan.drafts_to_withdraw], preview_token, changes, warnings, can_apply: !warnings.length,
     tasks_to_create: [...workflow?.tasks_to_create || [], ...schedule.descriptors.map(task => ({ form_code: task.form_code, target_date: task.target_date })), ...schedule.restored.map(item => ({ form_code: item.descriptor.form_code, target_date: item.descriptor.target_date }))],
     tasks_to_withdraw: [...workflow?.tasks_to_withdraw || [], ...schedule.withdrawn.map(task => ({ task_id: task.task_id, form_code: task.form_code ?? task.task_type }))] };
 }
 export async function previewClinicalFormCorrection(memberId: string, responseId: string, actorId: string, body: unknown) {
   const input = parse(body);
   return withMemberForms(memberId, actorId, async context => {
-    const { before, answers, changedKeys, projection, workflow, schedule, pregnancy, ...preview } = await plan(context, responseId, input);
+    const { before, answers, changedKeys, projection, workflow, schedule, pregnancy, reviewedDrafts, ...preview } = await plan(context, responseId, input);
     return preview;
   });
 }
@@ -153,8 +156,9 @@ export async function applyClinicalFormCorrection(memberId: string, responseId: 
     const source = sourceForm(context, responseId), preview = await plan(context, responseId, input);
     if (preview.preview_token !== input.preview_token) throw new ClinicalFormCorrectionError(409, "STALE_PREVIEW", "Form, permissions or tasks changed. Reload and preview again");
     if (!preview.can_apply) throw new ClinicalFormCorrectionError(409, "CORRECTION_REQUIRES_REVIEW", preview.warnings.join(" "));
-    if (preview.workflow) await applyMemberWorkflowCorrection(memberId, actorId, { changes: { wq_pregnant: Number(preview.answers.wq_pregnant) }, reason: input.reason, preview_token: preview.workflow.preview_token });
+    if (preview.workflow) await applyMemberWorkflowCorrection(memberId, actorId, { changes: { wq_pregnant: Number(preview.answers.wq_pregnant) }, reason: input.reason, draft_withdrawals: input.draft_withdrawals, preview_token: preview.workflow.preview_token });
     const now = new Date(), ids: string[] = [], eventId = randomUUID();
+    await archiveCorrectionDrafts(preview.reviewedDrafts, { actorId, reason: input.reason, eventId, now });
     const existing = await getDb().select({ at: schema.adminCorrectionEvents.corrected_at }).from(schema.adminCorrectionEvents).where(or(eq(schema.adminCorrectionEvents.subject_id, responseId), preview.pregnancy ? eq(schema.adminCorrectionEvents.subject_id, preview.pregnancy.pregnancy_id) : undefined));
     const correctedAt = new Date(Math.max(Date.now(), ...existing.map(event => event.at.getTime() + 1)));
     if (!context.woman && Object.keys(preview.schedule.womanPatch).length) {

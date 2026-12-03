@@ -388,7 +388,7 @@ router.get(
         .where(
           and(
             eq(schema.questionnaireDrafts.user_id, req.user!.sub),
-            eq(schema.questionnaireDrafts.draft_status, "active"),
+            or(eq(schema.questionnaireDrafts.draft_status, "active"), and(eq(schema.questionnaireDrafts.draft_status, "superseded"), sql`${schema.questionnaireDrafts.completion_state}->'admin_workflow_withdrawal' is not null`)),
           ),
         );
       const scopedDrafts = [];
@@ -441,6 +441,10 @@ router.post(
           json_payload: stripHouseholdGpsMetadata(incomingDraft?.json_payload),
           completion_state: stripHouseholdGpsMetadata(incomingDraft?.completion_state),
         };
+        if (draft.completion_state && typeof draft.completion_state === "object") {
+          draft.completion_state = { ...draft.completion_state };
+          delete draft.completion_state.admin_workflow_withdrawal;
+        }
         const draftId = String(draft?.draft_id || "");
         try {
           if (!draftId || !draft?.form_code || draft?.user_id !== req.user!.sub) {
@@ -488,7 +492,7 @@ router.post(
                 eq(schema.questionnaireDrafts.context_key, contextKey),
               ),
             );
-          const matchingDrafts = await (draft.form_code === "HHQ" ? matchingQuery.for("update") : matchingQuery);
+          const matchingDrafts = await matchingQuery.for("update");
           const existingByContext = matchingDrafts.find((row) => row.context_key === contextKey);
           const existingById = matchingDrafts.find((row) => row.draft_id === draftId);
           if(existingById && (existingById.user_id!==req.user!.sub || existingById.context_key!==contextKey)) throw new Error("Draft identity belongs to a different workflow context");
@@ -505,7 +509,15 @@ router.post(
           }
 
           const existing = existingByContext || existingById;
-          if (existing && existing.client_updated_at >= clientUpdatedAt) {
+          // An admin-reviewed withdrawal is authoritative even when an offline client has a later clock.
+          if (existing?.draft_status === "superseded" && (existing.completion_state as Record<string, unknown>)?.admin_workflow_withdrawal) {
+            synced += 1;
+            return;
+          }
+          const [currentTask] = draft.task_id ? await store.select().from(schema.followUpTasks).where(eq(schema.followUpTasks.task_id, String(draft.task_id))).limit(1) : [];
+          const withdrawnTask = currentTask && ["superseded", "cancelled", "closed"].includes(currentTask.status || "") &&
+            ["member_workflow_correction", "bhq_form_correction", "clinical_form_correction"].includes(currentTask.closed_reason || "");
+          if (existing && !withdrawnTask && existing.client_updated_at >= clientUpdatedAt) {
             return;
           }
           const corrected = draft.form_code === "HHQ" ? mergeBhqDraftBackup(draft,existing) : draft;
@@ -524,8 +536,11 @@ router.post(
             user_id: req.user!.sub,
             device_id: deviceId,
             json_payload: corrected.json_payload || {},
-            completion_state: corrected.completion_state || {},
-            draft_status: draft.draft_status === "active" ? "active" : String(draft.draft_status || "active"),
+            completion_state: withdrawnTask ? { ...(corrected.completion_state || {}), admin_workflow_withdrawal: {
+              correction_event_id: currentTask.superseded_by_event_id || currentTask.task_id,
+              event_id: currentTask.superseded_by_event_id, withdrawn_at: (currentTask.closed_at || new Date()).toISOString(),
+            } } : corrected.completion_state || {},
+            draft_status: withdrawnTask ? "superseded" : draft.draft_status === "active" ? "active" : String(draft.draft_status || "active"),
             submitted_form_response_id: draft.submitted_form_response_id || null,
             client_created_at: existing?.client_created_at || clientCreatedAt,
             client_updated_at: clientUpdatedAt,
@@ -541,12 +556,11 @@ router.post(
           }
           synced += 1;
           };
-          if(draft.form_code === "HHQ") {
-            await db.transaction(async tx=>{
-              await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${bhqDraftLockKey(contextKey)},0))`);
-              await persist(tx as unknown as typeof db);
-            });
-          } else await persist(db);
+          await db.transaction(async tx => {
+            if (draft.form_code === "HHQ") await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${bhqDraftLockKey(contextKey)},0))`);
+            if (scope.household_id) await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`form-opportunity|HHQ|${scope.household_id}`},0))`);
+            await persist(tx as unknown as typeof db);
+          });
         } catch (error) {
           const message = describeDraftSyncError(error);
           console.error("Draft sync rejected", {

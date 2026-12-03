@@ -125,7 +125,9 @@ function decodeDraftMatchRow(row) {
   // this empty makes accidental payload reads visible in tests and prevents
   // a caller from treating a summary as a resumable full draft.
   match.json_payload = {};
-  match.completion_state = row.form_code === "HHQ" && typeof row.completion_state === "string" && row.completion_state.includes('"bhq_admin_') ? parseJson(row.completion_state, {}) : {};
+  match.completion_state = typeof row.completion_state === "string" &&
+    (row.form_code === "HHQ" && row.completion_state.includes('"bhq_admin_') || row.completion_state.includes('"admin_workflow_withdrawal"'))
+    ? parseJson(row.completion_state, {}) : {};
   return match;
 }
 
@@ -365,6 +367,19 @@ function isWqVisitorCorrectionDraft(draft) {
     (String(draft?.draft_key || "").includes("|wq-correction:") ||
       Boolean(draft?.completion_state?.correctionResponseId))
   );
+}
+
+function isAdminWithdrawnDraft(draft) {
+  const withdrawal = draft?.completion_state?.admin_workflow_withdrawal;
+  return draft?.draft_status === "superseded" && typeof withdrawal?.correction_event_id === "string" &&
+    !!withdrawal.correction_event_id && Number.isFinite(Date.parse(withdrawal.withdrawn_at));
+}
+
+function sameWithdrawalContext(local, incoming) {
+  return ["user_id", "form_code", "form_version", "subject_type", "subject_id"].every(key => normalizePart(local[key]) === normalizePart(incoming[key])) &&
+    getDraftHouseholdId(local) === getDraftHouseholdId(incoming) &&
+    (!local.task_id || !incoming.task_id || local.task_id === incoming.task_id) &&
+    (local.draft_id === incoming.draft_id || !!local.task_id && local.task_id === incoming.task_id);
 }
 
 function dedupeActiveDrafts(rows) {
@@ -707,14 +722,14 @@ export async function listQuestionnaireDraftsForSync(userId) {
   if (storage) {
     const rows = await readRows();
     return rows.filter(
-      (row) => (!userId || row.user_id === userId) && !isWqVisitorCorrectionDraft(row),
+      (row) => (!userId || row.user_id === userId) && !isWqVisitorCorrectionDraft(row) && !isAdminWithdrawnDraft(row),
     );
   }
 
   const rows = !userId
     ? await queryRows("1=1", [])
     : await queryRows("user_id = ?", [userId]);
-  return rows.filter((row) => !isWqVisitorCorrectionDraft(row));
+  return rows.filter((row) => !isWqVisitorCorrectionDraft(row) && !isAdminWithdrawnDraft(row));
 }
 
 export function toDraftSyncRecord(draft, task = null) {
@@ -787,8 +802,34 @@ export async function mergeServerQuestionnaireDrafts(drafts, context = {}) {
   let merged = 0;
 
   for (const incoming of drafts) {
-    if (!incoming?.draft_id || incoming.draft_status !== "active") continue;
+    if (!incoming?.draft_id) continue;
     if (context.userId && incoming.user_id !== context.userId) continue;
+    if (isAdminWithdrawnDraft(incoming)) {
+      if (!context.userId || incoming.user_id !== context.userId) continue;
+      const candidates = storage ? rows : [await queryFirstRow("draft_id = ?", [incoming.draft_id]),
+        ...(incoming.task_id ? await queryRows("user_id = ? AND form_code = ? AND task_id = ?", [incoming.user_id, incoming.form_code, incoming.task_id]) : [])].filter(Boolean);
+      const sameId = candidates.find(row => row.draft_id === incoming.draft_id);
+      if (sameId && !sameWithdrawalContext(sameId,incoming)) continue;
+      const matches = [...new Map(candidates.filter(row => sameWithdrawalContext(row,incoming)).map(row => [row.draft_id,row])).values()];
+      for (const existing of matches.length ? matches : [null]) {
+        if (existing?.draft_status === "submitted" || existing?.submitted_form_response_id) continue;
+        const archived = { ...(existing || incoming), draft_status: "superseded", draft_key: existing?.draft_key || buildDraftKey({
+          formCode: incoming.form_code, formVersion: incoming.form_version, taskId: incoming.task_id,
+          subjectType: incoming.subject_type, subjectId: incoming.subject_id, deviceId: context.deviceId || incoming.device_id, userId: incoming.user_id }),
+          json_payload: existing?.json_payload || incoming.json_payload || {},
+          completion_state: { ...(existing?.completion_state || incoming.completion_state || {}), admin_workflow_withdrawal: incoming.completion_state.admin_workflow_withdrawal },
+          updated_at: incoming.updated_at };
+        await persistDraft(archived);
+        if (storage) {
+          const index = rows.findIndex(row => row.draft_id === archived.draft_id);
+          if (index >= 0) rows[index] = archived; else rows.push(archived);
+        }
+      }
+      continue;
+    }
+    if (incoming.draft_status !== "active") continue;
+    const taskArchives = storage ? rows : incoming.task_id ? await queryRows("user_id = ? AND form_code = ? AND task_id = ?", [incoming.user_id, incoming.form_code, incoming.task_id]) : [];
+    if (taskArchives.some(row => isAdminWithdrawnDraft(row) && sameWithdrawalContext(row,incoming))) continue;
 
     const incomingComparable = {
       ...incoming,
@@ -815,6 +856,7 @@ export async function mergeServerQuestionnaireDrafts(drafts, context = {}) {
       }
     }
     const corrections = incoming.form_code === "HHQ" && incoming.completion_state?.bhq_admin_corrections?.length;
+    if (isAdminWithdrawnDraft(existing)) continue;
     if (corrections && existing && existing.draft_status !== "active") continue;
     const hasPendingCorrections = corrections && existing?.completion_state?.bhq_admin_revision !== incoming.completion_state.bhq_admin_corrections[incoming.completion_state.bhq_admin_corrections.length - 1]?.revision;
     if (existing && String(existing.updated_at) >= String(incoming.updated_at) && !hasPendingCorrections) continue;
@@ -934,6 +976,7 @@ export async function saveQuestionnaireDraft({
   })) {
     throw new Error("This draft belongs to a different participant. Open the correct task before saving.");
   }
+  if (isAdminWithdrawnDraft(existing)) throw new Error("This draft was withdrawn by a verified administrator correction. Sync and open a current assigned task.");
 
   const draft = {
     draft_id: existing?.draft_id || draftId || createDraftId(formCode),

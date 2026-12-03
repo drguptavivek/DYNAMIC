@@ -8,7 +8,7 @@ import {getTableConfig,PgDialect,PgTable} from 'drizzle-orm/pg-core';
 import {schema} from '../db';
 import {runWithDb} from '../lib/dbContext';
 import {getBhqFormCorrectionContext,previewBhqFormCorrection,applyBhqFormCorrection} from './bhqFormCorrection';
-import {getMemberCorrectionContext,previewMemberWorkflowCorrection} from './memberWorkflowCorrection';
+import {getMemberCorrectionContext,previewMemberWorkflowCorrection,getMemberCorrectionDraftReview} from './memberWorkflowCorrection';
 import {correctMemberSex} from './memberSexCorrection';
 const url=process.env.BHQ_CORRECTION_TEST_DATABASE_URL;
 test('full BHQ corrections preserve evidence and allocations with scoped atomic workflow updates',{skip:!url},async()=>{
@@ -36,8 +36,8 @@ test('full BHQ corrections preserve evidence and allocations with scoped atomic 
   const raw={hhq_site_id:2,hhq_locality_code:'39',hhq_structure_map_id:'9001',hhq_household_number:'01',hhq_household_id:hh,hhq_household_head_name:'Head',hhq_household_address:'Original',hhq_interview_date:'2026-11-01',hhq_competent_respondent_available:1,hhq_consent_study_provide_pis_explain_study_adult_member:1,hhq_result_interview:1,hhq_household_members:[{member_line_number:'01',member_individual_id:one,member_name:'Head',member_sex:1,member_age_years:28,member_marital_status:1,member_relationship_to_head:1},{member_line_number:'02',member_individual_id:two,member_name:'Second',member_sex:1,member_age_years:28,member_marital_status:1,member_relationship_to_head:2}]};
   await database.insert(schema.formResponses).values({form_response_id:source,response_id:source,household_id:hh,site_id:2,locality_code:'39',form_code:'HHQ',form_version:'9 MAY 2026',response_status:'primary',answers_json:raw,created_offline_at:new Date('2026-11-01T08:00:00Z')});
   const context=()=>call(()=>getBhqFormCorrectionContext(one,'manager'));
-  const preview=(answers:Record<string,any>)=>call(()=>previewBhqFormCorrection(one,'manager',{form_response_id:source,answers,reason:'Verified correction'}));
-  const apply=(answers:Record<string,any>,preview_token:string)=>call(()=>applyBhqFormCorrection(one,'manager',{form_response_id:source,answers,reason:'Verified correction',preview_token}));
+  const preview=(answers:Record<string,any>,draft_withdrawals:{draft_id:string;review_token:string}[]=[])=>call(()=>previewBhqFormCorrection(one,'manager',{form_response_id:source,answers,reason:'Verified correction',draft_withdrawals}));
+  const apply=(answers:Record<string,any>,preview_token:string,draft_withdrawals:{draft_id:string;review_token:string}[]=[])=>call(()=>applyBhqFormCorrection(one,'manager',{form_response_id:source,answers,reason:'Verified correction',preview_token,draft_withdrawals}));
   const genericContext=(actor='manager')=>call(()=>getMemberCorrectionContext(one,actor));
   const legacyCorrection=()=>call(()=>correctMemberSex(one,'manager',{field:'sex',old_value:1,new_value:2,reason:'Verified correction'}));
   await database.update(schema.users).set({site_id:2}).where(eq(schema.users.user_id,'foreign'));await assert.rejects(genericContext('foreign'),/outside/);
@@ -66,6 +66,17 @@ test('full BHQ corrections preserve evidence and allocations with scoped atomic 
   assert.equal((await database.select().from(schema.adminCorrectionEvents)).filter(e=>e.reason_code==='bhq_form_correction').length,3);
   const phone=structuredClone((await context()).answers);phone.hhq_contact_mobile_numbers=[{mobile_number:'9876543210',mobile_holder_name:'Head'}];const pp=await preview(phone);assert.equal(pp.can_apply,true);await apply(phone,pp.preview_token);assert.equal((await database.select().from(schema.households))[0].contact_mobile,'9876543210');
   const clear=structuredClone((await context()).answers);clear.hhq_contact_mobile_numbers=[];const cp=await preview(clear);assert.equal(cp.can_apply,true);await apply(clear,cp.preview_token);assert.equal((await database.select().from(schema.households))[0].contact_mobile,'');assert.equal((await context()).answers.hhq_contact_mobile,'');
+  const affectedTasks=(await database.select().from(schema.followUpTasks)).filter(task=>task.status==='planned');
+  const wqTask=affectedTasks.find(task=>task.form_code==='WQ'&&task.subject_id===one)!;
+  const hrfTask=affectedTasks.find(task=>task.form_code==='HRF')!;
+  assert.ok(wqTask&&hrfTask);
+  for(const [id,task] of [['member-draft',wqTask],['household-draft',hrfTask]] as const)await database.insert(schema.questionnaireDrafts).values({draft_id:id,context_key:id,form_code:task.form_code!,task_id:task.task_id,subject_type:task.subject_type,subject_id:task.subject_id,household_id:hh,site_id:2,locality_code:'39',user_id:'worker',device_id:'device',json_payload:{recorded:id},completion_state:{section:1},draft_status:'active',client_created_at:new Date(),client_updated_at:new Date(),server_updated_at:new Date()});
+  const combined=structuredClone((await context()).answers);combined.hhq_interview_date='2026-11-03';combined.hhq_household_members[0].member_sex=1;
+  const blocked=await preview(combined);assert.equal(blocked.can_apply,false);assert.equal(blocked.drafts_to_withdraw.length,2);
+  const reviews=[];for(const id of ['member-draft','household-draft']){const review=await call(()=>getMemberCorrectionDraftReview(one,id,'manager'));reviews.push({draft_id:id,review_token:review.review_token});}
+  const confirmed=await preview(combined,reviews);assert.equal(confirmed.can_apply,true,JSON.stringify(confirmed));await apply(combined,confirmed.preview_token,reviews);
+  const archived=await database.select().from(schema.questionnaireDrafts);assert.equal(archived.length,2);assert.ok(archived.every(draft=>draft.draft_status==='superseded'));assert.ok(archived.every(draft=>(draft.completion_state as any).admin_workflow_withdrawal));
+  assert.equal((await database.select().from(schema.adminCorrectionEvents)).filter(event=>event.reason_code==='correction_draft_withdrawal').length,2);
   const stale=structuredClone((await context()).answers);stale.hhq_household_address='Again';const sp=await preview(stale);await database.update(schema.householdMembers).set({name:'Concurrent'}).where(eq(schema.householdMembers.household_member_id,two));await assert.rejects(apply(stale,sp.preview_token),/changed/);
   assert.deepEqual(await database.select().from(schema.fieldWorkerHouseholdAssignments),allocation);assert.deepEqual((await database.select().from(schema.formResponses))[0].answers_json,raw);
   await database.update(schema.userAreaAssignments).set({active_to:'2020-01-01'}).where(eq(schema.userAreaAssignments.assignment_id,'area'));await assert.rejects(context(),/outside/);assert.equal((await call(()=>getBhqFormCorrectionContext(one,'central'))).form_response_id,source);

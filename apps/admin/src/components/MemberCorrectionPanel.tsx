@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { api } from "../lib/api";
 import styles from "../pages/HouseholdMemberCorrection.module.css";
 import BhqFormCorrection from "./BhqFormCorrection";
+import CorrectionDraftReview, { type AffectedDraft, type DraftWithdrawal } from "./CorrectionDraftReview";
 
 type FilledForm = { form_response_id: string; form_code: "WQ" | "PEF" | "PFF"; form_version: string; submitted_at: string };
 interface CorrectionField {
@@ -28,6 +29,7 @@ interface CorrectionPreview {
   tasks_to_withdraw: { task_id: string; form_code: string }[];
   warnings: string[];
   can_apply: boolean;
+  drafts_to_withdraw?: AffectedDraft[];
 }
 const formLabel = (code: string) => code === "WQ" ? "BWQ" : code === "HHQ" ? "BHQ" : code;
 
@@ -42,6 +44,8 @@ export default function MemberCorrectionPanel({ member, onCancel, onSaved, onBus
   const [reason, setReason] = useState("");
   const [preview, setPreview] = useState<CorrectionPreview | null>(null);
   const [verified, setVerified] = useState(false);
+  const [affectedDrafts, setAffectedDrafts] = useState<AffectedDraft[]>([]);
+  const [draftWithdrawals, setDraftWithdrawals] = useState<DraftWithdrawal[]>([]);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -57,7 +61,7 @@ export default function MemberCorrectionPanel({ member, onCancel, onSaved, onBus
     let cancelled = false;
     setLoading(true);
     setError("");
-    setContext(null);
+    setContext(null); setAffectedDrafts([]); setDraftWithdrawals([]); setPreview(null); setVerified(false);
     api.get<CorrectionContext>(`${path}/correction-context`)
       .then((result) => { if (!cancelled) setContext(result); })
       .catch((err) => { if (!cancelled) setError(err instanceof Error ? err.message : "Could not load correction details."); })
@@ -78,27 +82,33 @@ export default function MemberCorrectionPanel({ member, onCancel, onSaved, onBus
     .filter(([key, value]) => value !== "" && Number(value) !== context?.current[key])
     .map(([key, value]) => [key, Number(value)]));
   const labelValue = (field: string, value: number | null) => context?.fields.find((item) => item.key === field)?.options?.find((item) => item.value === value)?.label ?? (value === null ? "Not recorded" : String(value));
-  function invalidatePreview() { setPreview(null); setVerified(false); setError(""); }
+  function invalidatePreview() { setPreview(null); setVerified(false); setError(""); setAffectedDrafts([]); setDraftWithdrawals([]); }
+  function reviewDrafts(reviews: DraftWithdrawal[]) { setDraftWithdrawals(reviews); setPreview(null); setVerified(false); setError(""); }
 
   async function requestPreview(event: React.FormEvent) {
     event.preventDefault();
     if (!context || busy || !reason.trim() || !Object.keys(changes).length) return;
     setBusy(true); onBusyChange(true); setError(""); setPreview(null); setVerified(false);
-    try { setPreview(await api.post<CorrectionPreview>(`${path}/correction-preview`, { changes, reason: reason.trim() })); }
-    catch (err) { setError(err instanceof Error ? err.message : "Could not preview these corrections."); }
+    try {
+      const result = await api.post<CorrectionPreview>(`${path}/correction-preview`, { changes, reason: reason.trim(), ...(draftWithdrawals.length ? { draft_withdrawals: draftWithdrawals } : {}) });
+      const affected = result.drafts_to_withdraw || [];
+      const retained = draftWithdrawals.filter(review => affected.some(draft => draft.draft_id === review.draft_id));
+      setDraftWithdrawals(retained); setAffectedDrafts(affected); setPreview(retained.length === draftWithdrawals.length ? result : null);
+    }
+    catch (err) { setError(err instanceof Error ? err.message : "Could not preview these corrections."); setDraftWithdrawals([]); setAffectedDrafts([]); }
     finally { setBusy(false); onBusyChange(false); }
   }
 
   async function applyCorrection() {
     if (!preview?.can_apply || !verified || busy) return;
-    if (!window.confirm(`Apply these verified corrections for ${member.name || "this member"} (${member.household_member_id})? Original submissions and completed forms will be preserved.`)) return;
+    if (!window.confirm(`Apply these verified corrections for ${member.name || "this member"} (${member.household_member_id})? Original submissions and completed forms will be preserved.${draftWithdrawals.length ? ` ${draftWithdrawals.length} reviewed saved draft(s) will be withdrawn and preserved for audit.` : ""}`)) return;
     setBusy(true); onBusyChange(true); setError("");
     try {
-      const result = await api.post<{ message: string; created_tasks: number; withdrawn_tasks: number }>(`${path}/corrections`, { changes, reason: reason.trim(), preview_token: preview.preview_token });
+      const result = await api.post<{ message: string; created_tasks: number; withdrawn_tasks: number }>(`${path}/corrections`, { changes, reason: reason.trim(), preview_token: preview.preview_token, ...(draftWithdrawals.length ? { draft_withdrawals: draftWithdrawals } : {}) });
       onSaved(`${result.message} Ask the assigned field worker to sync the app.`);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not save the corrections. Preview again before retrying.");
-      setPreview(null); setVerified(false);
+      setPreview(null); setVerified(false); setDraftWithdrawals([]); setAffectedDrafts([]);
     } finally { setBusy(false); onBusyChange(false); }
   }
 
@@ -120,6 +130,7 @@ export default function MemberCorrectionPanel({ member, onCancel, onSaved, onBus
       <label htmlFor="member-correction-reason">Reason and verification details</label>
       <textarea id="member-correction-reason" value={reason} required maxLength={1000} disabled={busy} onChange={(event) => { setReason(event.target.value); invalidatePreview(); }} />
       <div className={styles.actions}><button className={styles.save} type="submit" disabled={busy || !reason.trim() || !Object.keys(changes).length}>{busy ? "Checking…" : "Preview changes and tasks"}</button></div>
+      <CorrectionDraftReview memberId={member.household_member_id} householdId={member.household_id} drafts={affectedDrafts} reviews={draftWithdrawals} onReviewsChange={reviewDrafts} disabled={busy} />
       {preview && <div className={styles.impact} aria-label="Correction impact preview">
         <h3>Review before saving</h3>
         {preview.changes.map((change) => <p key={change.field}><strong>{change.label}</strong>: {labelValue(change.field, change.old_value)} → {labelValue(change.field, change.new_value)}</p>)}

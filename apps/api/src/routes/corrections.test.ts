@@ -39,7 +39,7 @@ test("generic changes require preview and strict supported fields before databas
 });
 
 test("field staff cannot reach correction context or preview", () => {
-  for (const path of ["/members/:id/correction-context", "/members/:id/correction-preview"]) {
+  for (const path of ["/members/:id/correction-context", "/members/:id/correction-preview", "/members/:id/drafts/:draftId/correction-review"]) {
     const route = (router as any).stack.find((entry: any) => entry.route?.path === path).route;
     let status = 200, next = false;
     const res: any = { status: (value: number) => { status = value; return res; }, json: () => res };

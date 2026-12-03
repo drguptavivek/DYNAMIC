@@ -36,6 +36,8 @@ const context = { form_response_id: "source-bhq", household_id: member.household
 const impact = { preview_token: "preview-signature", can_apply: true, changes: [{ field: "hhq_household_members.0.member_age_years", label: "Age", old_value: 17, new_value: 19 }, { field: "hhq_household_members.0.member_sex", label: "Sex", old_value: 1, new_value: 2 }], tasks_to_create: [{ form_code: "WQ", target_date: "2026-12-02" }], tasks_to_withdraw: [], warnings: [] };
 let loadError = "", previewError = "", saveError = "", allow = true, response = impact;
 let posts = [], prompts = [], closed = 0, saved = [], busyStates = [];
+const affectedDraft={draft_id:"downstream-pef",form_code:"PEF",task_id:"pef-task",user_id:"worker",updated_at:"2026-12-03T06:00Z"};
+const review={...affectedDraft,household_id:member.household_id,form_version:"fixture",review_token:"b".repeat(64),preview:[{name:"details",title:"Saved PEF details",questions:[{name:"pef_name",title:"Woman",value:"Anjali"}]}]};
 globalThis.window = { confirm: value => { prompts.push(value); return allow; }, addEventListener() {}, removeEventListener() {} };
 globalThis.document = { activeElement: null, body: { style: { overflow: "" } }, getElementById: () => ({ focus() {}, contains: () => true, querySelectorAll: () => [] }) };
 let slots = [], cursor = 0, effects = [], dirty = true, tree;
@@ -43,7 +45,7 @@ const same = (a,b) => a && b && a.length === b.length && a.every((value,index) =
 globalThis.bhqCorrectionHarness = {
   useState(initial) { const index=cursor++;if(!(index in slots))slots[index]=typeof initial==='function'?initial():initial;return [slots[index],value=>{slots[index]=typeof value==='function'?value(slots[index]):value;dirty=true;}]; },
   useEffect(callback,deps) { const index=cursor++;if(!slots[index]||!same(slots[index].deps,deps)){slots[index]?.cleanup?.();slots[index]={deps};effects.push(()=>{slots[index].cleanup=callback();});} },
-  api: { get: async () => { if(loadError)throw new Error(loadError);return structuredClone(context); }, post: async(path,body) => {posts.push({path,body});if(/\/(?:bhq-)?correction-preview$/.test(path)){if(previewError)throw new Error(previewError);return structuredClone(response);}if(saveError)throw new Error(saveError);return {message:'BHQ correction saved.'};} },
+  api: { get: async path => { if(path.includes("/drafts/"))return structuredClone(review);if(loadError)throw new Error(loadError);return structuredClone(context); }, post: async(path,body) => {posts.push({path,body});if(/\/(?:bhq-)?correction-preview$/.test(path)){if(previewError)throw new Error(previewError);return structuredClone(response.drafts_to_withdraw?.length&&body.draft_withdrawals?.length?{...response,can_apply:true,warnings:[]}:response);}if(saveError)throw new Error(saveError);return {message:'BHQ correction saved.'};} },
 };
 const bundled=await build({entryPoints:['apps/admin/src/components/BhqFormCorrection.tsx'],bundle:true,write:false,format:'cjs',platform:'node',jsx:'automatic',plugins:[{name:'bhq-correction-mocks',setup(b){
   b.onResolve({filter:/^(react|react\/jsx-runtime)$|\/lib\/api$|\.css$/},args=>({path:args.path,namespace:'mock'}));
@@ -54,8 +56,8 @@ const Page=module.exports.default;
 const props={member,onClose:()=>closed++,onSaved:value=>saved.push(value),onBusyChange:value=>busyStates.push(value)};
 function resolve(node){if(Array.isArray(node))return node.map(resolve);if(!node||typeof node!=='object')return node;if(typeof node.type==='function')return resolve(node.type(node.props));return{...node,props:{...node.props,children:resolve(node.props?.children)}};}
 async function settle(){for(let pass=0;pass<40;pass++){if(dirty){dirty=false;cursor=0;tree=resolve(Page(props));const pending=effects;effects=[];pending.forEach(callback=>callback());}await new Promise(done=>setImmediate(done));if(!dirty&&!effects.length)return;}assert.fail('BHQ correction render did not settle');}
-function nodes(node=tree){if(Array.isArray(node))return node.flatMap(nodes);if(!node||typeof node!=='object')return[];return[node,...nodes(node.props?.children ?? null)];}
-function text(node=tree){if(Array.isArray(node))return node.map(text).join('');return node&&typeof node==='object'?text(node.props?.children ?? null):String(node??'');}
+function nodes(node=tree){if(Array.isArray(node))return node.flatMap(item=>nodes(item??null));if(!node||typeof node!=='object')return[];return[node,...nodes(node.props?.children ?? null)];}
+function text(node=tree){if(Array.isArray(node))return node.map(item=>text(item??null)).join('');return node&&typeof node==='object'?text(node.props?.children ?? null):String(node??'');}
 const field=label=>{const node=nodes().find(node=>node.props?.['aria-label']===label);assert.ok(node,`Missing ${label}`);return node;};
 const button=label=>{const node=nodes().find(node=>node.type==='button'&&text(node)===label);assert.ok(node,`Missing button ${label}`);return node;};
 const change=async(label,value)=>{field(label).props.onChange({target:{value}});await settle();};
@@ -78,6 +80,14 @@ try {
   saveError='';response={...impact,can_apply:false,warnings:['Clinical review is required.']};await preview();assert.ok(text().includes('Clinical review is required.'));assert.ok(!nodes().some(node=>node.type==='button'&&text(node)==='Confirm BHQ corrections'));
   response=impact;await preview();await change('Address','Verified address');assert.ok(!nodes().some(node=>node.type==='button'&&text(node)==='Confirm BHQ corrections'),'answer changes invalidate preview');await preview();await change('BHQ correction reason','Updated verification');assert.ok(!nodes().some(node=>node.type==='button'&&text(node)==='Confirm BHQ corrections'),'reason changes invalidate preview');
   await preview();await check('Verify BHQ corrections',true);await button('Confirm BHQ corrections').props.onClick();await settle();assert.equal(saved.length,1);assert.ok(saved[0].includes('sync the app'));assert.equal(posts.at(-1).path,`/members/${member.household_member_id}/bhq-corrections`);assert.equal(posts.at(-1).body.preview_token,'preview-signature');assert.equal(busyStates.at(-1),false);
+  response={...impact,can_apply:false,warnings:['Review saved PEF draft'],drafts_to_withdraw:[affectedDraft]};
+  await change('BHQ correction reason','Review downstream draft before changing eligibility');await preview();
+  assert.ok(text().includes('Review saved drafts before withdrawing tasks'));
+  await button('Review draft').props.onClick();await settle();assert.ok(text().includes('Saved PEF details')&&text().includes('Anjali'));
+  await check('Confirm withdrawal of PEF draft downstream-pef',true);assert.ok(!nodes().some(node=>node.type==='button'&&text(node)==='Confirm BHQ corrections'));
+  await preview();assert.deepEqual(posts.at(-1).body.draft_withdrawals,[{draft_id:affectedDraft.draft_id,review_token:review.review_token}]);
+  await check('Verify BHQ corrections',true);await button('Confirm BHQ corrections').props.onClick();await settle();
+  assert.deepEqual(posts.at(-1).body.draft_withdrawals,[{draft_id:affectedDraft.draft_id,review_token:review.review_token}]);assert.match(prompts.at(-1),/reviewed saved draft/);
   assert.ok(readFileSync('apps/admin/src/components/MemberCorrectionPanel.tsx','utf8').includes('Edit filled BHQ'));
   slots.forEach(slot=>slot?.cleanup?.());slots=[];cursor=0;effects=[];dirty=true;
   delete props.member;props.draftId='draft-one';props.householdId=member.household_id;context.draft_id='draft-one';context.conflicts=[{path:['hhq_household_address'],local_value:'Worker value',corrected_value:'Reviewed value'}];

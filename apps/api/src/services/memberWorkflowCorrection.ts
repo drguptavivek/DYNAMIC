@@ -8,6 +8,9 @@ import { db, schema } from "../db";
 import { getDb, runWithDb } from "../lib/dbContext";
 import { writeTasksFromDescriptors } from "./taskWriter";
 import { getEffectiveFormAnswers } from "./effectiveFormAnswers";
+import { archiveCorrectionDrafts, correctionDraftReviewToken, draftWithdrawalsSchema, planCorrectionDraftWithdrawals } from "./correctionDraftWithdrawal";
+import { getPreparedFormJson } from "../lib/formCatalog";
+import { buildCompletedFormPreview } from "../lib/dashboardHouseholdForms";
 
 export class MemberWorkflowCorrectionError extends Error {
   constructor(public status: number, public code: string, message: string) { super(message); }
@@ -30,7 +33,7 @@ const changesSchema = z.object({ sex: z.union([z.literal(1), z.literal(2), z.lit
   wq_pregnant: z.union([z.literal(1), z.literal(2), z.literal(98)]).optional(),
 }).strict().refine(value => Object.keys(value).length > 0, "Select at least one field");
 const inputSchema = z.object({ changes: changesSchema, reason: z.string().trim().min(1).max(1000),
-  preview_token: z.string().regex(/^[a-f0-9]{64}$/).optional() }).strict();
+  preview_token: z.string().regex(/^[a-f0-9]{64}$/).optional(), draft_withdrawals: draftWithdrawalsSchema }).strict();
 export function parseMemberWorkflowCorrection(input: unknown) {
   const result = inputSchema.safeParse(input);
   if (!result.success) throw new MemberWorkflowCorrectionError(400, "INVALID_INPUT", "Provide supported correction values and a reason of 1–1000 characters");
@@ -90,8 +93,7 @@ async function withMember<T>(memberId: string, actorId: string, work: (context: 
       or(inArray(schema.followUpTasks.woman_id, ids), inArray(schema.followUpTasks.subject_id, allIds), inArray(schema.followUpTasks.pregnancy_id, allIds))));
     const responses = await tx.select().from(schema.formResponses).where(and(eq(schema.formResponses.household_id, household.household_id),
       or(inArray(schema.formResponses.subject_id, allIds), inArray(schema.formResponses.task_id, tasks.map(t => t.task_id)))));
-    const drafts = await tx.select().from(schema.questionnaireDrafts).where(and(eq(schema.questionnaireDrafts.household_id, household.household_id),
-      or(inArray(schema.questionnaireDrafts.subject_id, allIds), inArray(schema.questionnaireDrafts.task_id, tasks.map(t => t.task_id)))));
+    const drafts = await tx.select().from(schema.questionnaireDrafts).where(eq(schema.questionnaireDrafts.household_id, household.household_id)).for("update");
     const bwqIds = responses.filter(response => response.form_code === "WQ").map(response => response.form_response_id);
     const corrections = await tx.select().from(schema.adminCorrectionEvents).where(or(
       and(eq(schema.adminCorrectionEvents.subject_type, "member"), eq(schema.adminCorrectionEvents.subject_id, memberId)),
@@ -173,19 +175,19 @@ export function planMemberWorkflowCorrection(context: Context, input: ReturnType
       openStates.has(t.status ?? "planned") && t.status !== "disabled" && t.action_state !== "disabled" && t.form_availability !== "disabled")) {
     warnings.push("Existing BWQ work is completed or closed without an accepted completed BWQ. A correction/revisit review is required; the old task will not be reopened.");
   }
-  if (toWithdraw.some(t => context.drafts.some(d => d.task_id === t.task_id && d.draft_status === "active"))) {
-    warnings.push("An active saved draft exists on work that would be withdrawn. Review the draft before changing this pathway.");
-  }
+  const draftPlan = planCorrectionDraftWithdrawals(context.drafts, toWithdraw, input.draft_withdrawals);
+  warnings.push(...draftPlan.warnings);
   const fingerprint = createHash("sha256").update(JSON.stringify({ actor: context.actor, household: context.household, member: context.member,
     woman: context.woman, tasks: [...context.tasks].sort((a, b) => a.task_id.localeCompare(b.task_id)),
     responses: [...context.responses].sort((a, b) => a.form_response_id.localeCompare(b.form_response_id)),
     pregnancies: [...context.pregnancies].sort((a, b) => a.pregnancy_id.localeCompare(b.pregnancy_id)),
     drafts: [...context.drafts].sort((a, b) => a.draft_id.localeCompare(b.draft_id)),
     corrections: [...context.corrections].sort((a, b) => a.correction_event_id.localeCompare(b.correction_event_id)),
-    changes, reason: input.reason, anchor, next, inferredDateOfBirth,
+    changes, reason: input.reason, draft_withdrawals: input.draft_withdrawals, anchor, next, inferredDateOfBirth,
     descriptors: [...toCreate].sort((a, b) => a.task_key.localeCompare(b.task_key)), withdrawn: toWithdraw.map(t => t.task_id).sort(), warnings })).digest("hex");
   return { preview_token: fingerprint, changes, tasks_to_create: toCreate.map(d => ({ form_code: d.form_code, target_date: d.target_date })),
     tasks_to_withdraw: toWithdraw.map(t => ({ task_id: t.task_id, form_code: t.form_code ?? t.task_type })), warnings,
+    drafts_to_withdraw: draftPlan.drafts_to_withdraw, reviewedDrafts: draftPlan.reviewedDrafts,
     can_apply: warnings.length === 0, next, descriptors: toCreate, withdrawn: toWithdraw, anchor, womanId, inferredDateOfBirth, routingChanged };
 }
 
@@ -197,8 +199,23 @@ export async function getMemberCorrectionContext(memberId: string, actorId: stri
 export async function previewMemberWorkflowCorrection(memberId: string, actorId: string, body: unknown) {
   const input = parseMemberWorkflowCorrection(body);
   return withMember(memberId, actorId, async c => {
-    const { next, descriptors, withdrawn, anchor, womanId, inferredDateOfBirth, routingChanged, ...preview } = planMemberWorkflowCorrection(c, input);
+    const { next, descriptors, withdrawn, anchor, womanId, inferredDateOfBirth, routingChanged, reviewedDrafts, ...preview } = planMemberWorkflowCorrection(c, input);
     return preview;
+  });
+}
+
+export async function getMemberCorrectionDraftReview(memberId: string, draftId: string, actorId: string) {
+  return withMember(memberId, actorId, async c => {
+    const draft = c.drafts.find(row => row.draft_id === draftId && row.draft_status === "active");
+    if (!draft) throw new MemberWorkflowCorrectionError(404, "DRAFT_NOT_FOUND", "No active saved draft belongs to this member's work");
+    const token = correctionDraftReviewToken(draft);
+    const tasks = await getDb().select().from(schema.followUpTasks).where(eq(schema.followUpTasks.household_id, c.household.household_id)).for("share");
+    const checked = planCorrectionDraftWithdrawals([draft], tasks, [{ draft_id: draftId, review_token: token }]);
+    if (checked.warnings.length || checked.reviewedDrafts.length !== 1) throw new MemberWorkflowCorrectionError(409, "DRAFT_CONTEXT_CHANGED", "The draft task or person identity needs review before withdrawal");
+    const definition = getPreparedFormJson(draft.form_code);
+    return { draft_id: draftId, household_id: draft.household_id, form_code: draft.form_code, form_version: draft.form_version,
+      user_id: draft.user_id, updated_at: draft.server_updated_at, review_token: token,
+      preview: definition ? buildCompletedFormPreview(definition, draft.json_payload as Record<string, unknown>).preview : [], additional_answers: draft.json_payload };
   });
 }
 
@@ -237,6 +254,7 @@ export async function applyMemberWorkflowCorrection(memberId: string, actorId: s
     await getDb().insert(schema.domainEvents).values({ event_id: eventId, event_type: "member_workflow_corrected", household_id: c.member.household_id,
       site_id: c.member.site_id, locality_code: c.member.locality_code, subject_type: "member", subject_id: memberId,
       form_response_id: c.source?.form_response_id, event_datetime: now, sync_status: "synced", apply_status: "applied", created_at: now });
+    await archiveCorrectionDrafts(plan.reviewedDrafts, { actorId, reason: input.reason, eventId, now });
     let pregnancyId: string | undefined;
     if (plan.routingChanged && c.source && eligible(plan.next) && wq_pregnant === 1) {
       const detected = c.pregnancies.find(p => p.pregnancy_status === "active" && !p.enrollment_date);

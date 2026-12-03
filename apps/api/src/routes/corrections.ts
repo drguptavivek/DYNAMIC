@@ -6,13 +6,23 @@ import { sendError, sendSuccess } from "../lib/errors";
 import { requireDataAccess } from "../lib/dataAccess";
 import { correctMemberSex, MemberSexCorrectionError } from "../services/memberSexCorrection";
 import { getMemberCorrectionContext, previewMemberWorkflowCorrection, applyMemberWorkflowCorrection,
-  MemberWorkflowCorrectionError } from "../services/memberWorkflowCorrection";
+  getMemberCorrectionDraftReview, MemberWorkflowCorrectionError } from "../services/memberWorkflowCorrection";
 import { getBhqFormCorrectionContext, previewBhqFormCorrection, applyBhqFormCorrection, BhqFormCorrectionError } from "../services/bhqFormCorrection";
 import {listBhqDraftCorrections,getBhqDraftCorrectionContext,previewBhqDraftCorrection,applyBhqDraftCorrection} from "../services/bhqDraftCorrection";
 import { listMemberFilledForms, getClinicalFormCorrectionContext, previewClinicalFormCorrection, applyClinicalFormCorrection, readClinicalCorrectionImage, ClinicalFormCorrectionError } from "../services/clinicalFormCorrection";
 import { DashboardImageError } from "../lib/dashboardAttachmentImage";
 
 const router = Router();
+router.get("/members/:id/drafts/:draftId/correction-review", requireRole("central_admin", "site_data_manager", "site_research_scientist"), async (req: Request, res: Response) => {
+  res.setHeader("Cache-Control", "no-store");
+  try { sendSuccess(res, await getMemberCorrectionDraftReview(req.params.id, req.params.draftId, req.user!.sub)); }
+  catch (error) {
+    if (error instanceof MemberWorkflowCorrectionError) { sendError(res, error.status, error.code, error.message); return; }
+    console.error("Correction draft review error", error);
+    sendError(res, 500, "DRAFT_REVIEW_ERROR", "Could not open the saved draft for review");
+  }
+});
+
 
 for (const action of ["list", "context", "preview", "apply", "image"] as const) {
   const base = "/members/:id/forms/:responseId";

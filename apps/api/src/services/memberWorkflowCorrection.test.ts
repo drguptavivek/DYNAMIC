@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { parseMemberWorkflowCorrection, planMemberWorkflowCorrection } from "./memberWorkflowCorrection";
+import { correctionDraftReviewToken } from "./correctionDraftWithdrawal";
 
 function context(): any {
   const household_id = "2-39-0001-01", member_id = `${household_id}-01`;
@@ -121,6 +122,21 @@ test("later accepted clinical evidence and pregnancy enrollment block conflictin
   }
   const c = withBwq(); c.pregnancies = [{ pregnancy_id: "enrolled", enrollment_date: "2026-11-03", pregnancy_status: "enrolled" }];
   assert.equal(planMemberWorkflowCorrection(c, input({ wq_pregnant: 1 })).can_apply, false);
+});
+
+test("reviewed PEF draft allows verified Yes-to-No correction without bypassing completed evidence safeguards", () => {
+  const c = withBwq(); c.current.wq_pregnant = 1;
+  const task = { task_id: "mistaken-pef", household_id: c.household.household_id, site_id: 2, locality_code: "39", form_code: "PEF", subject_id: c.member.household_member_id, woman_id: c.member.household_member_id, status: "planned" };
+  const draft = { draft_id: "mistaken-draft", task_id: task.task_id, household_id: task.household_id, site_id: 2, locality_code: "39", form_code: "PEF", subject_id: task.subject_id, user_id: "worker", draft_status: "active", json_payload: { pef_enrollment_date: "2026-11-02" }, completion_state: { section: 1 } };
+  c.tasks = [task]; c.drafts = [draft];
+  const noReview = planMemberWorkflowCorrection(c, input({ wq_pregnant: 2 }));
+  assert.equal(noReview.can_apply, false); assert.equal(noReview.drafts_to_withdraw[0].draft_id, draft.draft_id);
+  const reviewedInput = parseMemberWorkflowCorrection({ changes: { wq_pregnant: 2 }, reason: "Verified mistaken pregnancy", draft_withdrawals: [{ draft_id: draft.draft_id, review_token: correctionDraftReviewToken(draft) }] });
+  const plan = planMemberWorkflowCorrection(c, reviewedInput);
+  assert.equal(plan.can_apply, true, JSON.stringify(plan.warnings)); assert.equal(plan.reviewedDrafts[0], draft); assert.equal(plan.tasks_to_withdraw[0].task_id, task.task_id);
+  assert.notEqual(plan.preview_token, noReview.preview_token);
+  c.pregnancies = [{ pregnancy_id: "real-enrolled", enrollment_date: "2026-11-03" }];
+  assert.equal(planMemberWorkflowCorrection(c, reviewedInput).can_apply, false);
 });
 
 test("age correction follows original inferred DOB rule but never replaces a conflicting reported DOB", () => {

@@ -2,12 +2,13 @@ import { useEffect, useState } from "react";
 import { ConditionRunner } from "survey-core";
 import { api } from "../lib/api";
 import styles from "./BhqFormCorrection.module.css";
+import CorrectionDraftReview, { type AffectedDraft, type DraftWithdrawal } from "./CorrectionDraftReview";
 
 type Answers = Record<string, unknown>;
 type Question = Record<string, any>;
 type SavedAttachment = { attachment_id: string; question_name: string; display_name: string; download_path: string };
 type Context = { definition_note?: string; attachments?: SavedAttachment[]; form_code?: string; conflicts?: { path: (string | number)[]; local_value: unknown; corrected_value: unknown }[]; form_response_id?: string; draft_id?: string; household_id: string; form_version: string; definition: Question; answers: Answers; locked_fields: string[] };
-type Preview = { preview_token: string; can_apply: boolean; changes: { field: string; label: string; old_value: unknown; new_value: unknown }[]; tasks_to_create: { form_code: string; target_date: string }[]; tasks_to_withdraw: { task_id: string; form_code: string }[]; warnings: string[] };
+type Preview = { drafts_to_withdraw?: AffectedDraft[]; preview_token: string; can_apply: boolean; changes: { field: string; label: string; old_value: unknown; new_value: unknown }[]; tasks_to_create: { form_code: string; target_date: string }[]; tasks_to_withdraw: { task_id: string; form_code: string }[]; warnings: string[] };
 type Path = (string | number)[];
 const text = (value: unknown): string => typeof value === "string" ? value : value && typeof value === "object" ? text((value as Question).default || (value as Question).en || Object.values(value).find(entry => typeof entry === "string" && entry)) : "";
 const clone = <T,>(value: T): T => JSON.parse(JSON.stringify(value));
@@ -44,6 +45,8 @@ export default function BhqFormCorrection({ member, draftId, householdId, respon
   const [reason, setReason] = useState("");
   const [preview, setPreview] = useState<Preview | null>(null);
   const [verified, setVerified] = useState(false);
+  const [affectedDrafts, setAffectedDrafts] = useState<AffectedDraft[]>([]);
+  const [draftWithdrawals, setDraftWithdrawals] = useState<DraftWithdrawal[]>([]);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -58,7 +61,7 @@ export default function BhqFormCorrection({ member, draftId, householdId, respon
 
   useEffect(() => {
     let cancelled = false;
-    setLoading(true); setError(""); setContext(null); setPreview(null); setVerified(false); setReason("");
+    setLoading(true); setError(""); setContext(null); setPreview(null); setVerified(false); setReason(""); setAffectedDrafts([]); setDraftWithdrawals([]);
     api.get<Context>(endpoint("correction-context")).then(result => {
       if (cancelled) return;
       if (result.household_id !== expectedHousehold || draftId && result.draft_id !== draftId || responseId && (result.form_response_id !== responseId || result.form_code !== formCode)) throw new Error(`The saved ${label} does not match this household and form.`);
@@ -114,7 +117,8 @@ export default function BhqFormCorrection({ member, draftId, householdId, respon
     if (busy || dirty && !window.confirm(`Discard the unsaved ${label} corrections?`)) return;
     onClose();
   }
-  function invalidate() { setPreview(null); setVerified(false); setError(""); }
+  function invalidate() { setPreview(null); setVerified(false); setError(""); setAffectedDrafts([]); setDraftWithdrawals([]); }
+  function reviewDrafts(reviews: DraftWithdrawal[]) { setDraftWithdrawals(reviews); setPreview(null); setVerified(false); setError(""); }
   function change(answerPath: Path, value: unknown) {
     setAnswers(current => {
       let next = changedAt(current, answerPath, value);
@@ -124,23 +128,27 @@ export default function BhqFormCorrection({ member, draftId, householdId, respon
     });
     invalidate();
   }
-  function payload() { return { ...(draftId ? { draft_id: context!.draft_id } : { form_response_id: context!.form_response_id }), answers, reason: reason.trim() }; }
+  function payload() { return { ...(draftId ? { draft_id: context!.draft_id } : { form_response_id: context!.form_response_id }), answers, reason: reason.trim(), ...(draftWithdrawals.length ? { draft_withdrawals: draftWithdrawals } : {}) }; }
   async function requestPreview(event: React.FormEvent) {
     event.preventDefault();
     if (!context || busy || !dirty || !reason.trim()) return;
-    setBusy(true); onBusyChange(true); invalidate();
-    try { setPreview(await api.post<Preview>(endpoint("correction-preview"), payload())); }
-    catch (value) { setError(value instanceof Error ? value.message : `Could not preview the ${label} corrections.`); }
+    setBusy(true); onBusyChange(true); setPreview(null); setVerified(false); setError("");
+    try {
+      const result = await api.post<Preview>(endpoint("correction-preview"), payload()), affected = result.drafts_to_withdraw || [];
+      const retained = draftWithdrawals.filter(review => affected.some(draft => draft.draft_id === review.draft_id));
+      setDraftWithdrawals(retained); setAffectedDrafts(affected); setPreview(retained.length === draftWithdrawals.length ? result : null);
+    }
+    catch (value) { setError(value instanceof Error ? value.message : `Could not preview the ${label} corrections.`); setDraftWithdrawals([]); setAffectedDrafts([]); }
     finally { setBusy(false); onBusyChange(false); }
   }
   async function save() {
     if (!context || !preview?.can_apply || !verified || busy) return;
-    if (!window.confirm(`Apply these verified ${label} corrections for household ${context.household_id}? ${draftId ? "The worker will receive the corrected draft on sync and resume at the saved section. No tasks are generated until final submission." : "The original submission and completed history will be preserved."}`)) return;
+    if (!window.confirm(`Apply these verified ${label} corrections for household ${context.household_id}? ${draftId ? "The worker will receive the corrected draft on sync and resume at the saved section. No tasks are generated until final submission." : "The original submission and completed history will be preserved."}${draftWithdrawals.length ? ` ${draftWithdrawals.length} reviewed saved draft(s) will be withdrawn and preserved for audit.` : ""}`)) return;
     setBusy(true); onBusyChange(true); setError("");
     try {
       const result = await api.post<{ message: string }>(endpoint("corrections"), { ...payload(), preview_token: preview.preview_token });
-      onSaved(`${result.message} ${clinical ? "Corrected answers appear in admin views and exports. Ask the worker to sync for updated tasks; existing device drafts are preserved." : "Ask the assigned field worker to sync the app."}`);
-    } catch (value) { setError(value instanceof Error ? value.message : `Could not save the ${label} corrections. Preview again before retrying.`); setPreview(null); setVerified(false); }
+      onSaved(`${result.message} ${clinical ? "Corrected answers appear in admin views and exports. Ask the worker to sync for updated tasks; unrelated device drafts are preserved." : "Ask the assigned field worker to sync the app."}`);
+    } catch (value) { setError(value instanceof Error ? value.message : `Could not save the ${label} corrections. Preview again before retrying.`); setPreview(null); setVerified(false); setDraftWithdrawals([]); setAffectedDrafts([]); }
     finally { setBusy(false); onBusyChange(false); }
   }
   function renderQuestion(question: Question, parent: Path = [], row?: Answers, parentLocked = false): React.ReactNode {
@@ -200,7 +208,7 @@ export default function BhqFormCorrection({ member, draftId, householdId, respon
     </select> : question.type === "comment" ? <textarea aria-label={title} value={typeof value === "string" ? value : ""} disabled={locked} maxLength={question.maxLength} onChange={event => change(answerPath, event.target.value)} />
       : (question.type === "text" || question.type === "expression") && (!hasValue(value) || typeof value === "string" || typeof value === "number") ? <input aria-label={title} type={question.type === "expression" ? "text" : question.inputType || "text"} step={question.inputType === "number" ? "any" : undefined} value={typeof value === "string" || typeof value === "number" ? value : ""} disabled={locked || question.type === "expression"} min={question.min ?? question.validators?.find((item: Question) => item.type === "numeric")?.minValue} max={question.max ?? question.validators?.find((item: Question) => item.type === "numeric")?.maxValue} maxLength={question.maxLength} onChange={event => change(answerPath, question.inputType === "number" && event.target.value !== "" ? Number(event.target.value) : event.target.value)} />
       : <p className={styles.recorded}>{display(value)}</p>;
-    return <div key={key} className={styles.question}><label>{title}</label>{description && <p>{description}</p>}{!draftId && ["hhq_interview_date", "hhq_competent_respondent_available", "hhq_consent_study_provide_pis_explain_study_adult_member", "hhq_result_interview"].includes(name) && <p>Changes to this field require separate workflow review and cannot be applied through this editor.</p>}{control}{!applicable ? <span className={styles.readOnly}>Not applicable to current answers. The recorded value is preserved.</span> : locked && <span className={styles.readOnly}>Read only</span>}</div>;
+    return <div key={key} className={styles.question}><label>{title}</label>{description && <p>{description}</p>}{!draftId && ["hhq_interview_date", "hhq_competent_respondent_available", "hhq_consent_study_provide_pis_explain_study_adult_member", "hhq_result_interview"].includes(name) && <p>Review the task-impact preview before applying changes to this field.</p>}{control}{!applicable ? <span className={styles.readOnly}>Not applicable to current answers. The recorded value is preserved.</span> : locked && <span className={styles.readOnly}>Read only</span>}</div>;
   }
   const questions = context ? definitionQuestions(context.definition) : new Map<string, Question>();
   function previewValue(field: string, value: unknown): string {
@@ -225,6 +233,7 @@ export default function BhqFormCorrection({ member, draftId, householdId, respon
         {!!additional.length && <details className={styles.additional}><summary>Additional recorded fields (read only)</summary>{additional.map(([name, value]) => <p key={name}><strong>{name}</strong>: {display(value)}</p>)}</details>}
         <section className={styles.review}><label htmlFor="bhq-correction-reason">Reason and verification details</label><textarea id="bhq-correction-reason" aria-label={`${label} correction reason`} maxLength={1000} value={reason} disabled={busy} onChange={event => { setReason(event.target.value); invalidate(); }} />
           <button type="submit" disabled={busy || !dirty || !reason.trim()}>{busy ? "Checking…" : `Preview ${label} changes and tasks`}</button>
+          {!draftId && member && <CorrectionDraftReview memberId={member.household_member_id} householdId={member.household_id} drafts={affectedDrafts} reviews={draftWithdrawals} onReviewsChange={reviewDrafts} disabled={busy} />}
           {preview && <div aria-label={`${label} correction impact preview`}><h3>Review before saving</h3>{preview.changes.map(change => <p key={change.field}><strong>{change.label}</strong>: {previewValue(change.field, change.old_value)} → {previewValue(change.field, change.new_value)}</p>)}
             <p>{draftId ? "No tasks are generated by a draft correction." : <>{preview.tasks_to_create.length} tasks to create · {preview.tasks_to_withdraw.length} unfinished tasks to withdraw</>}</p>
             {preview.tasks_to_create.map((task, index) => <p key={`create-${index}`}>Create {formName(task.form_code)} · {task.target_date}</p>)}

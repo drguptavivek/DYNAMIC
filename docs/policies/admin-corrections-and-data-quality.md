@@ -291,3 +291,11 @@ Create data-quality flags for:
 - backend/Expo classification mismatch after sync
 
 Flags must link to the relevant household, subject, task, primary response, duplicate/held response, event, and review state where available.
+
+
+## Reviewing Drafts On Tasks Withdrawn By A Correction
+
+- A verified member/BHQ/BWQ/PEF/PFF correction may withdraw unfinished tasks with active server-backed drafts only after the authorized reviewer opens each exact draft and explicitly confirms its withdrawal. Show the recorded questionnaire answers read only, plus otherwise hidden/legacy saved values. Review uses the existing Central Admin or exact assigned-site/village Site Data Manager/Scientist scope; field staff and supervisors cannot review or approve these corrections.
+- Bind each acknowledgement to a fingerprint of that saved draft revision. Any changed answer, status, timestamp, task linkage or ownership requires a new review. Acknowledging an unrelated draft cannot bypass task, evidence or clinical-history guards. Saving remains a separate preview/verification/final-confirmation action.
+- Apply the correction, task changes, draft archival and audit records in one transaction. Retain draft payload and section progress; set the draft to superseded with server-authored `completion_state.admin_workflow_withdrawal` metadata. Never hard-delete submitted forms, draft answers or attachments. Nested household/member corrections archive each affected draft once.
+- Manual sync returns these archives as user/scoped draft tombstones alongside authoritative terminal tasks. Reject revival from an old active backup, a replacement draft ID or a later phone clock; never trust a client-supplied withdrawal marker. A delayed first backup for an already withdrawn correction task is archived. Updated app clients preserve newer local answers in the local archive, stop reupload/resume/autosave and archive exact duplicate aliases of the same task context. Existing completed submissions are not changed.

@@ -10,6 +10,7 @@ import { buildHhqHouseholdPromotionValues, buildHhqMemberPromotionValues } from 
 import { applyMemberWorkflowCorrection, previewMemberWorkflowCorrection } from "./memberWorkflowCorrection";
 import { planBhqCorrectionWorkflow } from "./bhqCorrectionWorkflow";
 import { writeTasksFromDescriptors } from "./taskWriter";
+import { archiveCorrectionDrafts, draftWithdrawalsSchema, planCorrectionDraftWithdrawals, type DraftWithdrawalReview } from "./correctionDraftWithdrawal";
 
 export class BhqFormCorrectionError extends Error {
   constructor(public status: number, public code: string, message: string) { super(message); }
@@ -17,7 +18,7 @@ export class BhqFormCorrectionError extends Error {
 type Answers = Record<string, any>;
 type Question = Record<string, any>;
 const inputSchema = z.object({ form_response_id: z.string().min(1).max(200), answers: z.record(z.unknown()),
-  reason: z.string().trim().min(1).max(1000), preview_token: z.string().regex(/^[a-f0-9]{64}$/).optional() }).strict();
+  reason: z.string().trim().min(1).max(1000), preview_token: z.string().regex(/^[a-f0-9]{64}$/).optional(), draft_withdrawals: draftWithdrawalsSchema }).strict();
 const rosterName = "hhq_household_members";
 const identityNames = ["hhq_site_id", "hhq_locality_code", "hhq_structure_map_id", "hhq_household_number", "hhq_household_id", "hhq_visit_no",
   "member_line_number", "member_individual_id", "member_registry_individual_id", "member_registry_uid", "member_registry_status", "member_registry_name", "member_registry_age_years", "member_registry_sex", "member_registry_domicile"];
@@ -186,7 +187,7 @@ async function withBhq<T>(memberId: string, actorId: string, work: (context: Con
     if (!source || source.site_id !== household.site_id || source.locality_code !== household.locality_code) throw new BhqFormCorrectionError(404, "BHQ_NOT_FOUND", "No accepted filled BHQ is available for this household");
     const members = (await tx.select().from(schema.householdMembers).where(eq(schema.householdMembers.household_id, household.household_id)).for("update")).sort((a, b) => a.household_member_id.localeCompare(b.household_member_id));
     const tasks = await tx.select().from(schema.followUpTasks).where(eq(schema.followUpTasks.household_id, household.household_id));
-    const drafts = await tx.select().from(schema.questionnaireDrafts).where(eq(schema.questionnaireDrafts.household_id, household.household_id));
+    const drafts = await tx.select().from(schema.questionnaireDrafts).where(eq(schema.questionnaireDrafts.household_id, household.household_id)).for("update");
     const pregnancies = await tx.select().from(schema.pregnancies).where(eq(schema.pregnancies.household_id, household.household_id));
     const corrections = await tx.select().from(schema.adminCorrectionEvents).where(or(and(eq(schema.adminCorrectionEvents.subject_type, "form_response"), eq(schema.adminCorrectionEvents.subject_id, source.form_response_id)),and(eq(schema.adminCorrectionEvents.subject_type,"member"),inArray(schema.adminCorrectionEvents.subject_id,members.map(member=>member.household_member_id)))));
     const answers = await getEffectiveBhqAnswers(source), definition = getBhqCorrectionDefinition();
@@ -214,7 +215,7 @@ async function plan(context: Context, input: ReturnType<typeof parseBhqFormCorre
   }
   const warnings: string[] = [];
   if (!changedKeys.length) warnings.push("No answers have changed.");
-  const workflow = planBhqCorrectionWorkflow({...context, before:context.answers, after:answers});
+  const workflow = planBhqCorrectionWorkflow({...context, drafts:[], before:context.answers, after:answers});
   warnings.push(...workflow.warnings);
   if (changedKeys.includes(rosterName) || changedKeys.includes("hhq_household_head_name")) {
     const heads=answers[rosterName].filter((row:Answers)=>Number(row.member_relationship_to_head)===1);
@@ -222,7 +223,7 @@ async function plan(context: Context, input: ReturnType<typeof parseBhqFormCorre
     const headChanged=!same(heads.map((row:Answers)=>row.member_name),originalHeads.map((row:Answers)=>row.member_name));
     if ((headChanged || changedKeys.includes("hhq_household_head_name")) && (heads.length!==1 || String(heads[0].member_name||"").trim().toLowerCase()!==String(answers.hhq_household_head_name||"").trim().toLowerCase())) warnings.push("The corrected household head name and the member marked as Head must agree. Review both fields before saving.");
   }
-  const memberPlans: { member_id: string; changes: Record<string, number>; preview: Awaited<ReturnType<typeof previewMemberWorkflowCorrection>> }[] = [];
+  const memberPlans: { member_id: string; changes: Record<string, number>; draft_withdrawals: DraftWithdrawalReview[]; preview: Awaited<ReturnType<typeof previewMemberWorkflowCorrection>> }[] = [];
   for (let index = 0; index < answers[rosterName].length; index++) {
     const row = answers[rosterName][index], before = context.answers[rosterName][index], memberId = rosterId(before, index, context.household.household_id);
     const member = context.members.find(entry => entry.household_member_id === memberId);
@@ -235,20 +236,25 @@ async function plan(context: Context, input: ReturnType<typeof parseBhqFormCorre
       }
     }
     if (Object.keys(changes).length) {
-      const preview = await previewMemberWorkflowCorrection(memberId, context.actor.user_id, { changes, reason: input.reason });
-      memberPlans.push({ member_id: memberId, changes, preview });
+      const initial = await previewMemberWorkflowCorrection(memberId, context.actor.user_id, { changes, reason: input.reason });
+      const draft_withdrawals = (input.draft_withdrawals || []).filter(review => initial.drafts_to_withdraw.some(draft => draft.draft_id === review.draft_id));
+      const preview = draft_withdrawals.length ? await previewMemberWorkflowCorrection(memberId, context.actor.user_id, { changes, reason: input.reason, draft_withdrawals }) : initial;
+      memberPlans.push({ member_id: memberId, changes, draft_withdrawals, preview });
       warnings.push(...preview.warnings.map(warning => `${member.name || memberId}: ${warning}`));
     }
   }
-  const preview_token = createHash("sha256").update(JSON.stringify({snapshot:context.snapshot,answers,reason:input.reason,memberPlans})).digest("hex");
-  return { answers, changedKeys, memberPlans, workflow, preview_token, changes, warnings, can_apply: !warnings.length,
+  const tasks_to_withdraw = [...new Map([...memberPlans.flatMap(item => item.preview.tasks_to_withdraw),...workflow.withdrawn.map(task=>({task_id:task.task_id,form_code:task.form_code??task.task_type}))].map(task=>[task.task_id,task])).values()];
+  const draftPlan = planCorrectionDraftWithdrawals(context.drafts, context.tasks.filter(task=>tasks_to_withdraw.some(item=>item.task_id===task.task_id)), input.draft_withdrawals);
+  warnings.push(...draftPlan.warnings);
+  const preview_token = createHash("sha256").update(JSON.stringify({snapshot:context.snapshot,answers,reason:input.reason,draft_withdrawals:input.draft_withdrawals,memberPlans})).digest("hex");
+  return { answers, changedKeys, memberPlans, workflow, reviewedDrafts:draftPlan.reviewedDrafts, drafts_to_withdraw:draftPlan.drafts_to_withdraw, preview_token, changes, warnings, can_apply: !warnings.length,
     tasks_to_create: [...memberPlans.flatMap(item => item.preview.tasks_to_create).filter(task=>!workflow.changed || task.form_code!=="WQ"), ...[...workflow.descriptors,...workflow.restored.map(item=>item.descriptor)].map(task=>({form_code:task.form_code,target_date:task.target_date}))],
-    tasks_to_withdraw: [...new Map([...memberPlans.flatMap(item => item.preview.tasks_to_withdraw),...workflow.withdrawn.map(task=>({task_id:task.task_id,form_code:task.form_code??task.task_type}))].map(task=>[task.task_id,task])).values()] };
+    tasks_to_withdraw };
 }
 export async function previewBhqFormCorrection(memberId: string, actorId: string, body: unknown) {
   const input = parseBhqFormCorrection(body);
   return withBhq(memberId, actorId, async context => {
-    const { answers, changedKeys, memberPlans, workflow, ...preview } = await plan(context, input); return preview;
+    const { answers, changedKeys, memberPlans, workflow, reviewedDrafts, ...preview } = await plan(context, input); return preview;
   });
 }
 export async function applyBhqFormCorrection(memberId: string, actorId: string, body: unknown) {
@@ -261,9 +267,9 @@ export async function applyBhqFormCorrection(memberId: string, actorId: string, 
     const now = new Date(), correctionIds: string[] = [];
     for (const item of preview.memberPlans) {
       // A prior member's correction updates the household timestamp; refresh only the locked member fingerprint.
-      const current = await previewMemberWorkflowCorrection(item.member_id, actorId, {changes:item.changes,reason:input.reason});
+      const current = await previewMemberWorkflowCorrection(item.member_id, actorId, {changes:item.changes,reason:input.reason,draft_withdrawals:item.draft_withdrawals});
       if (!current.can_apply || !same(current.tasks_to_create,item.preview.tasks_to_create) || !same(current.tasks_to_withdraw,item.preview.tasks_to_withdraw)) throw new BhqFormCorrectionError(409,"STALE_PREVIEW","BHQ task impact changed. Preview the corrections again");
-      await applyMemberWorkflowCorrection(item.member_id, actorId, {changes:item.changes,reason:input.reason,preview_token:current.preview_token});
+      await applyMemberWorkflowCorrection(item.member_id, actorId, {changes:item.changes,reason:input.reason,draft_withdrawals:item.draft_withdrawals,preview_token:current.preview_token});
     }
     const householdValues = buildHhqHouseholdPromotionValues(context.household.household_id, preview.answers, now);
     const householdFields: Record<string, keyof typeof householdValues> = { hhq_household_head_name:"household_head_name",hhq_household_address:"address",hhq_residence_area_type:"residence_area_type",hhq_contact_mobile:"contact_mobile",hhq_contact_mobile_numbers:"contact_mobile",hhq_language_questionnaire:"language_questionnaire" };
@@ -274,7 +280,7 @@ export async function applyBhqFormCorrection(memberId: string, actorId: string, 
     if (preview.changedKeys.some(key => key.startsWith("hhq_") && ![rosterName,...Object.keys(householdFields)].includes(key))) householdPatch.household_characteristics = {...(context.household.household_characteristics as Answers || {}),...Object.fromEntries(preview.changedKeys.filter(key=>!lifecycleNames.includes(key)&&key!==rosterName).map(key=>[key,preview.answers[key]]))};
     await getDb().update(schema.households).set(householdPatch).where(eq(schema.households.household_id, context.household.household_id));
     const workflowEventId = randomUUID();
-    const workflow = planBhqCorrectionWorkflow({...context,before:context.answers,after:preview.answers,tasks:await getDb().select().from(schema.followUpTasks).where(eq(schema.followUpTasks.household_id,context.household.household_id))});
+    const workflow = planBhqCorrectionWorkflow({...context,drafts:[],before:context.answers,after:preview.answers,tasks:await getDb().select().from(schema.followUpTasks).where(eq(schema.followUpTasks.household_id,context.household.household_id))});
     if(workflow.warnings.length) throw new BhqFormCorrectionError(409,"CORRECTION_REQUIRES_REVIEW",workflow.warnings.join(" "));
     for(const task of workflow.withdrawn) await getDb().update(schema.followUpTasks).set({status:"superseded",closed_at:now,closed_reason:"bhq_form_correction",superseded_by_event_id:workflowEventId,updated_at:now}).where(eq(schema.followUpTasks.task_id,task.task_id));
     for(const {task,descriptor} of workflow.restored) await getDb().update(schema.followUpTasks).set({status:"planned",action_state:descriptor.action_state,closed_at:null,closed_reason:null,superseded_by_event_id:null,source_event_id:workflowEventId,updated_at:now}).where(eq(schema.followUpTasks.task_id,task.task_id));
@@ -300,6 +306,8 @@ export async function applyBhqFormCorrection(memberId: string, actorId: string, 
       await getDb().insert(schema.adminCorrectionEvents).values({correction_event_id:id,site_id:context.household.site_id,subject_type:"form_response",subject_id:context.source.form_response_id,field_name:key,old_value:JSON.stringify(context.answers[key]??null),new_value:JSON.stringify(preview.answers[key]??null),reason_code:"bhq_form_correction",reason_text:input.reason,source_reference:`form_responses:${context.source.form_response_id}`,corrected_by_user_id:actorId,corrected_at:correctedAt,created_at:now});
     }
     await getDb().insert(schema.domainEvents).values({event_id:workflowEventId,event_type:"bhq_form_corrected",site_id:context.household.site_id,locality_code:context.household.locality_code,household_id:context.household.household_id,subject_type:"household",subject_id:context.household.household_id,form_response_id:context.source.form_response_id,event_datetime:now,sync_status:"synced",apply_status:"applied",created_at:now});
+    const memberDrafts = new Set(preview.memberPlans.flatMap(item=>item.preview.drafts_to_withdraw.map(draft=>draft.draft_id)));
+    await archiveCorrectionDrafts(preview.reviewedDrafts.filter(draft=>!memberDrafts.has(draft.draft_id)),{actorId,reason:input.reason,eventId:workflowEventId,now});
     return {correction_ids:correctionIds,created_tasks:preview.tasks_to_create.length,withdrawn_tasks:preview.tasks_to_withdraw.length,message:"BHQ corrections saved. Original submitted answers and completed work are preserved. The assigned worker receives current member details and tasks on sync."};
   });
 }
