@@ -70,9 +70,11 @@ test("pregnant BWQ corrections preserve the minimum 28-day LMP rule for dates an
   assert.equal(validate("WQ",before,{[name]:{mode:"relative",unit:"weeks",value:4}})[name].value,4);
   assert.throws(()=>validate("WQ",before,{[name]:{mode:"date",year:"2026",month:"11",day:"06"}}),/at least 28 days/);
   assert.equal(validate("WQ",before,{[name]:{mode:"date",year:"2026",month:"11",day:"05"}})[name].day,"05");
+  assert.throws(()=>validate("WQ",{...before,[name]:{mode:"date",year:"2026",month:"11",day:"05"}},{wq_interview_date:"2026-12-02"}),/at least 28 days/);
 });
 test("lifecycle and scheduling changes explicitly require review, ordinary edits do not replay tasks",()=>{
   assert.deepEqual(planClinicalProjectionCorrection("WQ",{wq_pregnant:2},{wq_pregnant:1}).reviewWarnings,[]);
   for(const [code,key] of [["PEF","pef_on_spot_upt_result"],["PEF","pef_enrollment_date"],["PEF","pef_lmp_start"],["PFF","pff_pregnancy_status"],["PFF","pff_vital_migration_status_woman"]]) assert.equal(planClinicalProjectionCorrection(code,{[key]:1},{[key]:2}).reviewWarnings.length,1);
   assert.deepEqual(planClinicalProjectionCorrection("PEF",{pef_current_diabetes:2},{pef_current_diabetes:1}),{projectionPatch:{},reviewWarnings:[]});
+  assert.deepEqual(planClinicalProjectionCorrection("PEF",{pef_enrollment_date:"2026-05-12"},{pef_enrollment_date:"2026-11-28"},undefined,["pef_enrollment_date"]).reviewWarnings,[]);
 });

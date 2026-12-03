@@ -127,7 +127,7 @@ export function validateClinicalCorrectionAnswers(code: string, definition: Ques
   for (const key of Object.keys({...before,...next})) if (!same(before[key],next[key]) && !rootNames.has(key)) throw new Error(`${key}: unsupported or read-only saved value`);
   walk(definition,before,next,true,true);
   const lmpName = "wq_02_reproduction_when_did_your_last_menstrual_period_start", lmp = next[lmpName];
-  if (code === "WQ" && Number(next.wq_pregnant) === 1 && (!same(before[lmpName],lmp) || !same(before.wq_pregnant,next.wq_pregnant)) && lmp && typeof lmp === "object") {
+  if (code === "WQ" && Number(next.wq_pregnant) === 1 && (!same(before[lmpName],lmp) || !same(before.wq_pregnant,next.wq_pregnant) || !same(before.wq_interview_date,next.wq_interview_date)) && lmp && typeof lmp === "object") {
     validateTiming({name:lmpName,title:"Last menstrual period"},lmp);
     let days: number | null = null;
     if (lmp.mode === "relative") days = Number(lmp.value) * ({days:1,weeks:7,months:30,years:365} as Record<string,number>)[lmp.unit];
@@ -138,12 +138,12 @@ export function validateClinicalCorrectionAnswers(code: string, definition: Ques
   return next;
 }
 
-export function planClinicalProjectionCorrection(code: string, before: Answers, after: Answers, _pregnancy?: unknown) {
+export function planClinicalProjectionCorrection(code: string, before: Answers, after: Answers, _pregnancy?: unknown, handledFields: readonly string[] = []) {
   const lifecycle: Record<string,string[]> = {
     WQ: ["wq_interview_date","wq_woman_available","wq_consent_study","wq_current_marital_status","wq_result_interview","wq_01_respondent_s_backgr_how_long_have_you_been_living_continuously"],
     PEF: ["pef_enrollment_date","pef_pregnancy_confirmed_upt","pef_on_spot_upt_result","pef_pregnancy_rank_since_baseline","pef_gestation_unit","pef_lmp_start","pef_any_time_during_pregnancy_ultrasound"],
     PFF: ["pff_visit_date","pff_vital_migration_status_woman","pff_pregnancy_status"],
   };
-  const changed = (lifecycle[code] || []).filter(key=>!same(before[key],after[key]));
+  const changed = (lifecycle[code] || []).filter(key=>!same(before[key],after[key]) && !handledFields.includes(key));
   return { projectionPatch: {} as Record<string,unknown>, reviewWarnings: changed.length ? [`Clinical workflow review is required before changing lifecycle or scheduling answers: ${changed.join(", ")}. Existing completed work will not be reopened or replaced.`] : [] };
 }

@@ -3,10 +3,12 @@ import { and, eq, inArray, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import { db, schema } from "../db";
 import { getDb, runWithDb } from "../lib/dbContext";
-import { getEffectiveFormAnswers } from "./effectiveFormAnswers";
+import { getEffectiveFormAnswers, getEffectiveFormAnswersForResponses } from "./effectiveFormAnswers";
 import { getClinicalCorrectionDefinition, clinicalCorrectionLockedFields, validateClinicalCorrectionAnswers, planClinicalProjectionCorrection } from "./clinicalFormCorrectionValidation";
 import { previewMemberWorkflowCorrection, applyMemberWorkflowCorrection } from "./memberWorkflowCorrection";
 import { readDashboardAttachmentImage } from "../lib/dashboardAttachmentImage";
+import { planClinicalCorrectionWorkflow } from "./clinicalCorrectionWorkflow";
+import { writeTasksFromDescriptors } from "./taskWriter";
 
 export class ClinicalFormCorrectionError extends Error {
   constructor(public status: number, public code: string, message: string) { super(message); }
@@ -47,17 +49,25 @@ async function loadContext(memberId: string, actorId: string) {
   const personIds = [...new Set([memberId, woman?.woman_id || memberId])];
   const pregnancies = await database.select().from(schema.pregnancies).where(and(eq(schema.pregnancies.household_id, household.household_id), or(eq(schema.pregnancies.household_member_id, memberId), inArray(schema.pregnancies.woman_id, personIds)))).for("update");
   const subjectIds = [...personIds, ...pregnancies.map(pregnancy => pregnancy.pregnancy_id)];
-  const tasks = await database.select().from(schema.followUpTasks).where(eq(schema.followUpTasks.household_id, household.household_id));
+  const tasks = await database.select().from(schema.followUpTasks).where(eq(schema.followUpTasks.household_id, household.household_id)).for("update");
   const ownTasks = tasks.filter(task => subjectIds.includes(task.subject_id || "") || personIds.includes(task.woman_id || "") || pregnancies.some(pregnancy => pregnancy.pregnancy_id === task.pregnancy_id));
   const responses = await database.select().from(schema.formResponses).where(eq(schema.formResponses.household_id, household.household_id)).for("share");
   const forms = responses.filter(response => supported.includes(response.form_code) && (response.response_status ?? "primary") === "primary" && response.site_id === household.site_id && response.locality_code === household.locality_code &&
-    (subjectIds.includes(response.subject_id || "") || ownTasks.some(task => task.task_id === response.task_id)));
+    (!response.subject_id || subjectIds.includes(response.subject_id)) &&
+    (subjectIds.includes(response.subject_id || "") || ownTasks.some(task => task.task_id === response.task_id)) &&
+    (() => {
+      const answers = response.answers_json as Row | null;
+      const pregnancyId = answers?.[response.form_code === "PEF" ? "pef_pregnancy_id" : "pff_pregnancy_id"];
+      return (!pregnancyId || pregnancies.some(pregnancy => pregnancy.pregnancy_id === pregnancyId)) &&
+        (!answers?.pef_woman_hh_member_id || personIds.includes(answers.pef_woman_hh_member_id));
+    })());
   const drafts = await database.select().from(schema.questionnaireDrafts).where(eq(schema.questionnaireDrafts.household_id, household.household_id));
+  const events = forms.length ? await database.select().from(schema.domainEvents).where(and(eq(schema.domainEvents.household_id, household.household_id), inArray(schema.domainEvents.form_response_id, forms.map(form => form.form_response_id)))) : [];
   const corrections = await database.select().from(schema.adminCorrectionEvents).where(or(
     and(eq(schema.adminCorrectionEvents.subject_type, "member"), eq(schema.adminCorrectionEvents.subject_id, memberId)),
     forms.length ? and(eq(schema.adminCorrectionEvents.subject_type, "form_response"), inArray(schema.adminCorrectionEvents.subject_id, forms.map(form => form.form_response_id))) : undefined,
   ));
-  return { actor, household, member, woman, pregnancies, tasks, responses, forms, drafts, corrections, areas };
+  return { actor, household, member, woman, pregnancies, tasks, responses, forms, drafts, corrections, areas, events };
 }
 type Context = Awaited<ReturnType<typeof loadContext>>;
 function sourceForm(context: Context, responseId: string) {
@@ -102,12 +112,20 @@ async function plan(context: Context, responseId: string, input: ReturnType<type
   const changedKeys = Object.keys({ ...before, ...answers }).filter(key => !same(before[key], answers[key]));
   const labels = questionLabels(definition);
   const changes = changedKeys.map(field => ({ field, label: labels.get(field) || field, old_value: before[field] ?? null, new_value: answers[field] ?? null }));
-  const pregnancy = context.pregnancies.find(p => p.pregnancy_id === source.subject_id || p.pregnancy_id === context.tasks.find(task => task.task_id === source.task_id)?.pregnancy_id);
-  const projection = planClinicalProjectionCorrection(source.form_code, before, answers, pregnancy);
-  const warnings = [...projection.reviewWarnings];
+  const pregnancyIds = [source.subject_id, context.tasks.find(task => task.task_id === source.task_id)?.pregnancy_id,
+    before.pef_pregnancy_id, before.pff_pregnancy_id,
+    ...context.events.filter(event => event.form_response_id === source.form_response_id && event.subject_type === "pregnancy" && event.apply_status === "applied").map(event => event.subject_id)];
+  const matchedPregnancies = context.pregnancies.filter(pregnancy => pregnancyIds.includes(pregnancy.pregnancy_id));
+  const pregnancy = matchedPregnancies.length === 1 ? matchedPregnancies[0]
+    : source.form_code === "WQ" && context.pregnancies.length === 1 ? context.pregnancies[0] : undefined;
+  const effective = await getEffectiveFormAnswersForResponses(context.responses);
+  const schedule = planClinicalCorrectionWorkflow({ ...context, source, before, after: answers, pregnancy,
+    effectiveResponses: context.responses.map(response => ({ ...response, answers_json: effective.get(response.form_response_id) ?? response.answers_json })), today: today() });
+  const projection = planClinicalProjectionCorrection(source.form_code, before, answers, pregnancy, schedule.handledFields);
+  const warnings = [...projection.reviewWarnings, ...schedule.warnings];
   if (!changes.length) warnings.push("No answers have changed.");
   let workflow: Awaited<ReturnType<typeof previewMemberWorkflowCorrection>> | undefined;
-  if (source.form_code === "WQ" && changedKeys.includes("wq_pregnant")) {
+  if (source.form_code === "WQ" && changedKeys.includes("wq_pregnant") && !schedule.handledFields.includes("wq_pregnant")) {
     const latest = context.forms.filter(form => form.form_code === "WQ").sort((a, b) => (b.created_offline_at ?? b.synced_at ?? b.created_at ?? new Date(0)).getTime() - (a.created_offline_at ?? a.synced_at ?? a.created_at ?? new Date(0)).getTime() || b.form_response_id.localeCompare(a.form_response_id))[0];
     if (latest?.form_response_id !== source.form_response_id) warnings.push("Pregnancy routing can only be corrected on the latest accepted BWQ. Later interview history is preserved.");
     else {
@@ -116,14 +134,15 @@ async function plan(context: Context, responseId: string, input: ReturnType<type
     }
   }
   const ordered = Object.fromEntries(Object.entries(context).map(([key, value]) => [key, Array.isArray(value) ? [...value].sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b))) : value]));
-  const preview_token = createHash("sha256").update(JSON.stringify({ context: ordered, responseId, definition, answers, reason: input.reason, workflow, projection })).digest("hex");
-  return { before, answers, changedKeys, projection, workflow, preview_token, changes, warnings, can_apply: !warnings.length,
-    tasks_to_create: workflow?.tasks_to_create || [], tasks_to_withdraw: workflow?.tasks_to_withdraw || [] };
+  const preview_token = createHash("sha256").update(JSON.stringify({ context: ordered, responseId, definition, answers, reason: input.reason, workflow, projection, schedule })).digest("hex");
+  return { before, answers, changedKeys, projection, workflow, schedule, pregnancy, preview_token, changes, warnings, can_apply: !warnings.length,
+    tasks_to_create: [...workflow?.tasks_to_create || [], ...schedule.descriptors.map(task => ({ form_code: task.form_code, target_date: task.target_date })), ...schedule.restored.map(item => ({ form_code: item.descriptor.form_code, target_date: item.descriptor.target_date }))],
+    tasks_to_withdraw: [...workflow?.tasks_to_withdraw || [], ...schedule.withdrawn.map(task => ({ task_id: task.task_id, form_code: task.form_code ?? task.task_type }))] };
 }
 export async function previewClinicalFormCorrection(memberId: string, responseId: string, actorId: string, body: unknown) {
   const input = parse(body);
   return withMemberForms(memberId, actorId, async context => {
-    const { before, answers, changedKeys, projection, workflow, ...preview } = await plan(context, responseId, input);
+    const { before, answers, changedKeys, projection, workflow, schedule, pregnancy, ...preview } = await plan(context, responseId, input);
     return preview;
   });
 }
@@ -135,16 +154,51 @@ export async function applyClinicalFormCorrection(memberId: string, responseId: 
     if (preview.preview_token !== input.preview_token) throw new ClinicalFormCorrectionError(409, "STALE_PREVIEW", "Form, permissions or tasks changed. Reload and preview again");
     if (!preview.can_apply) throw new ClinicalFormCorrectionError(409, "CORRECTION_REQUIRES_REVIEW", preview.warnings.join(" "));
     if (preview.workflow) await applyMemberWorkflowCorrection(memberId, actorId, { changes: { wq_pregnant: Number(preview.answers.wq_pregnant) }, reason: input.reason, preview_token: preview.workflow.preview_token });
-    const now = new Date(), ids: string[] = [];
-    const existing = await getDb().select({ at: schema.adminCorrectionEvents.corrected_at }).from(schema.adminCorrectionEvents).where(eq(schema.adminCorrectionEvents.subject_id, responseId));
+    const now = new Date(), ids: string[] = [], eventId = randomUUID();
+    const existing = await getDb().select({ at: schema.adminCorrectionEvents.corrected_at }).from(schema.adminCorrectionEvents).where(or(eq(schema.adminCorrectionEvents.subject_id, responseId), preview.pregnancy ? eq(schema.adminCorrectionEvents.subject_id, preview.pregnancy.pregnancy_id) : undefined));
     const correctedAt = new Date(Math.max(Date.now(), ...existing.map(event => event.at.getTime() + 1)));
+    if (!context.woman && Object.keys(preview.schedule.womanPatch).length) {
+      await getDb().insert(schema.eligibleWomen).values({ woman_id: context.member.household_member_id, household_member_id: context.member.household_member_id,
+        household_id: context.household.household_id, site_id: context.household.site_id, locality_code: context.household.locality_code,
+        wq_status: "completed", current_eligibility_status: "eligible", eligibility_start_date: context.household.baseline_completed_date,
+        ...preview.schedule.womanPatch, sync_status: "synced", created_at: now, updated_at: now });
+    }
+    if (preview.schedule.newPregnancy) {
+      const pregnancy = preview.schedule.newPregnancy;
+      await getDb().insert(schema.pregnancies).values({ ...pregnancy, pregnancy_id: pregnancy.pregnancy_id, woman_id: pregnancy.woman_id,
+        household_member_id: context.member.household_member_id, household_id: context.household.household_id,
+        site_id: context.household.site_id, locality_code: context.household.locality_code,
+        pregnancy_sequence: pregnancy.pregnancy_sequence, sync_status: "synced", created_at: now, updated_at: now });
+    }
+    if (preview.pregnancy && Object.keys(preview.schedule.pregnancyPatch).length) await getDb().update(schema.pregnancies).set({ ...preview.schedule.pregnancyPatch, updated_at: now }).where(eq(schema.pregnancies.pregnancy_id, preview.pregnancy.pregnancy_id));
+    if (context.woman && Object.keys(preview.schedule.womanPatch).length) await getDb().update(schema.eligibleWomen).set({ ...preview.schedule.womanPatch, updated_at: now }).where(eq(schema.eligibleWomen.woman_id, context.woman.woman_id));
+    for (const task of preview.schedule.withdrawn) await getDb().update(schema.followUpTasks).set({ status: "superseded", closed_at: now, closed_reason: "clinical_form_correction", superseded_by_event_id: eventId, updated_at: now }).where(eq(schema.followUpTasks.task_id, task.task_id));
+    for (const item of [...preview.schedule.restored, ...preview.schedule.taskUpdates]) {
+      const { descriptor, task } = item;
+      await getDb().update(schema.followUpTasks).set({ anchor_date: descriptor.anchor_date ?? null, window_start: descriptor.window_start ?? null,
+        target_date: descriptor.target_date, deadline_date: descriptor.deadline_date ?? null, status: "planned", action_state: descriptor.action_state,
+        closed_at: null, closed_reason: null, superseded_by_event_id: null, source_event_id: eventId, updated_at: now }).where(eq(schema.followUpTasks.task_id, task.task_id));
+    }
+    await writeTasksFromDescriptors(preview.schedule.descriptors.map(descriptor => ({ ...descriptor, source_event_id: eventId })));
     for (const field of preview.changedKeys) {
       const id = randomUUID(); ids.push(id);
       const values = { old_value: JSON.stringify(preview.before[field] ?? null), new_value: JSON.stringify(preview.answers[field] ?? null) };
       await getDb().insert(schema.adminCorrections).values({ id, entity_type: "form_response", entity_id: responseId, field, ...values, reason: input.reason, corrected_by: actorId, corrected_at: correctedAt });
       await getDb().insert(schema.adminCorrectionEvents).values({ correction_event_id: id, site_id: source.site_id, subject_type: "form_response", subject_id: responseId, field_name: field, ...values, reason_code: "clinical_form_correction", reason_text: input.reason, source_reference: `form_responses:${responseId}`, corrected_by_user_id: actorId, corrected_at: correctedAt, created_at: now });
     }
-    await getDb().insert(schema.domainEvents).values({ event_id: randomUUID(), event_type: "clinical_form_corrected", site_id: source.site_id, locality_code: source.locality_code, household_id: source.household_id, subject_type: source.subject_type, subject_id: source.subject_id, form_response_id: responseId, event_datetime: now, sync_status: "synced", apply_status: "applied", created_at: now });
+    for (const [subjectType, previous, patch] of [["pregnancy", preview.pregnancy, preview.schedule.pregnancyPatch], ["eligible_woman", context.woman, preview.schedule.womanPatch]] as const) {
+      if (!previous) continue;
+      const subjectId = subjectType === "pregnancy" ? (previous as Row).pregnancy_id : (previous as Row).woman_id;
+      for (const [field, value] of Object.entries(patch)) {
+        if (same((previous as Row)[field], value)) continue;
+        const id = randomUUID(); ids.push(id);
+        const values = { old_value: JSON.stringify((previous as Row)[field] ?? null), new_value: JSON.stringify(value ?? null) };
+        await getDb().insert(schema.adminCorrections).values({ id, entity_type: subjectType, entity_id: subjectId, field, ...values, reason: input.reason, corrected_by: actorId, corrected_at: correctedAt });
+        await getDb().insert(schema.adminCorrectionEvents).values({ correction_event_id: id, site_id: source.site_id, subject_type: subjectType, subject_id: subjectId, field_name: field, ...values,
+          reason_code: "clinical_form_correction", reason_text: input.reason, source_reference: `form_responses:${responseId}`, corrected_by_user_id: actorId, corrected_at: correctedAt, created_at: now });
+      }
+    }
+    await getDb().insert(schema.domainEvents).values({ event_id: eventId, event_type: "clinical_form_corrected", site_id: source.site_id, locality_code: source.locality_code, household_id: source.household_id, subject_type: source.subject_type, subject_id: source.subject_id, form_response_id: responseId, event_datetime: now, sync_status: "synced", apply_status: "applied", created_at: now });
     return { correction_ids: ids, created_tasks: preview.tasks_to_create.length, withdrawn_tasks: preview.tasks_to_withdraw.length,
       message: `${source.form_code === "WQ" ? "BWQ" : source.form_code} corrections saved. Original submitted answers and completed work are preserved.` };
   });

@@ -8,6 +8,8 @@ import { getPreparedFormJson } from "../lib/formCatalog";
 import { getEffectiveBhqAnswers } from "./effectiveBhqAnswers";
 import { buildHhqHouseholdPromotionValues, buildHhqMemberPromotionValues } from "./hhqPromotion";
 import { applyMemberWorkflowCorrection, previewMemberWorkflowCorrection } from "./memberWorkflowCorrection";
+import { planBhqCorrectionWorkflow } from "./bhqCorrectionWorkflow";
+import { writeTasksFromDescriptors } from "./taskWriter";
 
 export class BhqFormCorrectionError extends Error {
   constructor(public status: number, public code: string, message: string) { super(message); }
@@ -157,7 +159,9 @@ export function validateBhqDraftCorrectionAnswers(original: Answers, submitted: 
 }
 
 type Context = { actor: typeof schema.users.$inferSelect; household: typeof schema.households.$inferSelect; members: (typeof schema.householdMembers.$inferSelect)[];
-  source: typeof schema.formResponses.$inferSelect; answers: Answers; definition: Question; snapshot: unknown };
+  source: typeof schema.formResponses.$inferSelect; answers: Answers; definition: Question; snapshot: unknown;
+  tasks: (typeof schema.followUpTasks.$inferSelect)[]; responses: (typeof schema.formResponses.$inferSelect)[];
+  drafts: (typeof schema.questionnaireDrafts.$inferSelect)[]; pregnancies: (typeof schema.pregnancies.$inferSelect)[] };
 async function withBhq<T>(memberId: string, actorId: string, work: (context: Context) => Promise<T>) {
   return getDb().transaction(async tx => runWithDb(tx as unknown as typeof db, async () => {
     const [actor] = await tx.select().from(schema.users).where(eq(schema.users.user_id, actorId)).for("share");
@@ -186,7 +190,7 @@ async function withBhq<T>(memberId: string, actorId: string, work: (context: Con
     const pregnancies = await tx.select().from(schema.pregnancies).where(eq(schema.pregnancies.household_id, household.household_id));
     const corrections = await tx.select().from(schema.adminCorrectionEvents).where(or(and(eq(schema.adminCorrectionEvents.subject_type, "form_response"), eq(schema.adminCorrectionEvents.subject_id, source.form_response_id)),and(eq(schema.adminCorrectionEvents.subject_type,"member"),inArray(schema.adminCorrectionEvents.subject_id,members.map(member=>member.household_member_id)))));
     const answers = await getEffectiveBhqAnswers(source), definition = getBhqCorrectionDefinition();
-    return work({ actor, household, members, source, answers, definition,
+    return work({ actor, household, members, source, answers, definition, tasks, responses, drafts, pregnancies,
       snapshot: { actor, assignments:assignments.sort((a,b)=>a.assignment_id.localeCompare(b.assignment_id)), household, members, responses:responses.sort((a,b)=>a.form_response_id.localeCompare(b.form_response_id)), tasks: tasks.sort((a, b) => a.task_id.localeCompare(b.task_id)), drafts: drafts.sort((a, b) => a.draft_id.localeCompare(b.draft_id)), pregnancies: pregnancies.sort((a, b) => a.pregnancy_id.localeCompare(b.pregnancy_id)), corrections: corrections.sort((a, b) => a.correction_event_id.localeCompare(b.correction_event_id)), definition } });
   }));
 }
@@ -210,7 +214,8 @@ async function plan(context: Context, input: ReturnType<typeof parseBhqFormCorre
   }
   const warnings: string[] = [];
   if (!changedKeys.length) warnings.push("No answers have changed.");
-  if (changedKeys.some(key => lifecycleNames.includes(key))) warnings.push("Interview date, consent, respondent availability and interview-outcome corrections require household lifecycle review. They cannot be changed through the existing-member correction workflow.");
+  const workflow = planBhqCorrectionWorkflow({...context, before:context.answers, after:answers});
+  warnings.push(...workflow.warnings);
   if (changedKeys.includes(rosterName) || changedKeys.includes("hhq_household_head_name")) {
     const heads=answers[rosterName].filter((row:Answers)=>Number(row.member_relationship_to_head)===1);
     const originalHeads=context.answers[rosterName].filter((row:Answers)=>Number(row.member_relationship_to_head)===1);
@@ -236,13 +241,14 @@ async function plan(context: Context, input: ReturnType<typeof parseBhqFormCorre
     }
   }
   const preview_token = createHash("sha256").update(JSON.stringify({snapshot:context.snapshot,answers,reason:input.reason,memberPlans})).digest("hex");
-  return { answers, changedKeys, memberPlans, preview_token, changes, warnings, can_apply: !warnings.length,
-    tasks_to_create: memberPlans.flatMap(item => item.preview.tasks_to_create), tasks_to_withdraw: memberPlans.flatMap(item => item.preview.tasks_to_withdraw) };
+  return { answers, changedKeys, memberPlans, workflow, preview_token, changes, warnings, can_apply: !warnings.length,
+    tasks_to_create: [...memberPlans.flatMap(item => item.preview.tasks_to_create).filter(task=>!workflow.changed || task.form_code!=="WQ"), ...[...workflow.descriptors,...workflow.restored.map(item=>item.descriptor)].map(task=>({form_code:task.form_code,target_date:task.target_date}))],
+    tasks_to_withdraw: [...new Map([...memberPlans.flatMap(item => item.preview.tasks_to_withdraw),...workflow.withdrawn.map(task=>({task_id:task.task_id,form_code:task.form_code??task.task_type}))].map(task=>[task.task_id,task])).values()] };
 }
 export async function previewBhqFormCorrection(memberId: string, actorId: string, body: unknown) {
   const input = parseBhqFormCorrection(body);
   return withBhq(memberId, actorId, async context => {
-    const { answers, changedKeys, memberPlans, ...preview } = await plan(context, input); return preview;
+    const { answers, changedKeys, memberPlans, workflow, ...preview } = await plan(context, input); return preview;
   });
 }
 export async function applyBhqFormCorrection(memberId: string, actorId: string, body: unknown) {
@@ -261,17 +267,28 @@ export async function applyBhqFormCorrection(memberId: string, actorId: string, 
     }
     const householdValues = buildHhqHouseholdPromotionValues(context.household.household_id, preview.answers, now);
     const householdFields: Record<string, keyof typeof householdValues> = { hhq_household_head_name:"household_head_name",hhq_household_address:"address",hhq_residence_area_type:"residence_area_type",hhq_contact_mobile:"contact_mobile",hhq_contact_mobile_numbers:"contact_mobile",hhq_language_questionnaire:"language_questionnaire" };
-    const householdPatch: Record<string, any> = {updated_at:now};
+    const householdPatch: Record<string, any> = {...preview.workflow.householdPatch,updated_at:now};
     for (const key of preview.changedKeys) if (householdFields[key]) householdPatch[householdFields[key]] = householdValues[householdFields[key]] ?? null;
     if (preview.changedKeys.includes("hhq_religion_head_household")) householdPatch.religion_head = preview.answers.hhq_religion_head_household ?? null;
     if (preview.changedKeys.includes("hhq_head_household_belong_schedule_cast_scheduled_tribe_other")) householdPatch.caste_category = preview.answers.hhq_head_household_belong_schedule_cast_scheduled_tribe_other ?? null;
     if (preview.changedKeys.some(key => key.startsWith("hhq_") && ![rosterName,...Object.keys(householdFields)].includes(key))) householdPatch.household_characteristics = {...(context.household.household_characteristics as Answers || {}),...Object.fromEntries(preview.changedKeys.filter(key=>!lifecycleNames.includes(key)&&key!==rosterName).map(key=>[key,preview.answers[key]]))};
     await getDb().update(schema.households).set(householdPatch).where(eq(schema.households.household_id, context.household.household_id));
+    const workflowEventId = randomUUID();
+    const workflow = planBhqCorrectionWorkflow({...context,before:context.answers,after:preview.answers,tasks:await getDb().select().from(schema.followUpTasks).where(eq(schema.followUpTasks.household_id,context.household.household_id))});
+    if(workflow.warnings.length) throw new BhqFormCorrectionError(409,"CORRECTION_REQUIRES_REVIEW",workflow.warnings.join(" "));
+    for(const task of workflow.withdrawn) await getDb().update(schema.followUpTasks).set({status:"superseded",closed_at:now,closed_reason:"bhq_form_correction",superseded_by_event_id:workflowEventId,updated_at:now}).where(eq(schema.followUpTasks.task_id,task.task_id));
+    for(const {task,descriptor} of workflow.restored) await getDb().update(schema.followUpTasks).set({status:"planned",action_state:descriptor.action_state,closed_at:null,closed_reason:null,superseded_by_event_id:null,source_event_id:workflowEventId,updated_at:now}).where(eq(schema.followUpTasks.task_id,task.task_id));
+    await writeTasksFromDescriptors(workflow.descriptors.map(task=>({...task,source_event_id:workflowEventId})));
     const projectedMemberFields: Record<string,string> = {member_name:"name",member_relationship_to_head:"relationship_to_head",member_last_residence_place:"last_residence_place",member_birth_registration_status:"birth_registration_status",member_ever_attended_school:"ever_attended_school",member_highest_grade_completed:"highest_grade_completed"};
     for (let index=0;index<preview.answers[rosterName].length;index++) {
       const row=preview.answers[rosterName][index], before=context.answers[rosterName][index], memberId=rosterId(before,index,context.household.household_id);
       if (!context.members.some(member=>member.household_member_id===memberId)) continue;
-      const values=buildHhqMemberPromotionValues(householdValues,row,index,context.household.baseline_completed_date || context.source.created_offline_at?.toISOString().slice(0,10) || today(),now),patch:Record<string,any>={};
+      const values=buildHhqMemberPromotionValues(householdValues,row,index,preview.workflow.householdPatch.baseline_completed_date || context.household.baseline_completed_date || context.source.created_offline_at?.toISOString().slice(0,10) || today(),now),patch:Record<string,any>={};
+      if(preview.changedKeys.includes("hhq_interview_date")){
+        patch.reported_age_as_of_date=preview.answers.hhq_interview_date;
+        const current=context.members.find(member=>member.household_member_id===memberId);
+        if(current?.date_of_birth_precision==="inferred_from_age"){patch.date_of_birth=values.date_of_birth;patch.dob_inference_rule_version=values.dob_inference_rule_version;}
+      }
       for (const [answer,field] of Object.entries(projectedMemberFields)) if(!same(before[answer],row[answer])) patch[field]=(values as Answers)[field]??null;
       if(!same(before.member_residence_duration,row.member_residence_duration)||!same(before.member_living_since_birth,row.member_living_since_birth)){patch.residence_months=values.residence_months??null;patch.residence_years=values.residence_years??null;}
       if(Object.keys(patch).length) await getDb().update(schema.householdMembers).set({...patch,updated_at:now}).where(eq(schema.householdMembers.household_member_id,memberId));
@@ -282,7 +299,7 @@ export async function applyBhqFormCorrection(memberId: string, actorId: string, 
       await getDb().insert(schema.adminCorrections).values({id,entity_type:"form_response",entity_id:context.source.form_response_id,field:key,old_value:JSON.stringify(context.answers[key]??null),new_value:JSON.stringify(preview.answers[key]??null),reason:input.reason,corrected_by:actorId,corrected_at:now});
       await getDb().insert(schema.adminCorrectionEvents).values({correction_event_id:id,site_id:context.household.site_id,subject_type:"form_response",subject_id:context.source.form_response_id,field_name:key,old_value:JSON.stringify(context.answers[key]??null),new_value:JSON.stringify(preview.answers[key]??null),reason_code:"bhq_form_correction",reason_text:input.reason,source_reference:`form_responses:${context.source.form_response_id}`,corrected_by_user_id:actorId,corrected_at:correctedAt,created_at:now});
     }
-    await getDb().insert(schema.domainEvents).values({event_id:randomUUID(),event_type:"bhq_form_corrected",site_id:context.household.site_id,locality_code:context.household.locality_code,household_id:context.household.household_id,subject_type:"household",subject_id:context.household.household_id,form_response_id:context.source.form_response_id,event_datetime:now,sync_status:"synced",apply_status:"applied",created_at:now});
+    await getDb().insert(schema.domainEvents).values({event_id:workflowEventId,event_type:"bhq_form_corrected",site_id:context.household.site_id,locality_code:context.household.locality_code,household_id:context.household.household_id,subject_type:"household",subject_id:context.household.household_id,form_response_id:context.source.form_response_id,event_datetime:now,sync_status:"synced",apply_status:"applied",created_at:now});
     return {correction_ids:correctionIds,created_tasks:preview.tasks_to_create.length,withdrawn_tasks:preview.tasks_to_withdraw.length,message:"BHQ corrections saved. Original submitted answers and completed work are preserved. The assigned worker receives current member details and tasks on sync."};
   });
 }
