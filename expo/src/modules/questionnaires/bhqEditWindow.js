@@ -1,8 +1,14 @@
+import { formCatalog } from "../../data/formMetadata.js";
 import { getDeviceValue, setDeviceValue } from "../../lib/deviceKeyValueStore.js";
 import { loadTrustedClockMark, recordObservedTime } from "../sync/trustedClock.js";
 
-export const BHQ_EDIT_WINDOW_MS = 10 * 60 * 1000;
+export const FORM_EDIT_WINDOW_MS = 10 * 60 * 1000;
+export const BHQ_EDIT_WINDOW_MS = FORM_EDIT_WINDOW_MS;
+const editableFormCodes = new Set(formCatalog.map(form => form.form_code));
+export const normalizeEditableFormCode = value => ({ BHQ: "HHQ", BWQ: "WQ" })[String(value || "").toUpperCase()] || String(value || "").toUpperCase();
+export const supportsFormEditWindow = value => editableFormCodes.has(normalizeEditableFormCode(value));
 const CLOCK_TOLERANCE_MS = 2000;
+// Keep existing grants and permanent BHQ locks readable after expanding to other forms.
 const KEY_PREFIX = "dynamic_bhq_edit_window_v1_";
 
 // A new process cannot prove offline elapsed time across a reboot; close early.
@@ -54,7 +60,7 @@ export function createBhqEditWindowStore({
         record.submittedAt !== Date.parse(response.submitted_at)) {
         return denied("response_mismatch");
       }
-      if (!["HHQ", "BHQ"].includes(String(response.form_code).toUpperCase())) return denied("not_bhq");
+      if (!supportsFormEditWindow(response.form_code)) return denied("unsupported_form");
       if (response.sync_status !== "pending") return close(id, record, "already_uploaded");
       if (record.session !== session) return close(id, record, "clock_continuity_lost");
       const wall = now();
@@ -87,10 +93,10 @@ export function createBhqEditWindowStore({
         const mono = monotonic();
         const submittedAt = Date.parse(response.submitted_at);
         const trusted = await trustedMark();
-        if (!userId || !["HHQ", "BHQ"].includes(String(response.form_code).toUpperCase()) ||
+        if (!userId || !supportsFormEditWindow(response.form_code) ||
           response.sync_status !== "pending" || !Number.isFinite(submittedAt) ||
           !Number.isFinite(wall) || !Number.isFinite(mono) ||
-          Math.abs(wall - submittedAt) > CLOCK_TOLERANCE_MS ||
+          wall - submittedAt < -CLOCK_TOLERANCE_MS || wall - submittedAt >= FORM_EDIT_WINDOW_MS ||
           (Number.isFinite(trusted) && wall + CLOCK_TOLERANCE_MS < trusted)) {
           return close(id, null, "invalid_initial_submission");
         }
@@ -115,3 +121,7 @@ const windows = createBhqEditWindowStore();
 export const createBhqEditWindow = windows.create;
 export const getBhqEditWindowEligibility = windows.getEligibility;
 export const lockBhqEditWindow = windows.lock;
+
+export const createFormEditWindow = createBhqEditWindow;
+export const getFormEditWindowEligibility = getBhqEditWindowEligibility;
+export const lockFormEditWindow = lockBhqEditWindow;

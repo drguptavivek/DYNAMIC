@@ -1,6 +1,7 @@
 import { getHhqDwellingExclusion } from "../../../../shared/householdDwellingOutcome.cjs";
 import { stripHouseholdGpsMetadata } from "../../../../shared/householdGpsStorage.cjs";
-import { createBhqEditWindow } from "./bhqEditWindow.js";
+import { createBhqEditWindow, createFormEditWindow } from "./bhqEditWindow.js";
+import { captureFormPostSubmitBefore, captureFormPostSubmitAfter } from "./formPostSubmitRepository.js";
 import {
   childDeathRecorded,
   eligibleWomanIdentified,
@@ -1408,6 +1409,11 @@ export async function saveQuestionnaireSubmission({
   }
 
   await saveCanonicalFormResponse(response);
+  let postSubmitBaseline = null;
+  if (response.form_code !== "HHQ") {
+    try { postSubmitBaseline = await captureFormPostSubmitBefore(response, taskContext); }
+    catch (error) { console.warn("Could not retain this form's local editing history:", error); }
+  }
   if (response.form_code === "HHQ" && !response.server_response_status && !isHhqEarlyStopResponse(response)) {
     await createBhqEditWindow(response, { userId });
   }
@@ -1450,6 +1456,11 @@ export async function saveQuestionnaireSubmission({
   }
 
   if (!storage) {
+    if (postSubmitBaseline) {
+      try {
+        if (await captureFormPostSubmitAfter(response, postSubmitBaseline)) await createFormEditWindow(response, { userId });
+      } catch (error) { console.warn("Could not open this form's local editing period:", error); }
+    }
     return submission;
   }
 
@@ -1467,6 +1478,12 @@ export async function saveQuestionnaireSubmission({
       )
     : rows;
   storage.setItem(STORAGE_KEY, JSON.stringify([submission, ...updatedRows]));
+
+  if (postSubmitBaseline) {
+    try {
+      if (await captureFormPostSubmitAfter(response, postSubmitBaseline)) await createFormEditWindow(response, { userId });
+    } catch (error) { console.warn("Could not open this form's local editing period:", error); }
+  }
 
   return submission;
 }

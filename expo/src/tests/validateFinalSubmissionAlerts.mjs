@@ -98,6 +98,7 @@ function host({ failSave = false, special = false } = {}) {
     doComplete() { this.isCompleted = true; log.completing = this.complete(this); },
   };
   const context = {
+    isPostSubmitCorrection: false, correctionSavingRef: { current: false },
     model, getDataSignature: JSON.stringify,
     hasPreviewedRef: { current: true }, previewSignatureRef: { current: JSON.stringify(model.data) },
     finalConfirmationPendingRef: { current: false },

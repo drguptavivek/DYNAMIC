@@ -93,16 +93,23 @@ export async function listPendingAttachmentsForResponses(responseIds) {
   if (!Array.isArray(responseIds) || responseIds.length === 0) return [];
   const ids = new Set(responseIds);
   if (webStorage()) {
-    return webRows().filter((row) => ids.has(row.form_response_id) && row.sync_status !== "synced");
+    return webRows().filter((row) => ids.has(row.form_response_id) && !["synced", "superseded"].includes(row.sync_status));
   }
   const placeholders = responseIds.map(() => "?").join(", ");
   const db = await nativeDb();
   return db.getAllSync(
     `SELECT * FROM form_attachments
-     WHERE form_response_id IN (${placeholders}) AND sync_status != 'synced'
+     WHERE form_response_id IN (${placeholders}) AND sync_status NOT IN ('synced', 'superseded')
      ORDER BY form_response_id, report_sequence, image_sequence`,
     responseIds,
   );
+}
+
+export async function isFinalizedAttachmentUri(uri) {
+  if (!uri) return false;
+  if (webStorage()) return webRows().some(row => row.local_uri === uri);
+  const db = await nativeDb();
+  return Boolean(db.getFirstSync("SELECT attachment_id FROM form_attachments WHERE local_uri = ? LIMIT 1", [uri]));
 }
 
 export async function markAttachmentSynced(attachmentId, serverPath) {

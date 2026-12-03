@@ -88,7 +88,8 @@ try {
   vm.runInContext(`${pushSource}\nthis.runPush = pushSync;`, context);
   const first = await context.runPush();
   assert.ok(editLocks.length > 0);
-  assert.ok(editLocks.every(row => row.id === "HHQ" && row.reason === "manual_sync"));
+  assert.deepEqual(editLocks.slice(0, responses.length).map(row => row.id), responses.map(row => row.id), "Every pending form is locked before upload starts");
+  assert.ok(editLocks.every(row => responses.some(response => response.id === row.id) && row.reason === "manual_sync"));
   assert.equal(first.uploadErrors, 2);
   assert.equal(first.pushed, 2);
   assert.equal(requests.length, 2);
@@ -113,7 +114,7 @@ try {
   responses.find(row => row.id === "HHQ").sync_status = "pending";
   lockUnavailable = true;
   const requestCount = requests.length;
-  await assert.rejects(context.runPush(), /Could not lock BHQ editing before upload/);
+  await assert.rejects(context.runPush(), /Could not lock form editing before upload/);
   assert.equal(requests.length, requestCount, "A failed durable edit lock aborts before any server request");
   assert.equal(responses.find(row => row.id === "HHQ").sync_status, "pending");
   console.log("Validated actual sync push runtime: HHQ first, image failures block owning forms/events, preserve local bytes, and successful retry permits forms.");

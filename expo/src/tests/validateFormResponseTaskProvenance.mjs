@@ -39,6 +39,10 @@ function exercise() {
     "submitting one BWQ must leave the other woman in the same household open");
   assert.equal(getTask(task.id).source_form_response_id, "baseline-response");
   assert.deepEqual(getGeneratedTaskKeys("baseline-response"), [otherWoman.task_key, task.task_key].sort());
+  saveTask({ ...task, id: "obsolete-after-edit", task_key: "obsolete-key", status: "cancelled", lifecycle_status: "cancelled", closed_reason: "form_corrected" });
+  saveTask({ ...task, id: "independently-closed", task_key: "independent-key", status: "cancelled", lifecycle_status: "cancelled", closed_reason: "refusal" });
+  assert.deepEqual(getGeneratedTaskKeys("baseline-response"), [otherWoman.task_key, task.task_key, "independent-key"].sort(),
+    "only edit-withdrawn keys are excluded from the server task-plan evidence");
   // Pull replaces the provisional task ID with the authoritative server ID.
   saveTask({ ...task, id: "server-id", sync_status: "synced" });
   assert.equal(getTask(task.id), null);

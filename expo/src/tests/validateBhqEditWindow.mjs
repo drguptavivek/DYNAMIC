@@ -81,9 +81,38 @@ for (const change of [(f) => f.rewind(1), (f) => f.jump(60000)]) {
 }
 {
   const f = fixture();
-  f.advance(3000);
+  f.advance(BHQ_EDIT_WINDOW_MS);
   assert.equal((await f.store.create(f.response)).reason, "invalid_initial_submission");
   const unavailable = createBhqEditWindowStore({ ...f.options, get: async () => { throw new Error("Unavailable"); } });
   assert.equal((await unavailable.getEligibility(f.response)).reason, "storage_unavailable");
 }
-console.log("BHQ edit-window checks passed: immutable deadline, expiry, clock changes, restart, ownership and downstream locks.");
+for (const formCode of ["HHQ", "BHQ", "WQ", "BWQ", "PEF", "PFF", "POF", "HRF", "UF", "PSF", "BAF", "SBF", "NFF", "CDF"]) {
+  const f = fixture();
+  f.response.form_code = formCode;
+  assert.equal((await f.store.create(f.response)).eligible, true, `${formCode} receives its original ten-minute grant`);
+  f.advance(599999);
+  assert.equal((await f.store.getEligibility(f.response)).remainingMs, 1);
+  f.advance(1);
+  assert.equal((await f.store.getEligibility(f.response)).reason, "expired");
+}
+{
+  const f = fixture();
+  f.response.form_code = "UNKNOWN";
+  assert.equal((await f.store.create(f.response)).eligible, false, "Unknown forms cannot receive grants");
+}
+console.log("All-form edit-window checks passed: immutable deadline, expiry, clock changes, restart, ownership and downstream locks.");
+
+{
+  const f = fixture();
+  f.response.form_code = "PEF";
+  f.advance(30000);
+  assert.equal((await f.store.create(f.response)).remainingMs, 570000,
+    "Attachment finalization time counts against the original window without suppressing a legitimate fresh submission grant");
+  f.advance(1000);
+  assert.equal((await f.store.create(f.response)).remainingMs, 569000, "Repeated creation never resets the original deadline");
+}
+{
+  const f = fixture();
+  f.response.submitted_at = new Date(start + 3000).toISOString();
+  assert.equal((await f.store.create(f.response)).reason, "invalid_initial_submission", "A future submission beyond clock tolerance is rejected");
+}

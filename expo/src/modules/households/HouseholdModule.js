@@ -219,7 +219,10 @@ export function HouseholdModule({
         return;
       }
       if (!await confirmBhqDownstreamStart({
-        task: { task_type: "PEF", household_id: member?.household_id || selectedHousehold?.household_id }, user, locale,
+        task: { ...(eligibility.existingTask || {}), task_type: "PEF",
+          household_id: member?.household_id || selectedHousehold?.household_id,
+          subject_id: member?.individual_id, generation_source: "contextual_action",
+          source_form_response_id: eligibility.existingTask?.source_form_response_id || eligibility.wqResponse?.id }, user, locale,
       })) return;
       const result = await createDirectPefTask({ member, household: selectedHousehold });
       if (!result.task) {

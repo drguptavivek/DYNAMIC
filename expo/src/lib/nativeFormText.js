@@ -299,6 +299,24 @@ for (const [code, texts] of Object.entries(NATIVE_FORM_TEXT_EXTRA)) {
   NATIVE_FORM_TEXT[code] = { ...NATIVE_FORM_TEXT[code], ...texts };
 }
 
+const formEditText = {
+  form_downstream_lock_title: "End {sourceForm} editing?",
+  form_downstream_lock_message: "Starting {targetForm} permanently ends editing of its linked {sourceForm}, even if time remains. Continue?",
+  form_downstream_cancel: "Cancel",
+  form_downstream_continue: "Continue",
+  form_downstream_check_error: "Could not check the editing period. Please try again.",
+  form_downstream_lock_error: "Could not secure the editing period. Please try again.",
+  form_edit_tasks_create: "{count} tasks to create or restore",
+  form_edit_tasks_withdraw: "{count} unfinished tasks to withdraw",
+  form_edit_preserve_completed: "Completed forms and completed tasks will be preserved.",
+  form_edit_review_title: "Review {form} corrections",
+  form_edit_save: "Save corrections",
+  form_edit_preview: "Review the corrections before saving.",
+};
+for (const code of Object.keys(NATIVE_FORM_POPUP_TEXT)) {
+  NATIVE_FORM_TEXT[code] = { ...NATIVE_FORM_TEXT[code], ...formEditText };
+}
+
 const sectionDialogText = Object.fromEntries(Object.entries(NATIVE_FORM_DIALOG_TEXT).filter(([key]) => key !== "preview_row"));
 for (const code of ["WQ", "PEF"]) {
   NATIVE_FORM_TEXT[code] = { ...NATIVE_FORM_TEXT[code],

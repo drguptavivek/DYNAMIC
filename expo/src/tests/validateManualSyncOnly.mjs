@@ -83,13 +83,13 @@ const freeze = new Function("taskRepository", "lockBhqEditWindow",
   async (id, reason) => { locked.push([id, reason]); return { reason: "manual_sync" }; },
 );
 await freeze();
-assert.deepEqual(locked, [["bhq", "manual_sync"]]);
+assert.deepEqual(locked, [["bhq", "manual_sync"], ["bwq", "manual_sync"]], "Manual sync locks every pending form before upload");
 const failingFreeze = new Function("taskRepository", "lockBhqEditWindow",
   `${syncSource.slice(freezeNode.start, freezeNode.end)}; return freezePendingBhqEdits;`)(
   { listFormResponseSummaries: async () => [{ id: "bhq", form_code: "HHQ" }] },
   async () => ({ reason: "storage_unavailable" }),
 );
-await assert.rejects(failingFreeze, /Could not lock BHQ editing/);
+await assert.rejects(failingFreeze, /Could not lock form editing/);
 const syncAllBody = syncSource.slice(syncSource.indexOf("export async function syncAll("));
 assert.ok(syncAllBody.indexOf("await freezePendingBhqEdits()") < syncAllBody.indexOf("await refreshServerClock()"),
   "pressing Sync closes the window before a network/clock failure can occur");

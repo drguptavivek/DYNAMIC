@@ -85,7 +85,7 @@ function InlineFilter({ label, value, options, onChange, compact, formatOption =
 
 function FormCard({ response, nowMs, onEditExcludedWq, bhqWindow, onEditBhq }) {
   const hasUploadError = response.sync_status === "upload_error" || Boolean(response.sync_error);
-  const canEditExcludedWq = canCorrectExcludedWqResponse(response, nowMs);
+  const canEditExcludedWq = bhqWindow?.reason === "missing_record" && canCorrectExcludedWqResponse(response, nowMs);
   const hasCorrectionDraft = Boolean(getWqVisitorCorrectionDraftId(response));
   return (
     <View style={[styles.card, hasUploadError && styles.errorCard]}>
@@ -130,7 +130,7 @@ function FormCard({ response, nowMs, onEditExcludedWq, bhqWindow, onEditBhq }) {
       {bhqWindow?.eligible && bhqWindow.expiresAt > nowMs ? (
         <Pressable onPress={() => onEditBhq?.(response)} style={styles.editButton}>
           <Text style={styles.editButtonText}>
-            {`Edit BHQ (${Math.ceil((bhqWindow.expiresAt - nowMs) / 1000)}s remaining)`}
+            {`Edit ${getFormDisplayCode(response.form_code)} (${Math.ceil((bhqWindow.expiresAt - nowMs) / 1000)}s remaining)`}
           </Text>
         </Pressable>
       ) : null}
@@ -273,7 +273,7 @@ export function FormSubmissionListScreen({ mode }) {
     const windows = {};
     if (!uploaded && !uploadErrors) {
       for (const response of rows) {
-        if (response.form_code !== "HHQ" || Date.now() - Date.parse(response.submitted_at) >= BHQ_EDIT_WINDOW_MS) continue;
+        if (Date.now() - Date.parse(response.submitted_at) >= BHQ_EDIT_WINDOW_MS) continue;
         windows[response.id] = await getBhqEditWindowEligibility(response, { userId });
       }
     }
@@ -303,10 +303,12 @@ export function FormSubmissionListScreen({ mode }) {
       await loadResponses();
       return;
     }
-    navigateTo(`${ROUTES.questionnaireNew("HHQ")}?taskId=${encodeURIComponent(response.task_id || "")}&correctionResponseId=${encodeURIComponent(response.id)}&openKey=${Date.now()}`);
+    navigateTo(`${ROUTES.questionnaireNew(response.form_code)}?taskId=${encodeURIComponent(response.task_id || "")}&correctionResponseId=${encodeURIComponent(response.id)}&openKey=${Date.now()}`);
   }, [loadResponses, userId]);
 
-  const editExcludedWq = useCallback((response) => {
+  const editExcludedWq = useCallback(async (response) => {
+    const window = await getBhqEditWindowEligibility(response, { userId });
+    if (window.reason !== "missing_record") { await loadResponses(); return; }
     if (!canCorrectExcludedWqResponse(response, Date.now())) {
       loadResponses().catch((error) => console.error("Error refreshing expired correction:", error));
       return;
@@ -317,7 +319,7 @@ export function FormSubmissionListScreen({ mode }) {
       `openKey=${Date.now()}`,
     ];
     navigateTo(`${ROUTES.questionnaireNew("WQ")}?${params.join("&")}`);
-  }, [loadResponses]);
+  }, [loadResponses, userId]);
 
   useFocusEffect(
     useCallback(() => {

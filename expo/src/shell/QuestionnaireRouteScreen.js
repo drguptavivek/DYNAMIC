@@ -10,7 +10,7 @@ import { QuestionnaireDashboard } from "../modules/questionnaires/QuestionnaireD
 import { HouseholdModule } from "../modules/households/HouseholdModule.js";
 import { getFormResponseById, getTask } from "../modules/tasks/taskRepository.js";
 import { confirmBhqDownstreamStart } from "../modules/questionnaires/bhqDownstreamEditGuard.js";
-import { getBhqEditWindowEligibility } from "../modules/questionnaires/bhqEditWindow.js";
+import { getBhqEditWindowEligibility, normalizeEditableFormCode } from "../modules/questionnaires/bhqEditWindow.js";
 import {
   buildWqVisitorCorrectionDraftId,
   canCorrectExcludedWqResponse,
@@ -39,20 +39,6 @@ export function QuestionnaireRouteScreen({ correctionResponseId, draftId, formCo
   const normalizedTaskId = normalizeSearchParam(taskId);
   const normalizedCorrectionResponseId = normalizeSearchParam(correctionResponseId);
   const routeTaskContext = useMemo(() => resolveRouteTask(normalizedTaskId), [normalizedTaskId]);
-  const correctionResponse = useMemo(
-    () => (normalizedCorrectionResponseId ? getFormResponseById(normalizedCorrectionResponseId) : null),
-    [normalizedCorrectionResponseId],
-  );
-  const wqCorrectionContext = canCorrectExcludedWqResponse(correctionResponse)
-    ? {
-        responseId: correctionResponse.id,
-        draftId:
-          getWqVisitorCorrectionDraftId(correctionResponse) ||
-          buildWqVisitorCorrectionDraftId(correctionResponse.id),
-        answers: correctionResponse.answers_json || {},
-        submittedAt: correctionResponse.submitted_at,
-      }
-    : null;
   const taskContext =
     normalizedTaskId && app.currentTaskContext?.id !== normalizedTaskId
       ? routeTaskContext || app.currentTaskContext
@@ -60,35 +46,43 @@ export function QuestionnaireRouteScreen({ correctionResponseId, draftId, formCo
   const hasValidTaskContext = Boolean(taskContext?.id);
   const isHhqHouseholdEntry = normalizedFormCode === "HHQ";
   const isBhqCorrection = isHhqHouseholdEntry && Boolean(normalizedCorrectionResponseId);
-  const bhqCorrectionKey = isBhqCorrection
-    ? `${normalizedCorrectionResponseId}:${app.user?.user_id || app.user?.id || ""}:${taskContext?.household_id || ""}` : null;
-  const [bhqCorrectionAccess, setBhqCorrectionAccess] = useState(null);
+  const correctionKey = normalizedCorrectionResponseId
+    ? `${normalizedCorrectionResponseId}:${normalizedFormCode}:${app.user?.user_id || app.user?.id || ""}:${taskContext?.id || ""}:${taskContext?.household_id || ""}` : null;
+  const [correctionAccess, setCorrectionAccess] = useState(null);
   useEffect(() => {
-    if (!bhqCorrectionKey) return;
+    if (!correctionKey) return;
     let active = true;
-    async function checkBhqCorrection() {
+    async function checkCorrection() {
       const freshResponse = getFormResponseById(normalizedCorrectionResponseId);
       const userId = app.user?.user_id || app.user?.id;
-      const owned = freshResponse && userId && String(freshResponse.user_id) === String(userId)
-        && ["HHQ", "BHQ"].includes(String(freshResponse.form_code).toUpperCase())
+      const sameCode = normalizeEditableFormCode(freshResponse?.form_code) === normalizeEditableFormCode(normalizedFormCode);
+      const owned = freshResponse && userId && String(freshResponse.user_id) === String(userId) && sameCode
         && freshResponse.household_id && taskContext?.household_id
-        && String(freshResponse.household_id) === String(taskContext.household_id);
+        && String(freshResponse.household_id) === String(taskContext.household_id)
+        && normalizeEditableFormCode(taskContext.task_type) === normalizeEditableFormCode(normalizedFormCode)
+        && (!freshResponse.task_id || String(freshResponse.task_id) === String(taskContext.id))
+        && (!taskContext.assigned_locality_code || String(taskContext.assigned_locality_code).padStart(2, "0") === String(freshResponse.locality_code).padStart(2, "0"))
+        && (!app.user?.site_id || Number(app.user.site_id) === Number(freshResponse.site_id))
+        && (!freshResponse.subject_id || String(freshResponse.subject_id) === String(taskContext.subject_id));
       const eligibility = owned ? await getBhqEditWindowEligibility(freshResponse, { userId }) : { eligible: false };
       let context = null;
       if (eligibility.eligible) {
         const answers = typeof freshResponse.answers_json === "string"
           ? JSON.parse(freshResponse.answers_json) : freshResponse.answers_json || {};
-        context = { responseId: freshResponse.id, answers, submittedAt: freshResponse.submitted_at };
+        context = { ...(isBhqCorrection ? {} : { kind: "post_submit" }), responseId: freshResponse.id, answers, submittedAt: freshResponse.submitted_at };
+      } else if (owned && eligibility.reason === "missing_record" && canCorrectExcludedWqResponse(freshResponse)) {
+        // Existing visitor corrections without a grant retain their original, non-renewable deadline.
+        context = { responseId: freshResponse.id,
+          draftId: getWqVisitorCorrectionDraftId(freshResponse) || buildWqVisitorCorrectionDraftId(freshResponse.id),
+          answers: freshResponse.answers_json || {}, submittedAt: freshResponse.submitted_at };
       }
-      if (active) setBhqCorrectionAccess({ key: bhqCorrectionKey, context });
+      if (active) setCorrectionAccess({ key: correctionKey, context });
     }
-    checkBhqCorrection().catch(() => { if (active) setBhqCorrectionAccess({ key: bhqCorrectionKey, context: null }); });
+    checkCorrection().catch(() => { if (active) setCorrectionAccess({ key: correctionKey, context: null }); });
     return () => { active = false; };
-  }, [bhqCorrectionKey]);
-  const correctionContext = isBhqCorrection
-    ? bhqCorrectionAccess?.key === bhqCorrectionKey ? bhqCorrectionAccess.context : null
-    : wqCorrectionContext;
-  const downstreamGuardKey = isEntryRoute && ["WQ", "BWQ", "PEF"].includes(normalizedFormCode) && hasValidTaskContext
+  }, [correctionKey]);
+  const correctionContext = correctionAccess?.key === correctionKey ? correctionAccess?.context : null;
+  const downstreamGuardKey = isEntryRoute && !normalizedCorrectionResponseId && hasValidTaskContext
     ? `${taskContext.id}:${taskContext.household_id}:${app.user?.user_id || app.user?.id || app.user?.username || ""}`
     : null;
   const [downstreamAccess, setDownstreamAccess] = useState(null);
@@ -106,7 +100,7 @@ export function QuestionnaireRouteScreen({ correctionResponseId, draftId, formCo
     return (
       <FieldAppShell route={route} title={title}>
         <BlockedPanel
-          title={downstreamAccess?.key === downstreamGuardKey ? "Form not opened" : "Checking BHQ editing period"}
+          title={downstreamAccess?.key === downstreamGuardKey ? "Form not opened" : "Checking linked form editing period"}
           message={downstreamAccess?.key === downstreamGuardKey
             ? downstreamAccess.error || "Opening was cancelled. Return to the worklist when ready to continue."
             : "Please wait before entering this form."}
@@ -115,8 +109,8 @@ export function QuestionnaireRouteScreen({ correctionResponseId, draftId, formCo
     );
   }
 
-  if (isBhqCorrection && bhqCorrectionAccess?.key !== bhqCorrectionKey) {
-    return <FieldAppShell route={route} title={title}><BlockedPanel title="Checking BHQ editing period" message="Please wait before editing this form." /></FieldAppShell>;
+  if (normalizedCorrectionResponseId && correctionAccess?.key !== correctionKey) {
+    return <FieldAppShell route={route} title={title}><BlockedPanel title="Checking linked form editing period" message="Please wait before editing this form." /></FieldAppShell>;
   }
 
   if (normalizedCorrectionResponseId && !correctionContext) {
@@ -126,7 +120,7 @@ export function QuestionnaireRouteScreen({ correctionResponseId, draftId, formCo
           title="Correction period ended"
           message={isBhqCorrection
             ? "This BHQ cannot be edited. Its editing period ended, a linked form was started, or it is no longer available to this user."
-            : "This excluded form is synced or its 10-minute mobile correction period has expired."}
+            : "This form cannot be edited. Its editing period ended, a linked form was started, or it is no longer available to this user."}
         />
       </FieldAppShell>
     );

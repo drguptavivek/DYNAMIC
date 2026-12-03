@@ -130,6 +130,7 @@ export async function createDirectPefTask({ member, household } = {}) {
     assigned_locality_code: String(household?.locality_code || ""),
     rules_version: "v1",
     generation_source: "contextual_action",
+    source_form_response_id: eligibility.wqResponse?.id || null,
     sync_status: "local",
   };
   saveTask(task);

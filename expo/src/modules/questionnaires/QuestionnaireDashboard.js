@@ -1,6 +1,6 @@
 import { showFormAlert } from "../../lib/nativeFormPopups.js";
 import { requestFinalSubmissionConfirmation, waitForSubmissionAcknowledgement } from "../households/finalSubmissionAlerts.js";
-import { getNativeFormText } from "../../lib/nativeFormText.js";
+import { formatNativeFormText, getNativeFormText } from "../../lib/nativeFormText.js";
 import { getFormDisplayCode } from "../../lib/formDisplayCodes.js";
 import { shouldShowPffOutcomeReminder } from "../../lib/pffOutcomeReminder.js";
 import { startTiming } from "../../lib/perfLog.js";
@@ -19,6 +19,8 @@ import {
   listQuestionnaireSubmissions,
   saveQuestionnaireSubmission,
 } from "./questionnaireSubmissionRepository";
+import { previewFormPostSubmitCorrection, saveFormPostSubmitCorrection } from "./formPostSubmitRepository.js";
+import { listPendingAttachmentsForResponses } from "../attachments/attachmentRepository.js";
 import {
   getActiveQuestionnaireDraft,
   markQuestionnaireDraftSubmitted,
@@ -358,6 +360,18 @@ function getDataSignature(data) {
   return JSON.stringify(data || {});
 }
 
+function hydrateCorrectionAttachments(data, attachments) {
+  const byId = new Map(attachments.map(row => [row.attachment_id, row]));
+  const hydrate = value => {
+    if (Array.isArray(value)) return value.map(hydrate);
+    if (!value || typeof value !== "object") return value;
+    const result = Object.fromEntries(Object.entries(value).map(([key, child]) => [key, hydrate(child)]));
+    const saved = byId.get(value.attachment_id);
+    return saved ? { ...result, local_uri: saved.local_uri, server_path: saved.server_path || result.server_path } : result;
+  };
+  return hydrate(data);
+}
+
 export function QuestionnaireDashboard({
   formCode,
   locale,
@@ -371,6 +385,7 @@ export function QuestionnaireDashboard({
   correctionContext,
   onDraftSaved,
 }) {
+  const isPostSubmitCorrection = correctionContext?.kind === "post_submit";
   const [submissions, setSubmissions] = useState([]);
   const [saveMessage, setSaveMessage] = useState("");
   const [activeLocale, setActiveLocale] = useState(locale || "default");
@@ -402,6 +417,7 @@ export function QuestionnaireDashboard({
   const hasPreviewedRef = useRef(false);
   const previewSignatureRef = useRef("");
   const finalConfirmationPendingRef = useRef(false);
+  const correctionSavingRef = useRef(false);
   const memberSummaryConfirmedRef = useRef(false);
   const pefSearchPromptedRef = useRef(false);
   const draftRestoreInProgressRef = useRef(false);
@@ -433,7 +449,7 @@ export function QuestionnaireDashboard({
       subjectType: taskContext?.subject_type,
       subjectId: taskContext?.subject_id,
       householdId: deriveHouseholdIdFromTask(taskContext, prefillData),
-      keyTaskId: correctionContext ? `wq-correction:${correctionContext.responseId}` : undefined,
+      keyTaskId: correctionContext ? `${isPostSubmitCorrection ? "form" : "wq"}-correction:${correctionContext.responseId}` : undefined,
       preferredDraftId: correctionContext?.draftId,
       strictDraftKey: Boolean(correctionContext),
       deviceId: user?.device_id || "dev-device",
@@ -462,7 +478,7 @@ export function QuestionnaireDashboard({
   }
 
   function requestCompleteFromModel(model, confirmed = false) {
-    if (!model || model.state === "completed" || (!confirmed && finalConfirmationPendingRef.current)) return false;
+    if (!model || model.state === "completed" || correctionSavingRef.current || (!confirmed && finalConfirmationPendingRef.current)) return false;
     if (!model.validate()) {
       revealValidationError(model);
       return false;
@@ -499,8 +515,48 @@ export function QuestionnaireDashboard({
       });
       return false;
     }
+    if (isPostSubmitCorrection) {
+      savePostSubmitCorrectionFromModel(model);
+      return false;
+    }
     model.doComplete();
     return true;
+  }
+
+  async function savePostSubmitCorrectionFromModel(model) {
+    if (correctionSavingRef.current) return;
+    correctionSavingRef.current = true;
+    try {
+      const input = { responseId: correctionContext.responseId, payload: JSON.parse(JSON.stringify(model.data || {})),
+        userId: user?.user_id || user?.id || null };
+      const preview = await previewFormPostSubmitCorrection(input);
+      if (!preview.canApply) throw new Error(preview.warnings?.join(" ") || "This form can no longer be edited.");
+      const created = [...(preview.tasksToCreate || []), ...(preview.tasksToRestore || [])];
+      const withdrawn = preview.tasksToWithdraw || [];
+      const taskLabel = task => `${getFormDisplayCode(task.form_code || task.task_type) || "Task"}${task.subject_name ? `: ${task.subject_name}` : ""}`;
+      const summary = [
+        `${formatNativeFormText(model, "form_edit_tasks_create", "{count} tasks to create or restore", { count: created.length })}${created.length ? `: ${created.map(taskLabel).join(", ")}` : ""}`,
+        `${formatNativeFormText(model, "form_edit_tasks_withdraw", "{count} unfinished tasks to withdraw", { count: withdrawn.length })}${withdrawn.length ? `: ${withdrawn.map(taskLabel).join(", ")}` : ""}`,
+        getNativeFormText(model, "form_edit_preserve_completed", "Completed forms and completed tasks will be preserved."),
+      ].join("\n");
+      const confirmed = await new Promise(resolve => showFormAlert(model, Alert.alert,
+        formatNativeFormText(model, "form_edit_review_title", "Review {form} corrections", { form: getFormDisplayCode(form.form_code) }), summary, [
+          { text: getNativeFormText(model, "cancel", "Cancel"), style: "cancel", onPress: () => resolve(false) },
+          { text: getNativeFormText(model, "form_edit_save", "Save corrections"), onPress: () => resolve(true) },
+        ], { cancelable: true, onDismiss: () => resolve(false) }));
+      if (!confirmed) return;
+      await saveFormPostSubmitCorrection({ ...input, previewToken: preview.previewToken });
+      dirtyRef.current = false;
+      setDirty(false);
+      await waitForSubmissionAcknowledgement(Alert.alert, model);
+      navigateTo(ROUTES.completedForms);
+    } catch (error) {
+      const message = error?.message || "The correction could not be saved.";
+      setSaveMessage(message);
+      showFormAlert(model, Alert.alert, "Unable to save form", message);
+    } finally {
+      correctionSavingRef.current = false;
+    }
   }
 
   function markDirty() {
@@ -513,6 +569,7 @@ export function QuestionnaireDashboard({
   }
 
   async function saveDraftFromModel(model, { silent = false, manual = false } = {}) {
+    if (isPostSubmitCorrection) return { skipped: true };
     if (!model || !draftContext || !formLocaleRef.current) return null;
     const payload = {
       ...(answerSnapshotRef.current || {}),
@@ -579,7 +636,9 @@ export function QuestionnaireDashboard({
     setPreviewConfirmed(true);
     previewSignatureRef.current = getDataSignature(model.data);
     updateSurveyStatus(model);
-    setSaveMessage("Preview generated from the saved local draft");
+    setSaveMessage(isPostSubmitCorrection
+      ? getNativeFormText(model, "form_edit_preview", "Review the corrections before saving.")
+      : "Preview generated from the saved local draft");
   }
 
   function openMemberSummaryFromModel(model) {
@@ -679,7 +738,9 @@ export function QuestionnaireDashboard({
     if (readOnlyFields && Array.isArray(readOnlyFields)) {
       applyReadOnlyFields(model, readOnlyFields);
     }
-    if (isWomanQuestionnaire(form) && correctionContext?.answers) {
+    if (isPostSubmitCorrection) {
+      model.data = normalizeQuestionnaireSurveyData(form, correctionContext.answers || {});
+    } else if (isWomanQuestionnaire(form) && correctionContext?.answers) {
       model.data = normalizeQuestionnaireSurveyData(form, {
         ...(model.data || {}),
         ...(correctionContext.answers || {}),
@@ -809,7 +870,7 @@ export function QuestionnaireDashboard({
       ) {
         const previous = sender.getValue(PEF_ULTRASOUND_REPORTS_FIELD);
         for (const report of previous?.reports || []) {
-          removePersistedPefUltrasoundImage(report?.local_uri).catch(() => {});
+          if (!isPostSubmitCorrection) removePersistedPefUltrasoundImage(report?.local_uri).catch(() => {});
         }
         sender.clearValue(PEF_ULTRASOUND_REPORTS_FIELD);
       }
@@ -820,7 +881,7 @@ export function QuestionnaireDashboard({
       ) {
         const previous = sender.getValue(PEF_ULTRASOUND_REPORTS_FIELD);
         for (const report of previous?.reports || []) {
-          removePersistedPefUltrasoundImage(report?.local_uri).catch(() => {});
+          if (!isPostSubmitCorrection) removePersistedPefUltrasoundImage(report?.local_uri).catch(() => {});
         }
         sender.clearValue(PEF_ULTRASOUND_REPORTS_FIELD);
         sender.clearValue(PEF_ULTRASOUND_AVAILABLE_FIELD);
@@ -831,7 +892,7 @@ export function QuestionnaireDashboard({
         Number(options.value) !== 1
       ) {
         const previous = sender.getValue(PEF_ANC_CARD_IMAGE_FIELD);
-        removePersistedPefAncCardImage(previous?.local_uri).catch(() => {});
+        if (!isPostSubmitCorrection) removePersistedPefAncCardImage(previous?.local_uri).catch(() => {});
         sender.clearValue(PEF_ANC_CARD_IMAGE_FIELD);
       }
       if (
@@ -840,7 +901,7 @@ export function QuestionnaireDashboard({
         Number(options.value) !== 1
       ) {
         const previous = sender.getValue(PEF_ANC_CARD_IMAGE_FIELD);
-        removePersistedPefAncCardImage(previous?.local_uri).catch(() => {});
+        if (!isPostSubmitCorrection) removePersistedPefAncCardImage(previous?.local_uri).catch(() => {});
         sender.clearValue(PEF_ANC_CARD_IMAGE_FIELD);
         sender.clearValue(PEF_ANC_CARD_VISIBLE_FIELD);
       }
@@ -1116,6 +1177,7 @@ export function QuestionnaireDashboard({
 
     let submissionStarted = false;
     model.onComplete.add(async (sender) => {
+      if (isPostSubmitCorrection) return;
       if (submissionStarted) return;
       submissionStarted = true;
       const endSubmit = startTiming("submission.save", { form: form.form_code });
@@ -1201,7 +1263,7 @@ export function QuestionnaireDashboard({
   }, [showForm, survey]);
 
   useEffect(() => {
-    if (!showForm || !survey || !correctionContext || !isWomanQuestionnaire(form)) return;
+    if (!showForm || !survey || !correctionContext || isPostSubmitCorrection || !isWomanQuestionnaire(form)) return;
     const residenceQuestion = survey.getQuestionByName?.(WQ_RESIDENCE_DURATION_FIELD);
     if (residenceQuestion?.page?.name) goToSurveySection(survey, residenceQuestion.page.name);
     updateSurveyStatus(survey);
@@ -1274,6 +1336,20 @@ export function QuestionnaireDashboard({
     restoredDraftKeyRef.current = restoreKey;
 
     async function restoreDraft() {
+      if (isPostSubmitCorrection) {
+        const attachments = await listPendingAttachmentsForResponses([correctionContext.responseId]);
+        if (cancelled) return;
+        survey.data = normalizeQuestionnaireSurveyData(form, hydrateCorrectionAttachments(correctionContext.answers, attachments));
+        const restoredLocale = getDraftFormLocale({ json_payload: correctionContext.answers }, survey, locale);
+        formLocaleRef.current = restoredLocale;
+        survey.locale = restoredLocale;
+        setActiveLocale(restoredLocale);
+        answerSnapshotRef.current = { ...(survey.data || {}) };
+        setRendererAnswerData(answerSnapshotRef.current);
+        updateSurveyStatus(survey);
+        setLanguageState("locked");
+        return;
+      }
       const endRestore = startTiming("draft.restore", { form: form?.form_code });
       const draft = await getActiveQuestionnaireDraft(draftContext);
       if (cancelled) return;
@@ -1497,12 +1573,12 @@ export function QuestionnaireDashboard({
               </View>
             </View>
             <View style={[styles.formWindowActions, compact && styles.formWindowActionsCompact]}>
-              <Pressable
+              {!isPostSubmitCorrection && <Pressable
                 onPress={() => saveDraftFromModel(survey, { manual: true })}
                 style={[styles.secondaryButton, compact && styles.compactHeaderButtonHidden]}
               >
                 <Text style={styles.secondaryButtonText}>Save Draft</Text>
-              </Pressable>
+              </Pressable>}
               <Pressable
                 onPress={() => openPreviewFromModel(survey)}
                 style={[styles.secondaryButton, compact && styles.compactHeaderButtonHidden]}
@@ -1670,7 +1746,7 @@ export function QuestionnaireDashboard({
                       return false;
                     }}
                     onPreviewRequested={() => openPreviewFromModel(survey)}
-                    onSaveDraft={(options) => saveDraftFromModel(survey, options)}
+                    onSaveDraft={isPostSubmitCorrection ? undefined : (options) => saveDraftFromModel(survey, options)}
                     sectionDrawerOpen={sectionDrawerOpen}
                     onSectionDrawerOpenChange={setSectionDrawerOpen}
                     sections={compact ? displayedSections : []}

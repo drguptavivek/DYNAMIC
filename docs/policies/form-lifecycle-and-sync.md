@@ -139,7 +139,7 @@ Rules:
 
 ## Time
 
-Study-data sync is manual only: use the labelled Sync controls. Startup, login, PIN unlock, foreground/focus, reconnect and final submission do not upload or download study data. Worklist pull-to-refresh reloads the local cache only. Keep authentication renewal, local autosave, clock checks and local worklist refresh independent of data sync. Manual Sync immediately locks pending BHQ worker-edit windows before taking upload snapshots; the selected response and matching event must reflect the same latest correction.
+Study-data sync is manual only: use the labelled Sync controls. Startup, login, PIN unlock, foreground/focus, reconnect and final submission do not upload or download study data. Worklist pull-to-refresh reloads the local cache only. Keep authentication renewal, local autosave, clock checks and local worklist refresh independent of data sync. Manual Sync immediately locks worker-edit windows for all pending questionnaires before taking upload snapshots; the selected response and matching event must reflect the same latest correction. Pending task-plan evidence excludes only tasks withdrawn by that local edit, while retaining independently closed work. Removed attachments remain archived locally and are excluded from upload.
 
 - Protocol dates are `YYYY-MM-DD` calendar dates.
 - Do not convert protocol dates to UTC instants.

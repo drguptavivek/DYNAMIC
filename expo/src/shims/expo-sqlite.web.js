@@ -405,7 +405,8 @@ class WebDatabase {
     }
     if (/SELECT id, task_key FROM follow_up_tasks WHERE source_form_response_id = \?/i.test(normalized)) {
       return sortBy(this.state.follow_up_tasks.filter((task) =>
-        task.source_form_response_id === params[0] && task.task_key != null), "task_key")
+        task.source_form_response_id === params[0] && task.task_key != null &&
+        (!normalized.includes("closed_reason != 'form_corrected'") || task.closed_reason !== "form_corrected")), "task_key")
         .map(({ id, task_key }) => ({ id, task_key }));
     }
     const cohortQuery = normalized.match(/^SELECT \* FROM (eligible_women|pregnancies) WHERE (woman_id|pregnancy_id) = \?/i);

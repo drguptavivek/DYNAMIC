@@ -1043,9 +1043,8 @@ async function pushRecordBatch({ token, deviceId, formResponses = [], domainEven
 
 async function freezePendingBhqEdits() {
   for (const response of await taskRepository.listFormResponseSummaries({ sync_status: "pending" })) {
-    if (response.form_code !== "HHQ") continue;
     const lock = await lockBhqEditWindow(response.id, "manual_sync");
-    if (lock.reason === "storage_unavailable") throw new Error("Could not lock BHQ editing before upload. Please retry Sync.");
+    if (lock.reason === "storage_unavailable") throw new Error("Could not lock form editing before upload. Please retry Sync.");
   }
 }
 
@@ -1156,7 +1155,7 @@ export async function pushSync() {
       const hhqResponses = [];
       for (const item of pendingBatch.filter(response => response.form_code === "HHQ")) {
         const lock = await lockBhqEditWindow(item.id, "manual_sync");
-        if (lock.reason === "storage_unavailable") throw new Error("Could not lock BHQ editing before upload. Please retry Sync.");
+        if (lock.reason === "storage_unavailable") throw new Error("Could not lock form editing before upload. Please retry Sync.");
         hhqResponses.push(taskRepository.getFormResponseById(item.id) || item);
       }
       const responsesToPush = hhqResponses.length > 0 ? hhqResponses : pendingBatch;

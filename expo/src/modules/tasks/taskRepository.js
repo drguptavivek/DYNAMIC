@@ -535,7 +535,7 @@ export function getTask(id) {
 export function getGeneratedTaskKeys(responseId, completedTaskId, completedTaskKey) {
   if (!responseId) return [];
   return (getDb().getAllSync(
-    "SELECT id, task_key FROM follow_up_tasks WHERE source_form_response_id = ? AND task_key IS NOT NULL ORDER BY task_key",
+    "SELECT id, task_key FROM follow_up_tasks WHERE source_form_response_id = ? AND task_key IS NOT NULL AND (closed_reason IS NULL OR closed_reason != 'form_corrected') ORDER BY task_key",
     [responseId],
   ) || [])
     .filter((task) => task.id !== completedTaskId && task.task_key !== completedTaskKey)

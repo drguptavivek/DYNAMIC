@@ -1,5 +1,6 @@
 /** Copies selected PEF ultrasound images into durable app-owned storage. */
 import * as FileSystem from "expo-file-system/legacy";
+import { isFinalizedAttachmentUri } from "./attachmentRepository.js";
 
 const ULTRASOUND_DIRECTORY_NAME = "pef-ultrasound-reports";
 const ANC_DIRECTORY_NAME = "pef-anc-card";
@@ -40,10 +41,12 @@ export async function persistPefAncCardImage(asset, attachmentId) {
 
 export async function removePersistedPefUltrasoundImage(uri) {
   if (!uri || !String(uri).includes(`/${ULTRASOUND_DIRECTORY_NAME}/`)) return;
+  if (await isFinalizedAttachmentUri(uri)) return;
   await FileSystem.deleteAsync(uri, { idempotent: true });
 }
 
 export async function removePersistedPefAncCardImage(uri) {
   if (!uri || !String(uri).includes(`/${ANC_DIRECTORY_NAME}/`)) return;
+  if (await isFinalizedAttachmentUri(uri)) return;
   await FileSystem.deleteAsync(uri, { idempotent: true });
 }

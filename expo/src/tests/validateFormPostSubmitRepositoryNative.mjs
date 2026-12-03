@@ -1,0 +1,117 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import { DatabaseSync } from "node:sqlite";
+import { stubOfflineDatabase } from "./helpers/stubOfflineDatabase.mjs";
+import { createFormPostSubmitRepository } from "../modules/questionnaires/formPostSubmitRepository.js";
+
+delete globalThis.window;
+const sqlite = new DatabaseSync(":memory:");
+let failRevision = false;
+const db = {
+  runSync(sql, values = []) { if (failRevision && /INSERT INTO form_response_revisions/.test(sql)) throw new Error("audit failure"); return sqlite.prepare(sql).run(...values.map(value => value ?? null)); },
+  getAllSync(sql, values = []) { return sqlite.prepare(sql).all(...values); },
+  getFirstSync(sql, values = []) { return sqlite.prepare(sql).get(...values) || null; },
+};
+const require = stubOfflineDatabase(db, import.meta.url);
+const { getDb } = require("../modules/tasks/taskSchema.js"); getDb();
+const householdSchema = fs.readFileSync(new URL("../modules/households/householdRepository.js", import.meta.url), "utf8");
+for (const table of ["households", "household_members"]) sqlite.exec(householdSchema.match(new RegExp(`CREATE TABLE IF NOT EXISTS ${table} \\([\\s\\S]*?\\);`))[0]);
+const Module = require("module");
+const captureFilename = require.resolve("../modules/questionnaires/formPostSubmitRepository.js");
+const captureStub = new Module(captureFilename); captureStub.loaded = true;
+captureStub.exports = { captureFormPostSubmitBefore: async () => null, captureFormPostSubmitAfter: async () => false };
+require.cache[captureFilename] = captureStub;
+// Lower only the native lazy imports, as Metro does, so real repositories use the isolated SQLite binding.
+const filename = require.resolve("../modules/questionnaires/questionnaireSubmissionRepository.js");
+const compiled = require("esbuild").transformSync(fs.readFileSync(filename, "utf8"), { format: "cjs", supported: { "dynamic-import": false } }).code;
+const nativeSubmission = new Module(filename); nativeSubmission.filename = filename;
+nativeSubmission.paths = Module._nodeModulePaths(new URL("../modules/questionnaires", import.meta.url).pathname.replace(/^\/(\w:)/, "$1"));
+nativeSubmission._compile(compiled, filename);
+const { saveQuestionnaireSubmission } = nativeSubmission.exports;
+const hh = "2-39-0002-01", woman = `${hh}-02`, pregnancy = `${woman}-1`, child = `${pregnancy}-1`, user = "worker";
+const timestamp = "2026-12-03T08:00:00.000Z";
+const readProjection = () => Object.fromEntries(["follow_up_tasks", "pregnancies", "eligible_women", "domain_events_outbox"].map(table => [table,
+  db.getAllSync(table === "domain_events_outbox" ? "SELECT * FROM domain_events_outbox WHERE json_extract(payload,'$.household_id') = ?" : `SELECT * FROM ${table} WHERE household_id = ?`, [hh])]));
+const values = {
+  WQ: { wq_pregnant: 1, wq_interview_date: "2026-12-03" },
+  PEF: { pef_enrollment_date: "2026-12-03", pef_on_spot_upt_result: 1, pef_any_time_during_pregnancy_ultrasound: 2 },
+  PFF: { pff_visit_date: "2026-12-03", pff_pregnancy_status: 1, pff_vital_migration_status_woman: 1 },
+  POF: { pof_delivery_date: "2026-12-03", pof_number_live_born_infants_fill_one_birth_assessment: 1 },
+  BAF: { baf_birth_date: "2026-12-03", baf_vital_status_infant_birth: 1, baf_child_vital_status: 1 },
+  NFF: { nff_child_vital_status: 2, nff_interview_date: "2026-12-03" }, CDF: { cdf_death_date: "2026-12-03" },
+  PSF: { psf_pregnant_now: 1, psf_interview_date: "2026-12-03" }, HRF: {}, UF: {}, SBF: {},
+};
+const variants = Object.entries(values).concat([
+  ["PEF", { ...values.PEF, pef_on_spot_upt_result: 2 }],
+  ["PFF", { ...values.PFF, pff_pregnancy_status: 2 }], ["PFF", { ...values.PFF, pff_pregnancy_status: 3 }],
+  ["PFF", { ...values.PFF, pff_vital_migration_status_woman: 2 }],
+]);
+function reset() {
+  for (const table of ["form_responses", "questionnaire_drafts", "form_attachments", "follow_up_tasks", "pregnancies", "eligible_women", "domain_events_outbox", "households"]) sqlite.exec(`DELETE FROM ${table}`);
+  sqlite.exec("INSERT INTO households (household_id,site_id,locality_code) VALUES ('2-39-0002-01',2,'39')");
+  db.runSync("INSERT INTO eligible_women (woman_id,household_member_id,household_id,tracking_status,current_eligibility_status) VALUES (?,?,?,'not_pregnant','eligible')", [woman, woman, hh]);
+  db.runSync("INSERT INTO pregnancies (pregnancy_id,woman_id,household_id,pregnancy_status,detected_date,enrollment_date) VALUES (?,?,?,'active','2026-11-01','2026-11-01')", [pregnancy, woman, hh]);
+}
+const simplify = state => ({
+  tasks: state.follow_up_tasks.map(row => [row.task_key, row.status, row.lifecycle_status, row.closed_reason, row.pff_last_visit_date]).sort(),
+  pregnancies: state.pregnancies.map(row => [row.pregnancy_id, row.pregnancy_status, row.enrollment_date]).sort(),
+  women: state.eligible_women.map(row => [row.woman_id, row.wq_status, row.tracking_status, row.current_eligibility_status]).sort(),
+});
+const originalWarn = console.warn;
+console.warn = (...args) => { if (!String(args[0]).includes("local editing history")) originalWarn(...args); };
+for (const [code, payload] of variants) {
+  reset();
+  const subjectType = code === "HRF" ? "household" : ["BAF", "NFF", "CDF"].includes(code) ? "child" : ["PFF", "UF", "POF", "SBF"].includes(code) ? "pregnancy" : "woman";
+  const subjectId = subjectType === "household" ? hh : subjectType === "child" ? child : subjectType === "pregnancy" ? pregnancy : woman;
+  const task = { id: "source-task", task_key: `${hh}|${code}|source`, task_type: code, household_id: hh,
+    subject_type: subjectType, subject_id: subjectId, woman_id: woman, pregnancy_id: pregnancy,
+    child_id: subjectType === "child" ? child : null, status: "completed", lifecycle_status: "completed",
+    protocol_visit_label: code === "BAF" ? "BAF-birth-1" : "visit", birth_date: "2026-12-03" };
+  db.runSync("INSERT INTO follow_up_tasks (id,task_key,household_id,subject_type,subject_id,woman_id,pregnancy_id,child_id,task_type,status,lifecycle_status) VALUES (?,?,?,?,?,?,?,?,?,'completed','completed')", [task.id, task.task_key, hh, subjectType, subjectId, woman, pregnancy, task.child_id, code]);
+  if (code === "PFF") db.runSync("INSERT INTO follow_up_tasks (id,task_key,household_id,subject_type,subject_id,woman_id,pregnancy_id,task_type,status,lifecycle_status) VALUES ('sibling','sibling-key',?,'pregnancy',?,?,?,'PFF','open','open')", [hh, pregnancy, woman, pregnancy]);
+  const before = readProjection();
+  const response = await saveQuestionnaireSubmission({ formCode: code, formVersion: "test", payload, taskId: task.id, taskContext: task, deviceId: "device", userId: user });
+  const submitted = Date.parse(response.submitted_at); let time = submitted + 1000;
+  const repo = createFormPostSubmitRepository({ db, activeUserId: () => user, now: () => time,
+    getEligibility: async () => ({ eligible: true, expiresAt: submitted + 600000 }) });
+  repo.captureAfter(response, { userId: user, formCode: code, householdId: hh, taskContext: task, before });
+  const actual = readProjection();
+  assert.ok(db.getFirstSync("SELECT * FROM form_responses WHERE id = ?", [response.id]), `Native response saved for ${code}: ${JSON.stringify(response)}`);
+  const input = { responseId: response.id, payload: { ...payload, verified_note: "ordinary correction" }, userId: user };
+  const preview = await repo.preview(input);
+  assert.equal(preview.canApply, true, `${code}: ${preview.warnings}`);
+  assert.deepEqual([preview.tasksToCreate.length, preview.tasksToWithdraw.length, preview.tasksToRestore.length], [0, 0, 0], `${code} ${JSON.stringify(payload)}`);
+  await repo.save({ ...input, previewToken: preview.previewToken });
+  assert.deepEqual(simplify(readProjection()), simplify(actual), `${code} ordinary editing preserves actual normal-submit workflow`);
+  assert.equal(db.getFirstSync("SELECT submitted_at FROM form_responses WHERE id = ?", [response.id]).submitted_at, response.submitted_at);
+  const input2 = { ...input, payload: { ...payload, verified_note: "rollback check" } };
+  const second = await repo.preview(input2); const old = db.getFirstSync("SELECT answers_json FROM form_responses WHERE id = ?", [response.id]).answers_json;
+  failRevision = true;
+  await assert.rejects(() => repo.save({ ...input2, previewToken: second.previewToken }), /audit failure/);
+  failRevision = false;
+  assert.equal(db.getFirstSync("SELECT answers_json FROM form_responses WHERE id = ?", [response.id]).answers_json, old);
+  let routing;
+  if (code === "PFF") routing = { ...payload, pff_vital_migration_status_woman: 1, pff_pregnancy_status: Number(payload.pff_pregnancy_status) === 1 && Number(payload.pff_vital_migration_status_woman) === 1 ? 2 : 1 };
+  if (code === "PEF") routing = { ...payload, pef_on_spot_upt_result: Number(payload.pef_on_spot_upt_result) === 2 ? 1 : 2 };
+  if (code === "PSF") routing = { ...payload, psf_pregnant_now: 2 };
+  if (code === "NFF") routing = { ...payload, nff_child_vital_status: 1 };
+  if (code === "POF") routing = { ...payload, pof_number_live_born_infants_fill_one_birth_assessment: 2 };
+  if (code === "BAF") routing = { ...payload, baf_child_vital_status: 2, baf_death_date: "2026-12-03" };
+  if (routing) {
+    const changed = { ...input, payload: routing }; const impact = await repo.preview(changed);
+    assert.equal(impact.canApply, true, `${code} routing correction: ${impact.warnings}`);
+    await repo.save({ ...changed, previewToken: impact.previewToken });
+    if (code === "PFF" && routing.pff_pregnancy_status === 1) assert.equal(db.getFirstSync("SELECT status FROM follow_up_tasks WHERE id='sibling'").status, "open");
+    if (code === "PFF" && routing.pff_pregnancy_status === 2) assert.ok(impact.tasksToCreate.some(task => task.task_type === "POF"));
+    if (code === "POF") assert.ok(impact.tasksToCreate.some(task => task.task_type === "BAF"));
+    if (code === "PSF") assert.ok(impact.tasksToWithdraw.some(task => task.task_type === "PEF"));
+    if (code === "NFF") assert.ok(impact.tasksToWithdraw.some(task => task.task_type === "CDF"));
+    const back = await repo.preview({ ...input, payload });
+    assert.equal(back.canApply, true, `${code} routing restoration: ${back.warnings}`);
+    await repo.save({ ...input, payload, previewToken: back.previewToken });
+    assert.equal(db.getFirstSync("SELECT COUNT(*) AS count FROM form_responses").count, 1, "Editing never creates a second submission");
+  }
+}
+console.warn = originalWarn;
+sqlite.close();
+console.log("Native SQLite actual-submit parity passed for all 11 forms plus negative PEF, PFF outcome/never-pregnant/death; original deadlines, source completion and transaction rollback preserved.");
