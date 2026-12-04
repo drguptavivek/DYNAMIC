@@ -1,3 +1,4 @@
+import { hasSavedPostSubmitEdit } from "./postSubmitEditUsage.js";
 import { POST_SUBMIT_FORM_CODES, projectFormPostSubmitState } from "./formPostSubmitProjection.js";
 import { preparePostSubmitAttachments } from "./formPostSubmitAttachments.js";
 import { isWqVisitorAnswers } from "./wqVisitorExclusion.js";
@@ -103,6 +104,7 @@ export function createFormPostSubmitRepository({ db, getEligibility, activeUserI
     const response = store.response(responseId);
     if (!response || !POST_SUBMIT_FORM_CODES.includes(response.form_code) || response.sync_status !== "pending" ||
       !userId || response.user_id !== userId || activeUserId() !== userId) throw new Error("Only your own form waiting for upload can be edited.");
+    if (hasSavedPostSubmitEdit(db, response.id, response.form_code)) throw new Error("This form has already been edited. Ask the data manager or scientist to correct it.");
     return response;
   };
   const read = response => ({ projection: store.state(response.household_id),

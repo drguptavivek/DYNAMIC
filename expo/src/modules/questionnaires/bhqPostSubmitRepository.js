@@ -1,3 +1,4 @@
+import { hasSavedPostSubmitEdit } from "./postSubmitEditUsage.js";
 import { planBhqPostSubmitCorrection } from "./bhqPostSubmitCorrection.js";
 
 const householdFields = ["locality_name", "structure_number", "household_number", "address", "household_head_name",
@@ -20,6 +21,7 @@ export function createBhqPostSubmitRepository({ db, buildProjection, saveTask, s
       row.user_id !== userId || activeUserId() !== userId) {
       throw new Error("Only your own pending BHQ submission can be edited before upload.");
     }
+    if (hasSavedPostSubmitEdit(db, row.id, row.form_code)) throw new Error("This form has already been edited. Ask the data manager or scientist to correct it.");
     return { ...row, answers_json: answers(row.answers_json) };
   };
   const readState = (row) => {

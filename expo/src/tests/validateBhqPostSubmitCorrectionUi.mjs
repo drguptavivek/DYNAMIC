@@ -60,6 +60,8 @@ assert.match(saved.calls.find(row => row[0] === "confirm")[1], /1 tasks to creat
 assert.equal(saved.calls.find(row => row[0] === "correctionSave")[1].previewToken, "fresh-token");
 assert.equal(saved.calls.some(row => row[0] === "ordinarySave"), false);
 assert.equal(saved.context.dirtyRef.current, false);
+assert.match(saved.calls.find(row => row[0] === "confirm")[1], /saved successfully.*cannot be edited again.*No draft/);
+assert.match(source, /onSaveDraft=\{correctionContext \? undefined : saveDraft\}/);
 for (const options of [{ confirm: false }, { expired: true }, { blocked: true }]) {
   const { calls } = await exercise(options);
   assert.equal(calls.some(row => ["correctionSave", "ordinarySave", "saved"].includes(row[0])), false);

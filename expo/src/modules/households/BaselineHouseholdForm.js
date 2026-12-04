@@ -858,6 +858,7 @@ export function BaselineHouseholdForm({
           `${formatNativeFormText(model, "bhq_edit_tasks_create", "{count} tasks to create or restore", { count: created.length })}${created.length ? `: ${created.map(taskLabel).join(", ")}` : ""}`,
           `${formatNativeFormText(model, "bhq_edit_tasks_withdraw", "{count} unfinished tasks to withdraw", { count: withdrawn.length })}${withdrawn.length ? `: ${withdrawn.map(taskLabel).join(", ")}` : ""}`,
           getNativeFormText(model, "bhq_edit_preserve_completed", "Completed forms and completed tasks will be preserved."),
+          getNativeFormText(model, "form_edit_single_use", "After these corrections are saved successfully, this form cannot be edited again in the app. No draft will be saved."),
         ].join("\n");
         const confirmed = await new Promise(resolve => {
           showFormAlert(model, Alert.alert, getNativeFormText(model, "bhq_edit_review_title", "Review BHQ corrections"), summary, [

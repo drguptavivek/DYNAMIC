@@ -75,14 +75,15 @@ assert.deepEqual(inspected, codes);
 assert.equal(Object.keys(windows).length, 12);
 assert.match(listSource, /ROUTES\.questionnaireNew\(response\.form_code\)/);
 assert.match(listSource, /Edit \$\{getFormDisplayCode\(response\.form_code\)\}/);
-const keys = ["form_downstream_lock_title", "form_downstream_lock_message", "form_downstream_cancel", "form_downstream_continue", "form_edit_tasks_create", "form_edit_tasks_withdraw", "form_edit_preserve_completed", "form_edit_review_title", "form_edit_save", "form_edit_preview"];
+const keys = ["form_downstream_lock_title", "form_downstream_lock_message", "form_downstream_cancel", "form_downstream_continue", "form_edit_tasks_create", "form_edit_tasks_withdraw", "form_edit_preserve_completed", "form_edit_review_title", "form_edit_save", "form_edit_preview", "form_edit_single_use"];
 for (const code of codes) {
   const form = { name: code, form_code: code, pages: [], nativeText: NATIVE_FORM_TEXT[code] };
   const rows = flattenFormText(form);
   for (const key of keys) assert.ok(rows.some(row => row.name === `@native:${key}`), `${code} exposes ${key} for admin translation`);
   for (const locale of ["en", "hi", "kn", "mr", "ta", "te"]) {
-    const translated = applyFormTextTranslations(form, locale, { "@native:form_downstream_lock_message": { title: `${locale}: {sourceForm} -> {targetForm}` } });
+    const translated = applyFormTextTranslations(form, locale, { "@native:form_downstream_lock_message": { title: `${locale}: {sourceForm} -> {targetForm}` }, "@native:form_edit_single_use": { title: `${locale}: one successful save; no draft` } });
     assert.equal(formatNativeFormText(translated, "form_downstream_lock_message", "fallback", { sourceForm: "BWQ", targetForm: "PEF" }, locale), `${locale}: BWQ -> PEF`);
+    assert.equal(formatNativeFormText(translated, "form_edit_single_use", "fallback", {}, locale), `${locale}: one successful save; no draft`);
   }
 }
 console.log("All-form completed edit entry: 12 forms, exact identities, locked visitor exceptions, actual form routes and six-language warning inventory passed.");

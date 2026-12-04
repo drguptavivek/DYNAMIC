@@ -130,7 +130,7 @@ function FormCard({ response, nowMs, onEditExcludedWq, bhqWindow, onEditBhq }) {
       {bhqWindow?.eligible && bhqWindow.expiresAt > nowMs ? (
         <Pressable onPress={() => onEditBhq?.(response)} style={styles.editButton}>
           <Text style={styles.editButtonText}>
-            {`Edit ${getFormDisplayCode(response.form_code)} (${Math.ceil((bhqWindow.expiresAt - nowMs) / 1000)}s remaining)`}
+            {`Edit ${getFormDisplayCode(response.form_code)} once (${Math.ceil((bhqWindow.expiresAt - nowMs) / 1000)}s remaining)`}
           </Text>
         </Pressable>
       ) : null}

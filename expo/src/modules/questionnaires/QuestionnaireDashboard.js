@@ -538,6 +538,7 @@ export function QuestionnaireDashboard({
         `${formatNativeFormText(model, "form_edit_tasks_create", "{count} tasks to create or restore", { count: created.length })}${created.length ? `: ${created.map(taskLabel).join(", ")}` : ""}`,
         `${formatNativeFormText(model, "form_edit_tasks_withdraw", "{count} unfinished tasks to withdraw", { count: withdrawn.length })}${withdrawn.length ? `: ${withdrawn.map(taskLabel).join(", ")}` : ""}`,
         getNativeFormText(model, "form_edit_preserve_completed", "Completed forms and completed tasks will be preserved."),
+        getNativeFormText(model, "form_edit_single_use", "After these corrections are saved successfully, this form cannot be edited again in the app. No draft will be saved."),
       ].join("\n");
       const confirmed = await new Promise(resolve => showFormAlert(model, Alert.alert,
         formatNativeFormText(model, "form_edit_review_title", "Review {form} corrections", { form: getFormDisplayCode(form.form_code) }), summary, [
@@ -1565,11 +1566,11 @@ export function QuestionnaireDashboard({
               <Text style={styles.code}>{getFormDisplayCode(form.form_code)}</Text>
               <View>
                 <Text numberOfLines={compact ? 1 : undefined} style={[styles.formWindowTitle, compact && styles.formWindowTitleCompact]}>{survey?.title || form.title?.default || form.title}</Text>
-                <Text style={styles.subtle}>
+                {!isPostSubmitCorrection && <Text style={styles.subtle}>
                   {lastSavedAt
                     ? `Draft saved ${lastSavedAt}${dirty ? " · unsaved changes" : ""}`
                     : "Draft not saved yet"}
-                </Text>
+                </Text>}
               </View>
             </View>
             <View style={[styles.formWindowActions, compact && styles.formWindowActionsCompact]}>

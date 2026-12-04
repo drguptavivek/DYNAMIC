@@ -67,6 +67,7 @@ for (const code of ["WQ", "PEF", "PFF", "HRF", "UF", "POF", "BAF", "SBF", "NFF",
     ["preview", "confirm", "save", "acknowledge", "navigate"]);
   assert.match(calls.find(row => row[0] === "confirm")[2], /1 tasks to create or restore: PEF: Asha/);
   assert.match(calls.find(row => row[0] === "confirm")[2], /1 unfinished tasks to withdraw: PSF: Asha/);
+  assert.match(calls.find(row => row[0] === "confirm")[2], /saved successfully.*cannot be edited again.*No draft/);
   assert.equal(calls.find(row => row[0] === "save")[1].responseId, "original");
   assert.equal(calls.find(row => row[0] === "save")[1].previewToken, "fresh-token");
   assert.equal(context.dirtyRef.current, false);
@@ -125,3 +126,6 @@ assert.equal(model.locale, "hi");
 assert.deepEqual(calls, [["locale", "hi"], ["language", "locked"]]);
 assert.equal(answers.reports[0].images[0].local_uri, undefined, "Source evidence is not mutated for rendering");
 console.log("All-form post-submit host: exact answers/photos, no draft writes, validation/preview/task-impact confirmation, cancellation/failure preservation and unchanged normal submit passed.");
+
+assert.match(source, /onSaveDraft=\{isPostSubmitCorrection \? undefined/);
+assert.match(source, /!isPostSubmitCorrection && <Pressable\s+onPress=\{\(\) => saveDraftFromModel/);

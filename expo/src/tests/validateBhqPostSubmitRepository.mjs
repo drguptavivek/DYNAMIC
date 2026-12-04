@@ -61,7 +61,7 @@ function fixture() {
     saveEligibleWoman: (row) => run("INSERT INTO eligible_women (woman_id,household_member_id,household_id) VALUES (?,?,?)", [row.woman_id, row.household_member_id, row.household_id]),
   });
   const input = { responseId: "bhq-1", payload, userId: "worker" };
-  return { sqlite, db, repo, input, original, run, require, projectionBuilder, setEligible(value) { eligible = value; }, setOwner(value) { owner = value; }, failWriter() { throwWriter = true; } };
+  return { sqlite, db, repo, input, original, run, require, projectionBuilder, setEligible(value) { eligible = value; }, setOwner(value) { owner = value; }, failWriter(value = true) { throwWriter = value; } };
 }
 {
   const f = fixture();
@@ -69,7 +69,12 @@ function fixture() {
   assert.equal(preview.canApply, true);
   assert.equal(preview.tasksToCreate.length, 1);
   assert.equal(preview.tasksToWithdraw.length, 1);
-  const result = await f.repo.save({ ...f.input, previewToken: preview.previewToken });
+  await f.repo.preview(f.input);
+  assert.equal(f.db.getFirstSync("SELECT name FROM sqlite_master WHERE name='bhq_response_revisions'"), null, "Preview never consumes editing");
+  const attempts = await Promise.allSettled([f.repo.save({ ...f.input, previewToken: preview.previewToken }), f.repo.save({ ...f.input, previewToken: preview.previewToken })]);
+  assert.equal(attempts.filter(result => result.status === "fulfilled").length, 1, "Only one competing BHQ save may commit");
+  assert.match(attempts.find(result => result.status === "rejected").reason.message, /already been edited/);
+  const result = attempts.find(result => result.status === "fulfilled").value;
   assert.equal(result.response.id, "bhq-1");
   const saved = f.db.getFirstSync("SELECT * FROM form_responses WHERE id='bhq-1'");
   assert.equal(saved.submitted_at, submittedAt);
@@ -84,14 +89,12 @@ function fixture() {
   assert.equal(Number(f.db.getFirstSync("SELECT sex FROM household_members WHERE individual_id='new-woman'").sex), 2);
   assert.equal(f.db.getFirstSync("SELECT current_eligibility_status FROM eligible_women WHERE woman_id='old-woman'").current_eligibility_status, "ineligible");
   const restoreInput = { ...f.input, payload: { description: "restore original" } };
-  const restorePreview = await f.repo.preview(restoreInput);
-  assert.equal(restorePreview.tasksToRestore.length, 1);
-  await f.repo.save({ ...restoreInput, previewToken: restorePreview.previewToken });
-  assert.equal(f.db.getFirstSync("SELECT status FROM follow_up_tasks WHERE id='old-wq'").status, "open");
-  assert.equal(f.db.getFirstSync("SELECT current_eligibility_status FROM eligible_women WHERE woman_id='old-woman'").current_eligibility_status, "eligible");
-  assert.equal(f.db.getFirstSync("SELECT COUNT(*) AS count FROM bhq_response_revisions").count, 2);
+  await assert.rejects(f.repo.preview(restoreInput), /already been edited/);
+  await assert.rejects(f.repo.save({ ...f.input, previewToken: preview.previewToken }), /already been edited/);
+  const reopened = createBhqPostSubmitRepository({ db: f.db, activeUserId: () => "worker" });
+  await assert.rejects(reopened.preview(f.input), /already been edited/, "Saved revision survives repository recreation");
+  assert.equal(f.db.getFirstSync("SELECT COUNT(*) AS count FROM bhq_response_revisions").count, 1);
   assert.equal(f.db.getFirstSync("SELECT submitted_at FROM form_responses WHERE id='bhq-1'").submitted_at, submittedAt);
-  assert.equal(f.db.getFirstSync("SELECT subject_name FROM follow_up_tasks WHERE id='old-wq'").subject_name, "Corrected woman");
   assert.equal(f.db.getFirstSync("SELECT subject_name FROM follow_up_tasks WHERE id='hrf'").subject_name, "Original woman");
   f.sqlite.close();
 }
@@ -129,6 +132,10 @@ for (const change of [
   assert.equal(f.db.getFirstSync("SELECT payload FROM domain_events_outbox").payload, "original event");
   assert.equal(f.db.getFirstSync("SELECT status FROM follow_up_tasks WHERE id='old-wq'").status, "open");
   assert.equal(f.db.getFirstSync("SELECT name FROM sqlite_master WHERE name='bhq_response_revisions'"), null);
+  f.failWriter(false);
+  await f.repo.save({ ...f.input, previewToken: preview.previewToken });
+  assert.equal(f.db.getFirstSync("SELECT COUNT(*) AS count FROM bhq_response_revisions").count, 1, "A failed save leaves the single successful edit available");
+  await assert.rejects(f.repo.preview(f.input), /already been edited/);
   f.sqlite.close();
 }
 {
@@ -162,4 +169,4 @@ for (const change of [
   assert.equal(f.db.getFirstSync("SELECT household_member_id FROM eligible_women WHERE woman_id='new-woman'").household_member_id, "new-woman");
   f.sqlite.close();
 }
-console.log("BHQ correction SQLite checks passed: real native schema/public repository, atomic revision/event/projection/task changes, repeat edits, labels, stale preview, ownership, expiry and rollback.");
+console.log("BHQ correction SQLite checks passed: real native schema/public repository, atomic revision/event/projection/task changes, single successful edit, failed-save retry, labels, stale preview, ownership, expiry and rollback.");

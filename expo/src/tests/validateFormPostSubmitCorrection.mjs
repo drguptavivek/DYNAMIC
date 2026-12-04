@@ -46,14 +46,28 @@ async function save(fx, payload) {
 }
 for (const code of POST_SUBMIT_FORM_CODES) {
   const fx = fixture(code), before = clone(fx.db.state.follow_up_tasks);
-  const result = await save(fx, { ...fx.response.answers_json, interviewer_notes: "verified correction" });
+  const editInput = input(fx, { ...fx.response.answers_json, interviewer_notes: "verified correction" });
+  const preview = await fx.repo.preview(editInput);
+  await fx.repo.preview(editInput);
+  assert.equal((fx.db.state.form_response_revisions || []).length, 0, "Opening/previewing never consumes editing");
+  const attempts = await Promise.allSettled([fx.repo.save({ ...editInput, previewToken: preview.previewToken }), fx.repo.save({ ...editInput, previewToken: preview.previewToken })]);
+  assert.equal(attempts.filter(result => result.status === "fulfilled").length, 1, "Only one competing save may commit");
+  assert.match(attempts.find(result => result.status === "rejected").reason.message, /already been edited/);
+  const result = attempts.find(result => result.status === "fulfilled").value;
   assert.equal(result.response.id, fx.response.id); assert.equal(result.response.submitted_at, submitted);
   assert.equal(result.response.answers_json.interviewer_notes, "verified correction");
   assert.equal(fx.db.state.follow_up_tasks.find(task => task.id === fx.task.id).status, "completed");
   assert.deepEqual(fx.db.state.follow_up_tasks.map(task => [task.id, task.task_key, task.status]).sort(), before.map(task => [task.id, task.task_key, task.status]).sort(), code);
   assert.equal(fx.db.state.form_response_revisions.length, 1);
-  await save(fx, { ...result.response.answers_json, interviewer_notes: "second correction" });
-  assert.equal(fx.db.state.form_response_revisions.length, 2);
+  await assert.rejects(() => save(fx, { ...result.response.answers_json, interviewer_notes: "second correction" }), /already been edited/);
+  const reopened = createFormPostSubmitRepository({ db: fx.db, activeUserId: () => user });
+  await assert.rejects(() => reopened.preview(input(fx, result.response.answers_json)), /already been edited/);
+  assert.equal(fx.db.state.form_response_revisions.length, 1);
+}
+{
+  const fx = fixture("UF");
+  await save(fx, fx.response.answers_json);
+  await assert.rejects(() => save(fx, fx.response.answers_json), /already been edited/, "Saving unchanged answers still consumes one successful edit");
 }
 {
   const fx = fixture("WQ"); const pef = fx.db.state.follow_up_tasks.find(task => task.task_type === "PEF");
@@ -61,8 +75,8 @@ for (const code of POST_SUBMIT_FORM_CODES) {
   assert.ok(first.tasksToWithdraw.some(task => task.id === pef.id));
   assert.ok(fx.db.state.follow_up_tasks.some(task => task.task_type === "PSF" && !["cancelled", "superseded"].includes(task.status)));
   assert.equal(fx.db.state.follow_up_tasks.find(task => task.id === pef.id).closed_reason, "form_corrected");
-  await save(fx, fx.response.answers_json);
-  assert.equal(fx.db.state.follow_up_tasks.find(task => task.id === pef.id).status, "open");
+  await assert.rejects(() => save(fx, fx.response.answers_json), /already been edited/);
+  assert.equal(fx.db.state.follow_up_tasks.find(task => task.id === pef.id).status, "cancelled");
   assert.equal(fx.db.state.follow_up_tasks.filter(task => task.task_type === "PEF").length, 1);
 }
 {
@@ -70,10 +84,14 @@ for (const code of POST_SUBMIT_FORM_CODES) {
   const result = await save(fx, { ...fx.response.answers_json, pef_enrollment_date: "2026-12-04" });
   assert.ok(result.tasksToCreate.length); assert.equal(result.tasksToWithdraw.length, previous.length);
   assert.equal(fx.db.state.pregnancies.find(row => row.pregnancy_id === pregnancy).enrollment_date, "2026-12-04");
-  const before = clone(fx.db.state); const preview = await fx.repo.preview(input(fx, { ...result.response.answers_json, note: "next" }));
+
+}
+{
+  const fx = fixture("PEF"), payload = { ...fx.response.answers_json, note: "stale preview" };
+  const preview = await fx.repo.preview(input(fx, payload));
   fx.db.state.follow_up_tasks[0].updated_at = "changed";
-  await assert.rejects(() => fx.repo.save({ ...input(fx, { ...result.response.answers_json, note: "next" }), previewToken: preview.previewToken }), /changed/);
-  fx.db.state = before;
+  await assert.rejects(() => fx.repo.save({ ...input(fx, payload), previewToken: preview.previewToken }), /changed/);
+  assert.equal((fx.db.state.form_response_revisions || []).length, 0);
 }
 {
   const fx = fixture("WQ"); const pef = fx.db.state.follow_up_tasks.find(task => task.task_type === "PEF");
@@ -95,10 +113,10 @@ for (const code of POST_SUBMIT_FORM_CODES) {
   const legacy = [{ ...other, id: "legacy-1", task_key: null }, { ...other, id: "legacy-2", task_key: null }];
   fx.db.state.follow_up_tasks.push(...clone(legacy));
   await save(fx, { ...fx.response.answers_json, note: "first" });
-  await save(fx, { ...fx.response.answers_json, note: "second" });
+  await assert.rejects(() => save(fx, { ...fx.response.answers_json, note: "second" }), /already been edited/);
   assert.deepEqual(fx.db.state.follow_up_tasks.find(task => task.id === other.id), other);
   assert.deepEqual(fx.db.state.domain_events_outbox.find(row => row.id === event.id), event);
   assert.deepEqual(fx.db.state.follow_up_tasks.filter(task => task.id.startsWith("legacy-")), legacy);
   assert.equal(fx.db.state.form_post_submit_baselines.some(row => row.baseline_json.includes("other-woman-task")), false);
 }
-console.log("All 11 non-BHQ forms preserve identity/deadline and source completion; WQ/PEF task reconciliation, repeated edits, stale preview and downstream/expiry/owner guards passed.");
+console.log("All 11 non-BHQ forms preserve identity/deadline and source completion; WQ/PEF task reconciliation, single successful edit, stale preview and downstream/expiry/owner guards passed.");

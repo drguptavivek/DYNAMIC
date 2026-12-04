@@ -311,6 +311,7 @@ const formEditText = {
   form_edit_preserve_completed: "Completed forms and completed tasks will be preserved.",
   form_edit_review_title: "Review {form} corrections",
   form_edit_save: "Save corrections",
+  form_edit_single_use: "After these corrections are saved successfully, this form cannot be edited again in the app. No draft will be saved.",
   form_edit_preview: "Review the corrections before saving.",
 };
 for (const code of Object.keys(NATIVE_FORM_POPUP_TEXT)) {

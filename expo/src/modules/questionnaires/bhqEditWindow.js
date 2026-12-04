@@ -1,6 +1,7 @@
 import { formCatalog } from "../../data/formMetadata.js";
 import { getDeviceValue, setDeviceValue } from "../../lib/deviceKeyValueStore.js";
 import { loadTrustedClockMark, recordObservedTime } from "../sync/trustedClock.js";
+import { hasSavedFormEdit } from "./postSubmitEditUsage.js";
 
 export const FORM_EDIT_WINDOW_MS = 10 * 60 * 1000;
 export const BHQ_EDIT_WINDOW_MS = FORM_EDIT_WINDOW_MS;
@@ -22,6 +23,7 @@ export function createBhqEditWindowStore({
   session = processSession,
   trustedMark = loadTrustedClockMark,
   observe = recordObservedTime,
+  hasSavedEdit = async () => false,
 } = {}) {
   let queue = Promise.resolve();
   const serialized = (action) => {
@@ -53,6 +55,7 @@ export function createBhqEditWindowStore({
     if (!id) return denied("missing_response");
     try {
       const record = await read(id);
+      if (await hasSavedEdit(response)) return denied("edit_already_saved");
       if (!record) return denied("missing_record");
       if (record.closed) return denied(record.reason || "closed");
       if (!valid(record)) return close(id, record, "invalid_record");
@@ -88,6 +91,7 @@ export function createBhqEditWindowStore({
       const id = response?.id;
       if (!id) return denied("missing_response");
       try {
+        if (await hasSavedEdit(response)) return denied("edit_already_saved");
         if (await read(id)) return assess(response, { userId });
         const wall = now();
         const mono = monotonic();
@@ -117,7 +121,7 @@ export function createBhqEditWindowStore({
   };
 }
 
-const windows = createBhqEditWindowStore();
+const windows = createBhqEditWindowStore({ hasSavedEdit: hasSavedFormEdit });
 export const createBhqEditWindow = windows.create;
 export const getBhqEditWindowEligibility = windows.getEligibility;
 export const lockBhqEditWindow = windows.lock;
