@@ -13,7 +13,7 @@ import { getSupervisorLocalities } from "../lib/supervisorVillageAssignments";
 
 const router = Router();
 
-router.get("/site-form-totals", requireAuth, requireRole("central_admin", "site_data_manager"), requireDataAccess("can_access_aggregate_dashboards"), async (req: Request, res: Response) => {
+router.get("/site-form-totals", requireAuth, requireRole("central_admin", "site_data_manager", "site_research_scientist"), requireDataAccess("can_access_aggregate_dashboards"), async (req: Request, res: Response) => {
   try {
     const siteId = req.user!.role === "central_admin" ? null : req.user!.site_id;
     if (req.user!.role !== "central_admin" && (!Number.isSafeInteger(siteId) || siteId! < 1)) {
@@ -22,7 +22,8 @@ router.get("/site-form-totals", requireAuth, requireRole("central_admin", "site_
     }
     const now = new Date();
     const asOfDate = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata", year: "numeric", month: "2-digit", day: "2-digit" }).format(now);
-    const [result, progress] = await Promise.all([db.execute(siteFormTotalsSql(siteId)), db.execute(siteOperationalProgressSql(siteId, asOfDate))]);
+    const scientist = req.user!.role === "site_research_scientist" ? { sub: req.user!.sub, site_id: siteId ?? null } : undefined;
+    const [result, progress] = await Promise.all([db.execute(siteFormTotalsSql(siteId, scientist, asOfDate)), db.execute(siteOperationalProgressSql(siteId, asOfDate, scientist))]);
     sendSuccess(res, assembleSiteFormTotals(result.rows as any[], now, progress.rows as any[]));
   } catch (error) {
     console.error("Site form totals error:", error);

@@ -21,7 +21,7 @@ export default function Layout() {
 
   const isAdmin = user?.role === "central_admin" || user?.role === "site_research_scientist";
   const canAssignHouseholds = isAdmin || user?.role === "site_data_manager";
-  const canViewSiteTotals = user?.role === "central_admin" || user?.role === "site_data_manager";
+  const canViewSiteTotals = ["central_admin", "site_data_manager", "site_research_scientist"].includes(user?.role || "");
   const canManageFormLanguage =
     user?.role === "central_admin" ||
     user?.role === "site_research_scientist" ||

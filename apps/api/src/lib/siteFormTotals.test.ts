@@ -89,12 +89,12 @@ test("site totals route requires authentication, an allowed manager role and agg
   const unauthenticated = response();
   route.stack[0].handle({ headers: {} }, unauthenticated, () => assert.fail("Anonymous request passed authentication"));
   assert.equal(unauthenticated.result.status, 401);
-  for (const role of ["site_research_scientist", "central_data_manager", "field_worker"]) {
+  for (const role of ["central_data_manager", "field_worker"]) {
     const denied = response();
     route.stack[1].handle({ user: { role } }, denied, () => assert.fail(`${role} passed central-only guard`));
     assert.equal(denied.result.status, 403);
   }
-  for (const role of ["central_admin", "site_data_manager"]) {
+  for (const role of ["central_admin", "site_data_manager", "site_research_scientist"]) {
     let permitted = false;
     route.stack[1].handle({ user: { role } }, response(), () => { permitted = true; });
     assert.equal(permitted, true);
@@ -108,4 +108,47 @@ test("site totals route requires authentication, an allowed manager role and agg
   });
   assert.equal(deniedCapability.result.status, 403);
   assert.equal(deniedCapability.result.body.error.code, "INSUFFICIENT_DATA_ACCESS");
+});
+
+
+test("scientist totals recheck current account and active role-matching villages without granting other sites", async () => {
+  const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite");
+  const sqlite = new DatabaseSync(":memory:");
+  sqlite.exec(`create table study_sites(site_id integer,site_name text);
+    create table users(user_id text,role text,site_id integer,active integer);
+    create table user_area_assignments(user_id text,role text,site_id integer,locality_code text,active_from text,active_to text);
+    create table form_responses(form_response_id text,submitted_by_user_id text,site_id integer,locality_code text,form_code text,response_status text);
+    insert into study_sites values(1,'Bareilly'),(2,'Ballabhgarh');
+    insert into users values('scientist','site_research_scientist',2,1),('worker','field_worker',2,1);
+    insert into user_area_assignments values('scientist','site_research_scientist',2,'11',null,null),
+      ('scientist','site_research_scientist',2,'12',null,'2026-12-03'),('scientist','site_research_scientist',2,'13','2026-12-05',null),
+      ('scientist','site_data_manager',2,'14',null,null),('scientist','site_research_scientist',1,'11',null,null);
+    insert into form_responses values('allowed','worker',2,'11','HHQ','primary'),('unassigned','worker',2,'15','WQ','primary'),
+      ('expired','worker',2,'12','PEF','primary'),('future','worker',2,'13','PFF','primary'),('wrong-role','worker',2,'14','UF','primary'),
+      ('other-site','worker',1,'11','HHQ','primary');`);
+  const actor = { sub: 'scientist', site_id: 2 };
+  const run = (site = 2) => {
+    const q = new PgDialect().sqlToQuery(siteFormTotalsSql(site, actor, '2026-12-04'));
+    return assembleSiteFormTotals(sqlite.prepare(q.sql.replace(/::integer|::date/g,'').replace(/\$\d+/g,'?')).all(...q.params) as any[]).sites;
+  };
+  try {
+    assert.deepEqual(run().map(row => [row.site_id,row.total,row.forms_by_code]), [[2,1,{HHQ:1}]]);
+    assert.deepEqual(run(1), [], 'forged site never broadens current actor site');
+    const route = (dashboardRouter as any).stack.find((layer: any) => layer.route?.path === '/site-form-totals').route;
+    const original = db.execute; let calls = 0;
+    (db as any).execute = async (query: any) => {
+      const q = new PgDialect().sqlToQuery(query); calls++;
+      assert.ok(q.params.includes('scientist')); assert.ok(q.params.includes(2)); assert.ok(!q.params.includes(1));
+      return { rows: [] };
+    };
+    try {
+      let body: any;
+      await route.stack.at(-1).handle({ user: { sub: 'scientist', role: 'site_research_scientist', site_id: 2 }, query: { site_id: 1 } }, { status() { return this; }, json(value: any) { body=value; } });
+      assert.equal(calls,2); assert.deepEqual(body.data.sites,[]);
+    } finally { db.execute=original; }
+    sqlite.exec("update users set active=0 where user_id='scientist'"); assert.deepEqual(run(),[]);
+    sqlite.exec("update users set active=1,site_id=1 where user_id='scientist'"); assert.deepEqual(run(),[]);
+    sqlite.exec("update users set site_id=2,role='field_worker' where user_id='scientist'"); assert.deepEqual(run(),[]);
+    sqlite.exec("update users set role='site_research_scientist' where user_id='scientist'; delete from user_area_assignments"); assert.deepEqual(run(),[]);
+  } finally { sqlite.close(); }
 });

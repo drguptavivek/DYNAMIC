@@ -70,5 +70,5 @@ export default function App() {
 
 function DashboardEntry() {
   const { user } = useAuth();
-  return user?.role === "central_admin" || user?.role === "site_data_manager" ? <SiteFormTotalsPage /> : <DashboardPage />;
+  return ["central_admin", "site_data_manager", "site_research_scientist"].includes(user?.role || "") ? <SiteFormTotalsPage /> : <DashboardPage />;
 }

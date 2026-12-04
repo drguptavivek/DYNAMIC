@@ -49,11 +49,11 @@ function segments(values: { label: string; value: number; color: string }[], tot
 
 export default function SiteFormTotalsPage() {
   const { user } = useAuth();
-  if (user?.role !== "central_admin" && user?.role !== "site_data_manager") return <Navigate to="/dashboard" replace />;
-  return <SiteFormTotalsView key={`${user.user_id}:${user.role}:${user.site_id}`} />;
+  if (!user || !["central_admin", "site_data_manager", "site_research_scientist"].includes(user.role)) return <Navigate to="/dashboard" replace />;
+  return <SiteFormTotalsView key={`${user.user_id}:${user.role}:${user.site_id}`} assignedVillagesOnly={user.role === "site_research_scientist"} />;
 }
 
-function SiteFormTotalsView() {
+function SiteFormTotalsView({ assignedVillagesOnly = false }: { assignedVillagesOnly?: boolean }) {
   const [data, setData] = useState<SiteFormTotals | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -98,7 +98,7 @@ function SiteFormTotalsView() {
 
   return <div className={styles.container}>
     <header className={styles.heading}>
-      <div><span className={styles.eyebrow}>DYNAMIC · STUDY DELIVERY</span><h1>Operational dashboard</h1><p>All-time progress and current workload</p></div>
+      <div><span className={styles.eyebrow}>DYNAMIC · STUDY DELIVERY</span><h1>Operational dashboard</h1><p>All-time progress and current workload{assignedVillagesOnly ? " · Assigned villages only" : ""}</p></div>
       <div className={styles.actions}>
         {data && data.sites.length > 1 && <label>Study site<select aria-label="Study site" value={siteFilter} onChange={(event) => setSiteFilter(event.target.value)}>
           <option value="">All sites</option>{data.sites.map((site) => <option key={site.site_id} value={site.site_id}>{site.site_name}</option>)}
