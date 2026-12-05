@@ -88,7 +88,16 @@ export function setAssignedLocalities(codes) {
 }
 
 export function getAssignedBlbRegistryVillages(user = authStore.getUser()) {
-  return getAssignedBlbRegistryVillagesForUser(user);
+  // A site transfer may retain village codes; never browse the previous site's cache.
+  try {
+    const cached = JSON.parse(getMeta("blb_registry_cache_version"));
+    const userId = user?.user_id ?? user?.id ?? null;
+    if (!userId || cached?.userId !== userId || cached.scope !== getBlbRegistryScopeFingerprint(user)
+      || !/^[a-f0-9]{64}$/.test(cached.version)) return [];
+    return getAssignedBlbRegistryVillagesForUser(user);
+  } catch {
+    return [];
+  }
 }
 
 export async function refreshAssignments() {
@@ -156,7 +165,7 @@ function shouldShowBatchProgress(batch, totalBatches, hasNextBatch = true) {
 
 const BLB_REGISTRY_PAGE_SIZE = 1000;
 
-/** Fetch and atomically replace the complete scoped Ballabgarh registry. */
+/** Fetch and atomically replace the complete scoped HDSS registry. */
 export async function pullBlbRegistry({ fetchImpl = fetch, token = authStore.getToken(), onProgress } = {}) {
   const expectedGeneration = getRegistrySessionGeneration();
   const sessionSignal = getRegistrySessionSignal();
@@ -1249,7 +1258,7 @@ export async function syncAll(options = {}) {
     });
     emitProgress(onProgress, {
       stage: "pull-blb-registry",
-      message: "Fetching Ballabgarh master registry",
+      message: "Fetching HDSS master registry",
     });
     // Non-fatal to the ordinary household sync, but expose a warning: a
     // failed page or cache write must never be reported as a registry success.

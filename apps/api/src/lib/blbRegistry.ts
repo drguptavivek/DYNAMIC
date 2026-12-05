@@ -1,4 +1,4 @@
-/** Parser and row contract for the one-row-per-person Ballabgarh HDSS export. */
+/** Parser and row contract for one-row-per-person HDSS exports. */
 import { createHash } from "node:crypto";
 import { normalizeHdssHouseNumber } from "../../../../shared/hdssHouseNumber.cjs";
 
@@ -59,6 +59,7 @@ export type HdssParseIssue = {
     | "invalid_age"
     | "invalid_sex"
     | "invalid_domicile"
+    | "invalid_site"
     | "invalid_source_age_as_of";
   column?: string;
 };
@@ -71,6 +72,7 @@ export type HdssParseResult = {
 
 export type HdssRegistryCursor = {
   uid: string;
+  site_id?: number;
   generation: string;
   scope_hash: string;
 };
@@ -96,6 +98,7 @@ export function decodeHdssRegistryCursor(value: unknown): HdssRegistryCursor | n
       typeof candidate.uid !== "string" ||
       candidate.uid.length === 0 ||
       candidate.uid.length > 512 ||
+      (candidate.site_id !== undefined && (!Number.isSafeInteger(candidate.site_id) || Number(candidate.site_id) < 1)) ||
       /[\u0000-\u001f\u007f]/.test(candidate.uid) ||
       typeof candidate.generation !== "string" ||
       candidate.generation.length === 0 ||
@@ -107,6 +110,7 @@ export function decodeHdssRegistryCursor(value: unknown): HdssRegistryCursor | n
     }
     return {
       uid: candidate.uid,
+      ...(candidate.site_id !== undefined ? { site_id: Number(candidate.site_id) } : {}),
       generation: candidate.generation,
       scope_hash: candidate.scope_hash,
     };
@@ -231,6 +235,7 @@ function isIsoDate(value: string): boolean {
 export function parseHdssRegistryCsv(
   source: string,
   sourceAgeAsOf = DEFAULT_HDSS_SOURCE_AGE_AS_OF,
+  siteId?: number,
 ): HdssParseResult {
   const issues: HdssParseIssue[] = [];
   if (!isIsoDate(sourceAgeAsOf)) {
@@ -270,6 +275,10 @@ export function parseHdssRegistryCsv(
       continue;
     }
     const get = (column: string): string => record.cells[headerIndexes.get(column) ?? -1] ?? "";
+    if (siteId !== undefined && headerIndexes.has("site_id") && get("site_id").trim() !== String(siteId)) {
+      issues.push({ line: record.line, code: "invalid_site", column: "site_id" });
+      continue;
+    }
     // The legacy person ID is an opaque source key. Preserve punctuation and
     // leading zeroes exactly; only control characters are structurally unsafe.
     const uid = get("hdss_unique_id");

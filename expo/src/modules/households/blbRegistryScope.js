@@ -1,12 +1,11 @@
-import hdssVillageMapping from "../../../../shared/hdssVillageMapping.json" with { type: "json" };
-
-/** Pure Ballabgarh registry scope helpers; no storage or network access. */
+/** Pure site-scoped HDSS helpers; no storage or network access. */
 function getAssignedLocalities(user, today) {
-  if (user?.role === "field_worker" && Number(user.site_id) !== hdssVillageMapping.siteId) return [];
+  const siteId = Number(user?.site_id);
+  if (!Number.isInteger(siteId) || siteId <= 0) return [];
   const assignments = Array.isArray(user?.area_assignments) ? user.area_assignments : [];
   return [...new Set(assignments
     .filter((assignment) => {
-      if (Number(assignment?.site_id) !== hdssVillageMapping.siteId || !assignment?.locality_code) return false;
+      if (Number(assignment?.site_id) !== siteId || !assignment?.locality_code) return false;
       if (assignment.active_from && String(assignment.active_from) > today) return false;
       if (assignment.active_to && String(assignment.active_to) < today) return false;
       return true;
@@ -34,5 +33,7 @@ export function getSelectedBlbRegistryVillages(user, selectedLocalityCode, today
 }
 
 export function getBlbRegistryScopeFingerprint(user, today = new Date().toISOString().slice(0, 10)) {
-  return getAssignedBlbRegistryVillages(user, today).join(",");
+  const siteId = Number(user?.site_id);
+  if (!Number.isInteger(siteId) || siteId <= 0) return "";
+  return `${siteId}:${getAssignedBlbRegistryVillages(user, today).join(",")}`;
 }

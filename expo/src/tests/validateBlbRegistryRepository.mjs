@@ -31,6 +31,7 @@ assert.match(schema, /ALTER TABLE blb_registry_individuals RENAME TO blb_registr
 assert.match(schema, /INSERT INTO blb_registry_individuals[\s\S]*FROM blb_registry_individuals_legacy/);
 
 const scopedUser = {
+  site_id: 2,
   area_assignments: [
     { site_id: 2, locality_code: "02", active_from: "2026-01-01", active_to: "2026-12-31" },
     { site_id: 3, locality_code: "02", active_from: "2026-01-01", active_to: "2026-12-31" },
@@ -40,7 +41,7 @@ const scopedUser = {
 };
 const mappedVillages = ["02"];
 assert.deepEqual(getAssignedBlbRegistryVillages(scopedUser, "2026-10-14"), mappedVillages);
-assert.equal(getBlbRegistryScopeFingerprint(scopedUser, "2026-10-14"), mappedVillages.join(","));
+assert.equal(getBlbRegistryScopeFingerprint(scopedUser, "2026-10-14"), `2:${mappedVillages.join(",")}`);
 assert.deepEqual(getSelectedBlbRegistryVillages(scopedUser, " 02 ", "2026-10-14"), mappedVillages);
 assert.deepEqual(getBlbRegistryVillageSearchScope(" 02 ", mappedVillages), ["02"], "entered village stays within its exact assignment");
 assert.deepEqual(getBlbRegistryVillageSearchScope(" 10 ", [" 10 "]), ["10"]);
@@ -48,12 +49,44 @@ assert.deepEqual(getBlbRegistryVillageSearchScope("010", mappedVillages), [], "v
 assert.deepEqual(getSelectedBlbRegistryVillages(scopedUser, "", "2026-10-14"), mappedVillages);
 assert.deepEqual(getSelectedBlbRegistryVillages(scopedUser, "10", "2026-10-14"), [], "selection must be an assigned study locality, not just an accessible source village");
 assert.deepEqual(getSelectedBlbRegistryVillages(scopedUser, "04", "2026-10-14"), [], "expired assignments do not permit browsing");
-assert.deepEqual(getAssignedBlbRegistryVillages({ area_assignments: [{ site_id: 2, locality_code: "10" }] }, "2026-10-14"), ["10"]);
-assert.deepEqual(getSelectedBlbRegistryVillages({ area_assignments: [{ site_id: 2, locality_code: "10" }] }, "10", "2026-10-14"), ["10"]);
-assert.deepEqual(getAssignedBlbRegistryVillages({ area_assignments: [{ site_id: 1, locality_code: "02" }] }, "2026-10-14"), []);
-assert.deepEqual(getAssignedBlbRegistryVillages({ area_assignments: [{ site_id: 2, locality_code: "02", active_to: "2026-10-13" }] }, "2026-10-14"), []);
-assert.deepEqual(getAssignedBlbRegistryVillages({ area_assignments: [{ site_id: 2, locality_code: "02", active_from: "2026-10-15" }] }, "2026-10-14"), []);
+assert.deepEqual(getAssignedBlbRegistryVillages({ site_id: 2, area_assignments: [{ site_id: 2, locality_code: "10" }] }, "2026-10-14"), ["10"]);
+assert.deepEqual(getSelectedBlbRegistryVillages({ site_id: 2, area_assignments: [{ site_id: 2, locality_code: "10" }] }, "10", "2026-10-14"), ["10"]);
+assert.deepEqual(getAssignedBlbRegistryVillages({ site_id: 2, area_assignments: [{ site_id: 1, locality_code: "02" }] }, "2026-10-14"), []);
+assert.deepEqual(getAssignedBlbRegistryVillages({ site_id: 2, area_assignments: [{ site_id: 2, locality_code: "02", active_to: "2026-10-13" }] }, "2026-10-14"), []);
+assert.deepEqual(getAssignedBlbRegistryVillages({ site_id: 2, area_assignments: [{ site_id: 2, locality_code: "02", active_from: "2026-10-15" }] }, "2026-10-14"), []);
 assert.deepEqual(getAssignedBlbRegistryVillages({}, "2026-10-14"), []);
+for (const site_id of [1, 2, 3, 4, 27]) {
+  const user = { user_id: "worker", site_id, area_assignments: [
+    { site_id, locality_code: "02" }, { site_id: site_id + 1, locality_code: "99" },
+  ] };
+  assert.deepEqual(getAssignedBlbRegistryVillages(user, "2026-10-14"), ["02"], "only the current site's exact villages are granted");
+  assert.equal(getBlbRegistryScopeFingerprint(user, "2026-10-14"), `${site_id}:02`);
+}
+for (const site_id of [null, undefined, 0, -1, "bad", 1.5]) {
+  assert.deepEqual(getAssignedBlbRegistryVillages({ ...scopedUser, site_id }, "2026-10-14"), []);
+}
+// Read access uses the successful download marker, not only matching village codes.
+const readerSource = sync.slice(sync.indexOf("export function getAssignedBlbRegistryVillages("), sync.indexOf("export async function refreshAssignments()"))
+  .replace("export function", "function");
+let readerUser = { user_id: "reader", site_id: 2, area_assignments: [{ site_id: 2, locality_code: "02" }] };
+let readerMarker = null;
+const readerContext = { authStore: { getUser: () => readerUser }, getMeta: () => readerMarker,
+  getBlbRegistryScopeFingerprint, getAssignedBlbRegistryVillagesForUser: getAssignedBlbRegistryVillages };
+vm.runInNewContext(`${readerSource}\nthis.read = getAssignedBlbRegistryVillages;`, readerContext);
+assert.deepEqual(Array.from(readerContext.read()), [], "markerless caches are hidden");
+readerMarker = JSON.stringify({ version: "a".repeat(64), userId: "reader", scope: "02" });
+assert.deepEqual(Array.from(readerContext.read()), [], "legacy village-only markers require a refresh");
+readerMarker = JSON.stringify({ version: "a".repeat(64), userId: "reader", scope: "2:02" });
+assert.deepEqual(Array.from(readerContext.read()), ["02"]);
+readerUser = { ...readerUser, site_id: 3, area_assignments: [{ site_id: 3, locality_code: "02" }] };
+assert.deepEqual(Array.from(readerContext.read()), [], "same village at a new site cannot expose the old cache before sync");
+readerMarker = JSON.stringify({ version: "a".repeat(64), userId: "reader", scope: "3:02" });
+assert.deepEqual(Array.from(readerContext.read()), ["02"], "new site is visible only after a matching successful download");
+readerUser = { ...readerUser, user_id: "another-reader" };
+assert.deepEqual(Array.from(readerContext.read()), [], "another account cannot use this cache");
+readerMarker = "invalid json";
+assert.deepEqual(Array.from(readerContext.read()), [], "malformed markers fail closed");
+
 
 let releaseFirst;
 const lockOrder = [];
@@ -303,7 +336,7 @@ for (const options of [
   assert.equal(invalidReuse.replaceArgs, null);
 }
 // Scope changes invalidate cached counts/version even without a registry generation change.
-const scopeUser = { user_id: "worker", area_assignments: [{ site_id: 2, locality_code: "10" }] };
+const scopeUser = { user_id: "worker", site_id: 2, area_assignments: [{ site_id: 2, locality_code: "10" }] };
 const legacyExpandedScope = "02,10,11,12,13,14,15,20,21,22,30,31,32,33,34,39,40,41,42,43,50,51,52,60,61,62,63,64,70,71";
 for (const previousScope of ["11", legacyExpandedScope]) {
   const scopedMarker = JSON.stringify({ version: versionA, userId: "worker", scope: previousScope,
@@ -313,7 +346,7 @@ for (const previousScope of ["11", legacyExpandedScope]) {
   { marker: scopedMarker, user: scopeUser, counts: { households: 0, individuals: 1 } });
   assert.ok(!scopedRefresh.lastUrl.includes("known_registry_version"));
   assert.equal(scopedRefresh.replaceArgs.individuals[0].uid, "village-10");
-  assert.equal(JSON.parse(scopedRefresh.marker).scope, "10");
+  assert.equal(JSON.parse(scopedRefresh.marker).scope, "2:10");
   const scopedFailure = await runPull([{ ok: false, status: 503 }],
     { marker: scopedMarker, user: scopeUser, counts: { households: 0, individuals: 1 } }).catch((error) => error);
   assert.equal(scopedFailure.marker, scopedMarker, "failed refresh retains previous complete cache marker");
@@ -461,7 +494,7 @@ for (const api of [webApi, realSqlApi]) {
   assert.equal((await api.listBlbRegistryHouseholdMembers({ villageCode: "01", houseNo: "", familyNo: "02" }, ["01"])).length, 0);
 }
 
-const multiVillageUser = { area_assignments: [
+const multiVillageUser = { site_id: 2, area_assignments: [
   { site_id: 2, locality_code: "10" }, { site_id: 2, locality_code: "71" },
 ] };
 assert.deepEqual(getAssignedBlbRegistryVillages(multiVillageUser), ["10", "71"]);

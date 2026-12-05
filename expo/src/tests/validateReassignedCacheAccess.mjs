@@ -11,7 +11,7 @@ const original = JSON.stringify(user);
 assert.deepEqual(getAssignedBlbRegistryVillages(user, today), ["39"]);
 assert.deepEqual(getAssignedBlbRegistryVillages({ ...user, site_id: 1 }, today), []);
 assert.deepEqual(getSelectedBlbRegistryVillages({ ...user, site_id: 1 }, "39", today), []);
-assert.deepEqual(getAssignedBlbRegistryVillages({ ...user, role: "central_admin", site_id: null }, today), ["39"]);
+assert.deepEqual(getAssignedBlbRegistryVillages({ ...user, role: "central_admin", site_id: null }, today), []);
 assert.equal(JSON.stringify(user), original);
 
 const oldId = "1-01-0004-04", currentId = "2-39-0002-01";

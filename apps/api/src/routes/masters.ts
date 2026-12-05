@@ -1,6 +1,6 @@
 import { Router, Request, Response, NextFunction } from "express";
 import { z } from "zod";
-import { eq, and, gt, ilike, sql } from "drizzle-orm";
+import { eq, and, ilike, sql } from "drizzle-orm";
 import { PgDialect } from "drizzle-orm/pg-core";
 import multer from "multer";
 import { createHash, randomUUID } from "node:crypto";
@@ -12,6 +12,7 @@ import { sendError, sendSuccess } from "../lib/errors";
 import { requireDataAccess } from "../lib/dataAccess";
 import { buildAreaScopeCondition } from "../lib/areaScope";
 import { buildHdssRegistryScopeCondition } from "../lib/hdssRegistryScope";
+import { getHdssImportVillages, HdssImportScopeError } from "../lib/hdssRegistryImportScope";
 import { getHouseholdAssignmentLocalities } from "../lib/householdAssignmentScope";
 import {
   DEFAULT_HDSS_SOURCE_AGE_AS_OF,
@@ -1729,6 +1730,14 @@ type HdssImportRequest = Request & { file?: Express.Multer.File };
 
 async function importHdssRegistry(req: HdssImportRequest, res: Response): Promise<void> {
   try {
+    // Keep the legacy central-admin endpoint compatible; new UI always sends an explicit site.
+    const requestedSite = req.body?.site_id ?? (req.user?.role === "central_admin" ? "2" : undefined);
+    if (typeof requestedSite !== "string" || !/^[1-9]\d*$/.test(requestedSite) || !Number.isSafeInteger(Number(requestedSite))) {
+      sendError(res, 400, "INVALID_SITE", "Select a study site for this HDSS upload");
+      return;
+    }
+    const siteId = Number(requestedSite);
+    const permittedVillages = await getHdssImportVillages(req.user!, siteId);
     if (!req.file) {
       sendError(res, 400, "MISSING_FILE", "No file uploaded");
       return;
@@ -1737,13 +1746,8 @@ async function importHdssRegistry(req: HdssImportRequest, res: Response): Promis
       sendError(res, 400, "INVALID_FILE_TYPE", "Only CSV files are allowed");
       return;
     }
-    const requestedSnapshot = req.body?.source_age_as_of;
-    if (requestedSnapshot !== undefined && requestedSnapshot !== DEFAULT_HDSS_SOURCE_AGE_AS_OF) {
-      sendError(res, 400, "INVALID_SOURCE_AGE_AS_OF", "Only the 2026-10-14 source snapshot is accepted");
-      return;
-    }
-    const sourceAgeAsOf = DEFAULT_HDSS_SOURCE_AGE_AS_OF;
-    const parsed = parseHdssRegistryCsv(req.file.buffer.toString("utf-8"), sourceAgeAsOf);
+    const sourceAgeAsOf = req.body?.source_age_as_of ?? DEFAULT_HDSS_SOURCE_AGE_AS_OF;
+    const parsed = parseHdssRegistryCsv(req.file.buffer.toString("utf-8"), sourceAgeAsOf, siteId);
     if (parsed.issues.length > 0) {
       sendError(res, 400, "INVALID_HDSS_CSV", "CSV validation failed", {
         issues: parsed.issues,
@@ -1752,7 +1756,16 @@ async function importHdssRegistry(req: HdssImportRequest, res: Response): Promis
       return;
     }
 
+    const assertVillages = (allowed: Set<string>) => {
+      if (parsed.rows.some(row => !row.village_code || !allowed.has(row.village_code))) {
+        throw new HdssImportScopeError(403, "HDSS_VILLAGE_NOT_ALLOWED",
+          "Every CSV village code must belong to the selected site and your active allotted villages");
+      }
+    };
+    assertVillages(permittedVillages);
+
     const importRows = parsed.rows.map((row) => ({
+      site_id: siteId,
       uid: row.uid,
       village_code: row.village_code,
       village_name: row.village_name,
@@ -1777,6 +1790,7 @@ async function importHdssRegistry(req: HdssImportRequest, res: Response): Promis
     // lock serializes imports so every page cursor generation is monotonic.
     await db.transaction(async (tx) => {
       await tx.execute(sql`select pg_advisory_xact_lock(hashtext('dynamic.blb_registry'))`);
+      assertVillages(await getHdssImportVillages(req.user!, siteId, tx));
       const importedAt = new Date();
       const batchSize = 1000;
       for (let offset = 0; offset < importRows.length; offset += batchSize) {
@@ -1787,7 +1801,7 @@ async function importHdssRegistry(req: HdssImportRequest, res: Response): Promis
           .insert(schema.blbRegistryIndividuals)
           .values(batch)
           .onConflictDoUpdate({
-            target: schema.blbRegistryIndividuals.uid,
+            target: [schema.blbRegistryIndividuals.site_id, schema.blbRegistryIndividuals.uid],
             set: {
               village_code: sql`excluded.village_code`,
               village_name: sql`excluded.village_name`,
@@ -1825,8 +1839,12 @@ async function importHdssRegistry(req: HdssImportRequest, res: Response): Promis
           },
         });
     });
-    sendSuccess(res, { imported: importRows.length }, 201);
-  } catch {
+    sendSuccess(res, { imported: importRows.length, site_id: siteId }, 201);
+  } catch (error) {
+    if (error instanceof HdssImportScopeError) {
+      sendError(res, error.status, error.code, error.message);
+      return;
+    }
     // Do not include database or CSV values in logs or error responses.
     sendError(res, 500, "INTERNAL_ERROR", "An error occurred while importing the registry");
   }
@@ -1834,17 +1852,17 @@ async function importHdssRegistry(req: HdssImportRequest, res: Response): Promis
 
 // Authorization deliberately precedes multer so unauthorized callers cannot
 // make the server buffer a large upload.
-router.post("/blb-registry/upload", requireRole("central_admin"), boundedHdssCsvUpload, importHdssRegistry);
+router.post("/blb-registry/upload", requireRole("central_admin", "site_data_manager", "site_research_scientist"), boundedHdssCsvUpload, importHdssRegistry);
 router.post(
   "/blb-registry/individuals/upload",
-  requireRole("central_admin"),
+  requireRole("central_admin", "site_data_manager", "site_research_scientist"),
   boundedHdssCsvUpload,
   importHdssRegistry,
 );
 
 /**
  * GET /api/v1/masters/blb-registry
- * Cursor-paged Ballabgarh registry for offline device caching.
+ * Cursor-paged site/village-scoped HDSS registry for offline device caching.
  */
 router.get(
   "/blb-registry",
@@ -1874,6 +1892,7 @@ router.get(
       const scopeHash = createHash("sha256")
         .update(
           JSON.stringify({
+            scope_version: 2,
             user_id: req.user!.sub,
             role: req.user!.role,
             sql: scopeQuery.sql,
@@ -1890,7 +1909,7 @@ router.get(
           .where(eq(schema.blbRegistrySnapshot.snapshot_key, "default"))
           .limit(1);
         const generation = snapshot?.generation ?? "legacy";
-        if (cursor && (cursor.generation !== generation || cursor.scope_hash !== scopeHash)) {
+        if (cursor && (!cursor.site_id || cursor.generation !== generation || cursor.scope_hash !== scopeHash)) {
           return { changed: true as const };
         }
         const registryVersion = createHdssRegistryVersion(generation, scopeHash);
@@ -1905,12 +1924,12 @@ router.get(
           : undefined;
         const conditions = [];
         if (scope) conditions.push(scope);
-        if (cursor) conditions.push(gt(schema.blbRegistryIndividuals.uid, cursor.uid));
+        if (cursor) conditions.push(sql`(${schema.blbRegistryIndividuals.site_id}, ${schema.blbRegistryIndividuals.uid}) > (${cursor.site_id}, ${cursor.uid})`);
         const page = await tx
           .select()
           .from(schema.blbRegistryIndividuals)
           .where(conditions.length > 0 ? and(...conditions) : undefined)
-          .orderBy(schema.blbRegistryIndividuals.uid)
+          .orderBy(schema.blbRegistryIndividuals.site_id, schema.blbRegistryIndividuals.uid)
           .limit(requestedLimit + 1);
         const hasMore = page.length > requestedLimit;
         const individuals = hasMore ? page.slice(0, requestedLimit) : page;
@@ -1934,6 +1953,7 @@ router.get(
           next_cursor: hasMore
             ? encodeHdssRegistryCursor({
                 uid: individuals[individuals.length - 1]?.uid ?? "",
+                site_id: individuals[individuals.length - 1]?.site_id,
                 generation,
                 scope_hash: scopeHash,
               })

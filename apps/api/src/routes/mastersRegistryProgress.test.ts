@@ -14,14 +14,14 @@ test("HDSS first page counts its exact access scope once, without counting conti
   let assigned = true;
   let countQueries: ReturnType<PgDialect["sqlToQuery"]>[] = [];
   let pageQueries: ReturnType<PgDialect["sqlToQuery"]>[] = [];
-  const rows = ["001", "002", "003"].map((uid) => ({ uid, village_code: "10", name: `Person ${uid}` }));
+  const rows = ["001", "002", "003"].map((uid) => ({ site_id: 2, uid, village_code: "10", name: `Person ${uid}` }));
   // Area assignments and transaction results are synthetic; request parsing,
   // real scope SQL, cursor/version logic, and the route handler execute normally.
-  (db as any).select = () => ({ from: (table: unknown) => ({ where: async () => {
+  (db as any).select = () => ({ from: (table: unknown) => { const query = { innerJoin: () => query, where: async () => {
     if (table === schema.fieldWorkerHouseholdAssignments) return [];
     assert.equal(table, schema.userAreaAssignments);
     return assigned ? [{ site_id: 2, locality_code: "02", active_from: null, active_to: null }] : [];
-  } }) });
+  } }; return query; } });
   (db as any).transaction = async (callback: (tx: any) => Promise<unknown>, options: unknown) => {
     assert.deepEqual(options, { isolationLevel: "repeatable read" });
     const tx = { select: (selection?: { count?: SQL }) => ({ from: (table: unknown) => ({ where: (condition?: SQL) => {
@@ -37,7 +37,7 @@ test("HDSS first page counts its exact access scope once, without counting conti
         return Promise.resolve([{ count: scopedRows.length }]);
       }
       pageQueries.push(query);
-      const cursorParameter = query.sql.match(/"uid" > \$(\d+)/);
+      const cursorParameter = query.sql.match(/> \(\$\d+, \$(\d+)\)/);
       const after = cursorParameter ? String(query.params[Number(cursorParameter[1]) - 1]) : "";
       return { orderBy: () => ({ limit: async (limit: number) => scopedRows.filter((row) => row.uid > after).slice(0, limit) }) };
     } }) }) };
@@ -73,7 +73,7 @@ test("HDSS first page counts its exact access scope once, without counting conti
     assert.equal(next.individuals[0].uid, "002");
     assert.equal("total_individuals" in next, false);
     assert.equal(countQueries.length, 1, "continuation performs no aggregate");
-    assert.match(pageQueries[1].sql, /"uid" >/);
+    assert.match(pageQueries[1].sql, /"site_id", .*"uid"\) >/);
 
     const unchanged = await pull({ known_registry_version: first.registry_version });
     assert.equal(unchanged.not_modified, true);

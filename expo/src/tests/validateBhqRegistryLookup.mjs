@@ -314,7 +314,11 @@ renderPanel.getQuestionByName("member_name").value = " ";
 assert.equal(flatten(renderPanelTree()).some((node) => node.type?.name === "RegistryLinkControl"), false, "blank names do not expose Lookup");
 renderPanel.getQuestionByName("member_name").value = "Mohit";
 renderModel.setValue("hhq_site_id", 1);
-assert.equal(flatten(renderPanelTree()).some((node) => node.type?.name === "RegistryLinkControl"), false, "other sites keep their existing interview controls");
+assert.equal(flatten(renderPanelTree()).some((node) => node.type?.name === "RegistryLinkControl"), true, "HDSS lookup is available at every valid study site");
+for (const siteId of [null, "", 0, -1, "bad", 1.5]) {
+  renderModel.setValue("hhq_site_id", siteId);
+  assert.equal(flatten(renderPanelTree()).some((node) => node.type?.name === "RegistryLinkControl"), false, "an invalid site cannot expose lookup");
+}
 console.log("Validated Lookup placement after name, current-panel name prefill, reopen, and site isolation.");
 
 // Opening initializes from this panel once; typing in the drawer survives rerenders.

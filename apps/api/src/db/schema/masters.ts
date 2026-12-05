@@ -30,9 +30,8 @@ export const mappingFrame = pgTable("mapping_frame", {
   baseline_enrollment_status: text("baseline_enrollment_status").default("pending"),
 });
 
-// Pre-existing Ballabgarh household/individual master list. Field workers look
-// members up from this list during BHQ individual listing; the uid is the
-// hidden fixed identity, hh/fam/ind form the interviewer-facing ID.
+// HDSS lookup keeps the legacy table names. Person identity is site + source UID;
+// village/house/family/individual form the interviewer-facing reference ID.
 export const blbRegistryHouseholds = pgTable(
   "blb_registry_households",
   {
@@ -50,7 +49,8 @@ export const blbRegistryHouseholds = pgTable(
 export const blbRegistryIndividuals = pgTable(
   "blb_registry_individuals",
   {
-    uid: text("uid").primaryKey(),
+    site_id: integer("site_id").notNull().default(2),
+    uid: text("uid").notNull(),
     village_code: text("village_code"),
     village_name: text("village_name"),
     phc_code: text("phc_code"),
@@ -71,7 +71,9 @@ export const blbRegistryIndividuals = pgTable(
     updated_at: timestamp("updated_at", { withTimezone: true }).defaultNow(),
   },
   (t) => ({
+    pk: primaryKey({ columns: [t.site_id, t.uid] }),
     lookup: index("blb_registry_individuals_village_hh_family_ind_idx").on(
+      t.site_id,
       t.village_code,
       t.hh_list_no,
       t.family_no,

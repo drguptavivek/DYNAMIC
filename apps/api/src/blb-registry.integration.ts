@@ -133,6 +133,9 @@ test("imports HDSS rows by opaque uid and scopes cursor pages to assigned villag
     role: "field_worker",
     created_at: now,
   });
+  await db.insert(schema.studyLocalities).values([villageCode, outsiderVillageCode].map(locality_code => ({
+    site_id: 2, locality_code, locality_name: "HDSS test village",
+  })));
   await db.insert(schema.userAreaAssignments).values({
     assignment_id: inactiveAssignmentId,
     user_id: inactiveWorkerId,
@@ -194,7 +197,7 @@ test("imports HDSS rows by opaque uid and scopes cursor pages to assigned villag
     const form = new FormData();
     form.append("file", new Blob([csv], { type: "text/csv" }), "hdss.csv");
     const wrongSnapshotForm = new FormData();
-    wrongSnapshotForm.append("source_age_as_of", "2026-10-13");
+    wrongSnapshotForm.append("source_age_as_of", "2026-02-30");
     wrongSnapshotForm.append("file", new Blob([csv], { type: "text/csv" }), "wrong-snapshot.csv");
     const wrongSnapshot = await fetchJson(`${baseUrl}/masters/blb-registry/upload`, {
       method: "POST",
@@ -325,6 +328,7 @@ test("imports HDSS rows by opaque uid and scopes cursor pages to assigned villag
     await db.delete(schema.refreshTokenSessions).where(inArray(schema.refreshTokenSessions.user_id, testUserIds));
     await db.delete(schema.userAreaAssignments).where(inArray(schema.userAreaAssignments.assignment_id, [assignmentId, inactiveAssignmentId]));
     await db.delete(schema.blbRegistryIndividuals).where(inArray(schema.blbRegistryIndividuals.uid, uids));
+    await db.delete(schema.studyLocalities).where(inArray(schema.studyLocalities.locality_code, [villageCode, outsiderVillageCode]));
     await db.delete(schema.users).where(inArray(schema.users.user_id, testUserIds));
     await db.delete(schema.dataAccessProfiles).where(eq(schema.dataAccessProfiles.profile_id, profileId));
     await db.delete(schema.studyStaffMembers).where(eq(schema.studyStaffMembers.staff_id, staffId));

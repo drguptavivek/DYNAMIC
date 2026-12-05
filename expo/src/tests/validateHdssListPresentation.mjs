@@ -60,6 +60,9 @@ const React = {
 };
 const context = {
   React,
+  getAssignedBlbRegistryVillages: (user) => user.cacheMatches ? ["10", "11"] : [],
+  getSelectedBlbRegistryVillages: () => ["10", "11"],
+  getBlbRegistryScopeFingerprint: (user) => `${user.site_id}:10,11`,
   useState(initial) {
     const slot = index++;
     if (!(slot in hooks)) hooks[slot] = initial;
@@ -85,10 +88,16 @@ const context = {
   FlatList: "FlatList", ActivityIndicator: "ActivityIndicator", Pressable: "Pressable", Text: "Text", TextInput: "TextInput", View: "View",
   StyleSheet: { create: (value) => value },
 };
-const compiled = transformSync(source.replace(/^import[\s\S]*?;/gm, "").replace(/^export /gm, "") + "\nthis.browser = HdssBrowser;", {
+const compiled = transformSync(source.replace(/^import[\s\S]*?;/gm, "").replace(/^export /gm, "") + "\nthis.browser = HdssBrowser; this.module = HdssListModule;", {
   babelrc: false, configFile: false, plugins: [require.resolve("@babel/plugin-transform-react-jsx")],
 }).code;
 vm.runInNewContext(compiled, context);
+const initialModule = context.module({ user: { user_id: "worker", site_id: 2, cacheMatches: true } });
+const transferredModule = context.module({ user: { user_id: "worker", site_id: 3, cacheMatches: false } });
+assert.deepEqual(Array.from(initialModule.props.villages), ["10", "11"]);
+assert.deepEqual(Array.from(transferredModule.props.villages), [], "old site rows stay hidden until a matching cache is downloaded");
+assert.notEqual(initialModule.props.key, transferredModule.props.key, "site changes remount pending browse/detail requests");
+
 function render() {
   index = 0; effects = [];
   const tree = context.browser({ villages: ["10", "11"] });

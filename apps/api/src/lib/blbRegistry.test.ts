@@ -36,6 +36,23 @@ const header = [
   "migration_reason",
 ].join(",");
 
+test("site-aware uploads accept dated snapshots and reject contradictory CSV site ownership", () => {
+  const row = "SAME-ID,01,Village,01,PHC,Person,25,2,25,01,01,Resident,L,,,";
+  const scoped = parseHdssRegistryCsv(`${header},site_id\n${row},4`, "2026-12-05", 4);
+  assert.equal(scoped.rows.length, 1);
+  assert.equal(scoped.rows[0].source_age_as_of, "2026-12-05");
+  assert.equal(scoped.rows[0].hh_list_no, "0025");
+  assert.deepEqual(parseHdssRegistryCsv(`${header},site_id\n${row},2`, "2026-12-05", 4).issues,
+    [{ line: 2, code: "invalid_site", column: "site_id" }]);
+  for (const site_id of [1, 4, 99]) {
+    const cursor = { site_id, uid: "SAME-ID", generation: "v2", scope_hash: "a".repeat(64) };
+    assert.deepEqual(decodeHdssRegistryCursor(encodeHdssRegistryCursor(cursor)), cursor);
+  }
+  for (const site_id of [0, -1, 1.2, "2"]) {
+    assert.equal(decodeHdssRegistryCursor(Buffer.from(JSON.stringify({site_id, uid:"id",generation:"g",scope_hash:"a".repeat(64)})).toString("base64url")), null);
+  }
+});
+
 test("pads only short numeric HDSS houses and retains source identity fields", () => {
   const houses = ["1", "25", "123", "0001", "12345", "123456", "0011a", "A", "0.0595", " 25 ", " 0004 "];
   const expected = ["0001", "0025", "0123", "0001", "12345", "123456", "0011a", "A", "0.0595", "0025", " 0004 "];

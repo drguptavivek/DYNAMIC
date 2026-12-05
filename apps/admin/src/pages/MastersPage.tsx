@@ -73,7 +73,7 @@ interface MappingImportUpload {
 
 export default function MastersPage() {
   const { user } = useAuth();
-  const isCentralAdmin = user?.role === "central_admin";
+  const canUploadHdss = !!user && ["central_admin", "site_data_manager", "site_research_scientist"].includes(user.role);
   const [activeTab, setActiveTab] = useState<"sites" | "localities" | "mapping" | "hdss">("sites");
   const [sites, setSites] = useState<Site[]>([]);
   const [localities, setLocalities] = useState<Locality[]>([]);
@@ -208,12 +208,12 @@ export default function MastersPage() {
         >
           Add Households
         </button>
-        {isCentralAdmin && (
+        {canUploadHdss && (
           <button
             className={`${styles.tab} ${activeTab === "hdss" ? styles.active : ""}`}
             onClick={() => setActiveTab("hdss")}
           >
-            Ballabgarh HDSS
+            HDSS registry
           </button>
         )}
       </div>
@@ -249,7 +249,7 @@ export default function MastersPage() {
             }}
           />
         )}
-        {isCentralAdmin && activeTab === "hdss" && <HdssRegistryUploadTab />}
+        {canUploadHdss && activeTab === "hdss" && <HdssRegistryUploadTab sites={sites} />}
       </div>
     </div>
   );

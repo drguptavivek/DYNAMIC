@@ -1,5 +1,5 @@
 /**
- * Ballabgarh registry lookup logic for the BHQ household member roster.
+ * HDSS registry lookup logic for the BHQ household member roster.
  *
  * Pure helpers only: storage access lives in
  * modules/households/blbRegistryRepository.js and renderer wiring lives in
@@ -56,7 +56,8 @@ export function isBhqRegistryRoster(question) {
 }
 
 export function isBhqRegistrySite(survey) {
-  return Number(survey?.getValue?.("hhq_site_id")) === 2;
+  const siteId = Number(survey?.getValue?.("hhq_site_id"));
+  return Number.isInteger(siteId) && siteId > 0;
 }
 
 function setPanelValue(panel, name, value) {

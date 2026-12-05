@@ -3,7 +3,8 @@ import { ActivityIndicator, BackHandler, FlatList, Pressable, StyleSheet, Text, 
 import { useFocusEffect } from "expo-router";
 
 import { decodeRegistrySex } from "../../components/forms/renderers/bhqRegistryLookup.js";
-import { getSelectedBlbRegistryVillages } from "./blbRegistryScope.js";
+import { getBlbRegistryScopeFingerprint, getSelectedBlbRegistryVillages } from "./blbRegistryScope.js";
+import { getAssignedBlbRegistryVillages } from "../sync/syncService.js";
 import { countBlbRegistryHouseholds, listBlbRegistryHouseholds, listBlbRegistryHouseholdMembers } from "./blbRegistryRepository.js";
 
 const PAGE_SIZE = 50;
@@ -38,9 +39,10 @@ function LoadState({ loading, error, onRetry, emptyMessage }) {
 }
 
 export function HdssListModule({ user, selectedLocalityCode }) {
-  const villages = getSelectedBlbRegistryVillages(user, selectedLocalityCode);
+  const cachedVillages = getAssignedBlbRegistryVillages(user);
+  const villages = getSelectedBlbRegistryVillages(user, selectedLocalityCode).filter((code) => cachedVillages.includes(code));
   // Remount before rendering records after an account or locality-scope change.
-  const scopeKey = JSON.stringify([user?.id || user?.user_id || user?.username, user?.role, villages]);
+  const scopeKey = JSON.stringify([user?.id || user?.user_id || user?.username, user?.role, getBlbRegistryScopeFingerprint(user), villages]);
   return <HdssBrowser key={scopeKey} villages={villages} />;
 }
 
@@ -90,7 +92,7 @@ function HdssBrowser({ villages }) {
 
   if (!villages.length) {
     return <View style={styles.container}><Text style={styles.secondary}>
-      HDSS records are available only for your assigned Ballabhgarh villages. Select an assigned Ballabhgarh locality in the menu.
+      HDSS records are available after Sync Now for your assigned site and villages. Select an assigned locality in the menu.
     </Text></View>;
   }
 

@@ -20,10 +20,12 @@ test("HDSS registry scope matches assigned villages without locality wildcard ex
     throw error;
   }
   const sqlite = new DatabaseSync(":memory:");
-  sqlite.exec("CREATE TABLE blb_registry_individuals (village_code TEXT)");
+  sqlite.exec("CREATE TABLE blb_registry_individuals (site_id INTEGER, village_code TEXT)");
   const villages = [...villageMapping.villageCodes, "02", "99"].sort();
-  const insert = sqlite.prepare("INSERT INTO blb_registry_individuals VALUES (?)");
-  villages.forEach((village) => insert.run(village));
+  const insert = sqlite.prepare("INSERT INTO blb_registry_individuals VALUES (?, ?)");
+  villages.forEach((village) => insert.run(2, village));
+  insert.run(1, "02");
+  insert.run(99, "02");
   const originalSelect = db.select;
   let assignments: { site_id: number; locality_code: string; active_from: string | null; active_to: string | null }[] = [];
   (db as any).select = () => ({ from: (table: unknown) => { const query = { innerJoin: () => query, where: async () => {
@@ -51,9 +53,11 @@ test("HDSS registry scope matches assigned villages without locality wildcard ex
       assert.ok(householdScope);
       assert.equal(dialect.sqlToQuery(householdScope).sql, "false");
     });
-    await t.test("Bareilly and zero, expired, or future assignments have no access", async () => {
+    await t.test("every site uses its own village rows; zero, expired, or future assignments have no access", async () => {
       assign(1, "02");
-      assert.deepEqual(await visible({ ...worker, site_id: 1 }), []);
+      assert.deepEqual(await visible({ ...worker, site_id: 1 }), ["02"]);
+      assign(99, "02");
+      assert.deepEqual(await visible({ ...worker, site_id: 99 }), ["02"], "New sites are not hardcoded");
       assignments = [];
       assert.deepEqual(await visible(), []);
       assign(2, "02");
