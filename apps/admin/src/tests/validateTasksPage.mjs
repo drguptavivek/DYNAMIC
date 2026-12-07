@@ -36,20 +36,20 @@ assert.deepEqual(options('Form type').slice(1).map(n=>n.props.value),['HHQ','WQ'
 await resolve([row],101);assert.ok(text(tree).includes('BWQ'));button('Next').props.onClick();render();assert.equal(params().get('page'),'2');await resolve([row],101);
 change('Study site','2');assert.equal(params().get('page'),'1');assert.equal(params().get('site_id'),'2');assert.ok(text(field('Village or locality')).includes('Naryala'));assert.ok(!text(field('Village or locality')).includes('Other sixty'));
 change('Village or locality','2:60');assert.equal(params().get('locality_code'),'60');change('Form type','WQ');assert.equal(params().get('form_code'),'WQ');assert.equal(params().get('task_type'),null);
-field('Status planned').props.onChange();render();field('Status in_progress').props.onChange();render();assert.equal(params().get('status'),'planned,in_progress');change('Overdue only',true);assert.equal(params().get('overdue'),'true');
+assert.ok(!nodes(tree).some(n=>n.type==='input'&&n.props.type==='checkbox'));assert.equal(params().get('status'),null);assert.equal(params().get('overdue'),null);
 assert.equal(params().get('site_id'),'2');assert.equal(params().get('locality_code'),'60');assert.equal(params().get('form_code'),'WQ');
-await resolve([row],101);assert.ok(text(tree).includes('woman-1')||text(tree).includes('2-60-0001-01'),'planned overdue rows returned by API must remain visible');
+await resolve([row],101);assert.ok(text(tree).includes('woman-1')||text(tree).includes('2-60-0001-01'),'returned rows must remain visible');
 change('Form type','PEF');const old=last();change('Form type','UF');await resolve([{...row,task_id:'latest',household_id:'LATEST'}]);old.resolve({data:[{...row,household_id:'STALE'}],meta:{total:1}});await flush();assert.ok(!text(tree).includes('STALE'));assert.ok(text(tree).includes('LATEST'));
 change('Form type','PFF');const oldError=last();change('Form type','POF');await resolve([row]);oldError.reject(new Error('Stale error'));await flush();assert.ok(!text(tree).includes('Stale error'));
 change('Study site','3');assert.equal(params().get('locality_code'),null);assert.equal(field('Village or locality').props.value,'');change('Study site','');change('Village or locality','3:60');assert.equal(params().get('site_id'),'3');assert.equal(params().get('locality_code'),'60');assert.equal(field('Study site').props.value,'3');
-for(const status of ['planned','due','urgent','in_progress','overdue','completed','completed_on_time','completed_late','missed','cancelled','superseded','closed','closed_final_reason','disabled'])assert.ok(field(`Status ${status}`));
 change('Study site','2');await resolve([row],101);
-for(const [label,value] of [['Village or locality','2:60'],['Form type','PFF'],['Overdue only',false]]){
+for(const [label,value] of [['Village or locality','2:60'],['Form type','PFF']]){
  button('Next').props.onClick();render();assert.equal(params().get('page'),'2');await resolve([row],101);change(label,value);assert.equal(params().get('page'),'1',`${label} resets pagination`);await resolve([row],101);
 }
-button('Next').props.onClick();render();await resolve([row],101);field('Status completed').props.onChange();render();assert.equal(params().get('page'),'1');await resolve([row],101);
-change('Study site','');change('Village or locality','');change('Form type','');for(const status of ['planned','in_progress','completed']){field(`Status ${status}`).props.onChange();render();}
+change('Study site','');change('Village or locality','');change('Form type','');
 for(const key of ['site_id','locality_code','form_code','status','overdue'])assert.equal(params().get(key),null,`${key} clears`);await resolve();assert.ok(text(tree).includes('No tasks found'));
 change('Form type','PEF');last().reject(new Error('List unavailable'));await flush();assert.ok(nodes(tree).some(n=>n.props.role==='alert'&&text(n).includes('List unavailable')));assert.ok(text(tree).includes('Count unavailable'));assert.ok(!text(tree).includes('No tasks found'));assert.equal(button('Next').props.disabled,true);
 user={user_id:'manager',role:'site_data_manager',site_id:2};dirty=true;render();await resolveMasters();assert.deepEqual(options('Study site').map(n=>String(n.props.value)),['','2']);assert.equal(field('Study site').props.value,'2');assert.ok(!text(field('Village or locality')).includes('Other sixty'));await resolve([row]);
-console.log('Tasks UI: configured sites/villages, form codes, stored statuses, server overdue rows, combined filters, pagination, clear, scope, errors and stale responses passed.');
+for(const request of requests){const query=new URL(request.path,'https://test.invalid').searchParams;assert.equal(query.get('status'),null);assert.equal(query.get('overdue'),null);}
+assert.ok(!nodes(tree).some(n=>n.type==='input'&&n.props.type==='checkbox'));
+console.log('Tasks UI: configured site/village/form dropdowns, no checkbox/status/overdue filters, pagination, clear, scope, errors and stale responses passed.');

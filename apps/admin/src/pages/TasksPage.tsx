@@ -31,7 +31,6 @@ interface TaskAttempt {
 
 const TASK_TYPES = ["HHQ", "WQ", "HRF", "PEF", "UF", "PFF", "POF", "BAF", "SBF", "NFF", "CDF", "PSF"];
 const formLabel = (code: string) => code === "HHQ" ? "BHQ" : code === "WQ" ? "BWQ" : code;
-const STATUSES = ["planned", "due", "urgent", "in_progress", "overdue", "completed", "completed_on_time", "completed_late", "missed", "cancelled", "superseded", "closed", "closed_final_reason", "disabled"] as const;
 const PER_PAGE = 50;
 
 export default function TasksPage() {
@@ -46,8 +45,6 @@ export default function TasksPage() {
   const [siteFilter, setSiteFilter] = useState("");
   const [localityFilter, setLocalityFilter] = useState("");
   const [taskTypeFilter, setTaskTypeFilter] = useState("");
-  const [statusFilter, setStatusFilter] = useState<string[]>([]);
-  const [overdueOnly, setOverdueOnly] = useState(false);
   const [selectedTask, setSelectedTask] = useState<Task | null>(null);
   const [attempts, setAttempts] = useState<TaskAttempt[]>([]);
   const [loading, setLoading] = useState(false);
@@ -84,8 +81,6 @@ export default function TasksPage() {
     if (taskTypeFilter) params.set("form_code", taskTypeFilter);
     if (siteFilter) params.set("site_id", siteFilter);
     if (localityFilter) params.set("locality_code", localityFilter);
-    if (statusFilter.length) params.set("status", statusFilter.join(","));
-    if (overdueOnly) params.set("overdue", "true");
     api.getPage<Task[]>(`/tasks?${params.toString()}`)
       .then(result => { if (!cancelled) { setTasks(result.data); setTotal(result.meta.total); } })
       .catch(err => {
@@ -95,7 +90,7 @@ export default function TasksPage() {
         setError(err instanceof Error ? err.message : "Failed to load tasks");
       }).finally(() => { if (!cancelled) setListLoading(false); });
     return () => { cancelled = true; };
-  }, [page, siteFilter, localityFilter, taskTypeFilter, statusFilter, overdueOnly, user?.user_id, user?.role, user?.site_id]);
+  }, [page, siteFilter, localityFilter, taskTypeFilter, user?.user_id, user?.role, user?.site_id]);
 
   async function handleViewTask(task: Task) {
     setSelectedTask(task);
@@ -106,13 +101,6 @@ export default function TasksPage() {
     } finally {
       setLoading(false);
     }
-  }
-
-  function toggleStatusFilter(status: string) {
-    setPage(1);
-    setStatusFilter((prev) =>
-      prev.includes(status) ? prev.filter((s) => s !== status) : [...prev, status],
-    );
   }
 
   const getStatusBadgeClass = (status: string) => {
@@ -169,30 +157,6 @@ export default function TasksPage() {
           ))}
         </select>
 
-        <div className={styles.statusFilter}>
-          <label>Status:</label>
-          {STATUSES.map((status) => (
-            <label key={status} className={styles.checkboxLabel}>
-              <input
-                type="checkbox"
-                aria-label={`Status ${status}`}
-                checked={statusFilter.includes(status)}
-                onChange={() => toggleStatusFilter(status)}
-              />
-              {status.replace(/_/g, " ")}
-            </label>
-          ))}
-        </div>
-
-        <label className={styles.checkboxLabel}>
-          <input
-            type="checkbox"
-            aria-label="Overdue only"
-            checked={overdueOnly}
-            onChange={(e) => { setOverdueOnly(e.target.checked); setPage(1); }}
-          />
-          Overdue Only
-        </label>
       </div>
 
       <div className={styles.pagination}>

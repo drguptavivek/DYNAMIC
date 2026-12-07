@@ -41,31 +41,6 @@
   box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.1);
 }
 
-.statusFilter {
-  display: flex;
-  gap: 1rem;
-  align-items: center;
-  flex-wrap: wrap;
-}
-
-.statusFilter label {
-  font-weight: 500;
-  color: #333;
-}
-
-.checkboxLabel {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  font-size: 0.875rem;
-  cursor: pointer;
-  white-space: nowrap;
-}
-
-.checkboxLabel input {
-  cursor: pointer;
-}
-
 .empty {
   text-align: center;
   padding: 3rem 1rem;
