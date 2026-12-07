@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api } from "../lib/api";
+import { useAuth } from "../lib/auth-context";
 
 interface Site { site_id: number; site_code: string; site_name: string }
 interface Locality { site_id: number; locality_code: string; locality_name: string }
@@ -28,24 +29,19 @@ interface TaskAttempt {
   failed_reason?: string;
 }
 
-const TASK_TYPES = [
-  "HHQ",
-  "WQ",
-  "PEF",
-  "PFF",
-  "HRF",
-  "NFF",
-  "VA",
-  "CHF",
-  "DEF",
-  "FFF",
-  "OEF",
-  "EEF",
-];
-
-const STATUSES = ["pending", "in_progress", "completed", "overdue", "closed"] as const;
+const TASK_TYPES = ["HHQ", "WQ", "HRF", "PEF", "UF", "PFF", "POF", "BAF", "SBF", "NFF", "CDF", "PSF"];
+const formLabel = (code: string) => code === "HHQ" ? "BHQ" : code === "WQ" ? "BWQ" : code;
+const STATUSES = ["planned", "due", "urgent", "in_progress", "overdue", "completed", "completed_on_time", "completed_late", "missed", "cancelled", "superseded", "closed", "closed_final_reason", "disabled"] as const;
+const PER_PAGE = 50;
 
 export default function TasksPage() {
+  const { user } = useAuth();
+  const [page, setPage] = useState(1);
+  const [total, setTotal] = useState(0);
+  const [listLoading, setListLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [mastersLoading, setMastersLoading] = useState(true);
+  const [mastersError, setMastersError] = useState("");
   const [tasks, setTasks] = useState<Task[]>([]);
   const [siteFilter, setSiteFilter] = useState("");
   const [localityFilter, setLocalityFilter] = useState("");
@@ -59,31 +55,47 @@ export default function TasksPage() {
   const [localities, setLocalities] = useState<Locality[]>([]);
 
   useEffect(() => {
+    let cancelled = false;
+    setMastersLoading(true);
+    setMastersError("");
+    setSites([]);
+    setLocalities([]);
+    setSiteFilter("");
+    setLocalityFilter("");
+    setPage(1);
+    const allSites = user && ["central_admin", "central_data_manager", "us_collaborator"].includes(user.role);
     Promise.all([api.get<Site[]>("/masters/sites"), api.get<Locality[]>("/masters/localities")])
-      .then(([siteRows, localityRows]) => { setSites(siteRows); setLocalities(localityRows); })
-      .catch(() => { setSites([]); setLocalities([]); });
-  }, []);
+      .then(([siteRows, localityRows]) => {
+        if (cancelled) return;
+        setSites(allSites ? siteRows : siteRows.filter(site => site.site_id === user?.site_id));
+        setLocalities(allSites ? localityRows : localityRows.filter(locality => locality.site_id === user?.site_id));
+        if (!allSites && user?.site_id) setSiteFilter(String(user.site_id));
+      }).catch(err => {
+        if (!cancelled) setMastersError(err instanceof Error ? err.message : "Failed to load site and locality filters");
+      }).finally(() => { if (!cancelled) setMastersLoading(false); });
+    return () => { cancelled = true; };
+  }, [user?.user_id, user?.role, user?.site_id]);
 
   useEffect(() => {
-    const params = new URLSearchParams({ page: "1", per_page: "500" });
-    if (taskTypeFilter) params.set("task_type", taskTypeFilter);
+    let cancelled = false;
+    setListLoading(true);
+    setError("");
+    const params = new URLSearchParams({ page: String(page), per_page: String(PER_PAGE) });
+    if (taskTypeFilter) params.set("form_code", taskTypeFilter);
     if (siteFilter) params.set("site_id", siteFilter);
     if (localityFilter) params.set("locality_code", localityFilter);
     if (statusFilter.length) params.set("status", statusFilter.join(","));
     if (overdueOnly) params.set("overdue", "true");
     api.getPage<Task[]>(`/tasks?${params.toString()}`)
-      .then((result) => setTasks(result.data))
-      .catch(() => setTasks([]));
-  }, [siteFilter, localityFilter, taskTypeFilter, statusFilter, overdueOnly]);
-
-  const filtered = tasks.filter((task) => {
-    if (siteFilter && String((task as Task & { site_id?: number }).site_id ?? "") !== siteFilter) return false;
-    if (localityFilter && (task as Task & { locality_code?: string }).locality_code !== localityFilter) return false;
-    if (taskTypeFilter && task.task_type !== taskTypeFilter) return false;
-    if (statusFilter.length > 0 && !statusFilter.includes(task.status)) return false;
-    if (overdueOnly && task.status !== "overdue") return false;
-    return true;
-  });
+      .then(result => { if (!cancelled) { setTasks(result.data); setTotal(result.meta.total); } })
+      .catch(err => {
+        if (cancelled) return;
+        setTasks([]);
+        setTotal(0);
+        setError(err instanceof Error ? err.message : "Failed to load tasks");
+      }).finally(() => { if (!cancelled) setListLoading(false); });
+    return () => { cancelled = true; };
+  }, [page, siteFilter, localityFilter, taskTypeFilter, statusFilter, overdueOnly, user?.user_id, user?.role, user?.site_id]);
 
   async function handleViewTask(task: Task) {
     setSelectedTask(task);
@@ -97,6 +109,7 @@ export default function TasksPage() {
   }
 
   function toggleStatusFilter(status: string) {
+    setPage(1);
     setStatusFilter((prev) =>
       prev.includes(status) ? prev.filter((s) => s !== status) : [...prev, status],
     );
@@ -109,37 +122,49 @@ export default function TasksPage() {
   return (
     <div className={styles.container}>
       <h1>Tasks</h1>
+      {error && <div role="alert" className={styles.error}>{error}</div>}
+      {mastersError && <div role="alert" className={styles.error}>{mastersError}</div>}
 
       <div className={styles.filters}>
         <select
+          aria-label="Study site"
           value={siteFilter}
-          onChange={(e) => { setSiteFilter(e.target.value); setLocalityFilter(""); }}
+          disabled={mastersLoading || !!mastersError}
+          onChange={(e) => { setSiteFilter(e.target.value); setLocalityFilter(""); setPage(1); }}
           className={styles.filterSelect}
         >
           <option value="">All Sites</option>
-          {sites.map((site) => <option key={site.site_id} value={site.site_id}>{site.site_code} - {site.site_name}</option>)}
+          {sites.map((site) => <option key={site.site_id} value={site.site_id}>{site.site_name}</option>)}
         </select>
 
         <select
-          value={localityFilter}
-          onChange={(e) => setLocalityFilter(e.target.value)}
+          aria-label="Village or locality"
+          value={localityFilter ? `${siteFilter}:${localityFilter}` : ""}
+          disabled={mastersLoading || !!mastersError}
+          onChange={(e) => {
+            const [siteId, code] = e.target.value.split(":");
+            if (code) setSiteFilter(siteId);
+            setLocalityFilter(code || "");
+            setPage(1);
+          }}
           className={styles.filterSelect}
         >
           <option value="">All Localities</option>
           {localities.filter((locality) => !siteFilter || String(locality.site_id) === siteFilter).map((locality) => (
-            <option key={`${locality.site_id}-${locality.locality_code}`} value={locality.locality_code}>{locality.locality_code} - {locality.locality_name}</option>
+            <option key={`${locality.site_id}-${locality.locality_code}`} value={`${locality.site_id}:${locality.locality_code}`}>{locality.locality_code} - {locality.locality_name}{!siteFilter ? ` (${sites.find(site => site.site_id === locality.site_id)?.site_name || locality.site_id})` : ""}</option>
           ))}
         </select>
 
         <select
+          aria-label="Form type"
           value={taskTypeFilter}
-          onChange={(e) => setTaskTypeFilter(e.target.value)}
+          onChange={(e) => { setTaskTypeFilter(e.target.value); setPage(1); }}
           className={styles.filterSelect}
         >
-          <option value="">All Task Types</option>
+          <option value="">All Form Types</option>
           {TASK_TYPES.map((type) => (
             <option key={type} value={type}>
-              {type}
+              {formLabel(type)}
             </option>
           ))}
         </select>
@@ -150,10 +175,11 @@ export default function TasksPage() {
             <label key={status} className={styles.checkboxLabel}>
               <input
                 type="checkbox"
+                aria-label={`Status ${status}`}
                 checked={statusFilter.includes(status)}
                 onChange={() => toggleStatusFilter(status)}
               />
-              {status}
+              {status.replace(/_/g, " ")}
             </label>
           ))}
         </div>
@@ -161,14 +187,27 @@ export default function TasksPage() {
         <label className={styles.checkboxLabel}>
           <input
             type="checkbox"
+            aria-label="Overdue only"
             checked={overdueOnly}
-            onChange={(e) => setOverdueOnly(e.target.checked)}
+            onChange={(e) => { setOverdueOnly(e.target.checked); setPage(1); }}
           />
           Overdue Only
         </label>
       </div>
 
-      {tasks.length === 0 ? (
+      <div className={styles.pagination}>
+        <span>{listLoading ? "Loading tasks..." : error ? "Count unavailable" : `${total} tasks`}</span>
+        <div className={styles.paginationActions}>
+          <button className={styles.secondaryBtn} disabled={listLoading || !!error || page <= 1} onClick={() => setPage(current => Math.max(1, current - 1))}>Previous</button>
+          <span>Page {page} of {Math.max(1, Math.ceil(total / PER_PAGE))}</span>
+          <button className={styles.secondaryBtn} disabled={listLoading || !!error || page >= Math.ceil(total / PER_PAGE)} onClick={() => setPage(current => current + 1)}>Next</button>
+        </div>
+      </div>
+      {listLoading ? (
+        <div className={styles.empty}>Loading tasks...</div>
+      ) : error ? (
+        <div className={styles.empty}>Unable to load tasks. Change a filter or reload to try again.</div>
+      ) : tasks.length === 0 ? (
         <div className={styles.empty}>No tasks found</div>
       ) : (
         <div className={styles.tableContainer}>
@@ -186,10 +225,10 @@ export default function TasksPage() {
               </tr>
             </thead>
             <tbody>
-              {filtered.map((task) => (
+              {tasks.map((task) => (
                 <tr key={task.task_id}>
-                  <td>{task.household_id || task.subject_id} / {task.form_code || task.task_type}</td>
-                  <td>{task.task_type}</td>
+                  <td>{task.household_id || task.subject_id} / {formLabel(task.form_code || task.task_type)}</td>
+                  <td>{formLabel(task.form_code || task.task_type)}</td>
                   <td>{task.protocol_visit_label || "—"}</td>
                   <td>{task.target_date || "—"}</td>
                   <td>{task.deadline_date || task.deadline || "—"}</td>

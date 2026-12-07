@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api } from "../lib/api";
+import { useAuth } from "../lib/auth-context";
 import {
   formatHouseholdMemberStatus,
   formatHouseholdRelationship,
@@ -10,7 +11,7 @@ interface Household {
   household_id: string;
   household_head_name?: string;
   contact_mobile?: string;
-  cohort_status?: "enrolled" | "empty_at_baseline" | "refused" | "not_found" | "listed";
+  cohort_status?: string;
   baseline_completed_date?: string;
   site_id?: number;
   locality_code?: string;
@@ -46,10 +47,17 @@ interface Task {
   target_date?: string;
 }
 
-const COHORT_STATUSES = ["listed", "enrolled", "empty_at_baseline", "refused", "not_found"] as const;
+interface Site { site_id: number; site_name: string; }
+interface Locality { site_id: number; locality_code: string; locality_name: string; }
+const COHORT_STATUSES = ["listed", "enrolled", "active", "empty_at_baseline", "refused", "not_found", "excluded", "closed"] as const;
 const PER_PAGE = 50;
 
 export default function HouseholdsPage() {
+  const { user } = useAuth();
+  const [sites, setSites] = useState<Site[]>([]);
+  const [localities, setLocalities] = useState<Locality[]>([]);
+  const [mastersLoading, setMastersLoading] = useState(true);
+  const [mastersError, setMastersError] = useState("");
   const [households, setHouseholds] = useState<Household[]>([]);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
@@ -65,37 +73,58 @@ export default function HouseholdsPage() {
   const [error, setError] = useState("");
 
   useEffect(() => {
+    let cancelled = false;
+    setMastersLoading(true);
+    setMastersError("");
+    setSites([]);
+    setLocalities([]);
+    setSiteFilter("");
+    setLocalityFilter("");
     setPage(1);
-  }, [siteFilter, localityFilter, cohortFilter, search]);
+    const allSites = user && ["central_admin", "central_data_manager", "us_collaborator"].includes(user.role);
+    Promise.all([api.get<Site[]>("/masters/sites"), api.get<Locality[]>("/masters/localities")])
+      .then(([siteRows, localityRows]) => {
+        if (cancelled) return;
+        setSites(allSites ? siteRows : siteRows.filter(site => site.site_id === user?.site_id));
+        setLocalities(allSites ? localityRows : localityRows.filter(locality => locality.site_id === user?.site_id));
+        if (!allSites && user?.site_id) setSiteFilter(String(user.site_id));
+      }).catch(err => {
+        if (!cancelled) setMastersError(err instanceof Error ? err.message : "Failed to load site and locality filters");
+      }).finally(() => { if (!cancelled) setMastersLoading(false); });
+    return () => { cancelled = true; };
+  }, [user?.user_id, user?.role, user?.site_id]);
 
   useEffect(() => {
-    loadHouseholds();
-  }, [page, siteFilter, localityFilter, cohortFilter, search]);
+    let cancelled = false;
+    async function loadHouseholds() {
+      setListLoading(true);
+      setError("");
+      try {
+        const params = new URLSearchParams({
+          page: String(page),
+          per_page: String(PER_PAGE),
+        });
+        if (siteFilter) params.set("site_id", siteFilter);
+        if (localityFilter) params.set("locality_code", localityFilter);
+        if (cohortFilter) params.set("cohort_status", cohortFilter);
+        if (search.trim()) params.set("search", search.trim());
 
-  async function loadHouseholds() {
-    setListLoading(true);
-    setError("");
-    try {
-      const params = new URLSearchParams({
-        page: String(page),
-        per_page: String(PER_PAGE),
-      });
-      if (siteFilter) params.set("site_id", siteFilter);
-      if (localityFilter) params.set("locality_code", localityFilter);
-      if (cohortFilter) params.set("cohort_status", cohortFilter);
-      if (search) params.set("search", search);
-
-      const result = await api.getPage<Household[]>(`/households?${params.toString()}`);
-      setHouseholds(result.data);
-      setTotal(result.meta.total);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load households");
-      setHouseholds([]);
-      setTotal(0);
-    } finally {
-      setListLoading(false);
+        const result = await api.getPage<Household[]>(`/households?${params.toString()}`);
+        if (cancelled) return;
+        setHouseholds(result.data);
+        setTotal(result.meta.total);
+      } catch (err) {
+        if (cancelled) return;
+        setError(err instanceof Error ? err.message : "Failed to load households");
+        setHouseholds([]);
+        setTotal(0);
+      } finally {
+        if (!cancelled) setListLoading(false);
+      }
     }
-  }
+    void loadHouseholds();
+    return () => { cancelled = true; };
+  }, [page, siteFilter, localityFilter, cohortFilter, search, user?.user_id, user?.role, user?.site_id]);
 
   async function handleViewHousehold(household: Household) {
     setSelectedHousehold(household);
@@ -122,43 +151,55 @@ export default function HouseholdsPage() {
   return (
     <div className={styles.container}>
       <h1>Households</h1>
-      {error && <div className={styles.error}>{error}</div>}
+      {error && <div role="alert" className={styles.error}>{error}</div>}
+      {mastersError && <div role="alert" className={styles.error}>{mastersError}</div>}
 
       <div className={styles.filters}>
         <input
           type="text"
+          aria-label="Search households"
           placeholder="Search household ID or head name..."
           value={search}
-          onChange={(e) => setSearch(e.target.value)}
+          onChange={(e) => { setSearch(e.target.value); setPage(1); }}
           className={styles.searchInput}
         />
         <select
+          aria-label="Study site"
           value={siteFilter}
-          onChange={(e) => setSiteFilter(e.target.value)}
+          disabled={mastersLoading || !!mastersError}
+          onChange={(e) => { setSiteFilter(e.target.value); setLocalityFilter(""); setPage(1); }}
           className={styles.filterSelect}
         >
           <option value="">All Sites</option>
-          {[1, 2, 3, 4].map((siteId) => (
-            <option key={siteId} value={siteId}>
-              Site {siteId}
+          {sites.map(site => (
+            <option key={site.site_id} value={site.site_id}>
+              {site.site_name}
             </option>
           ))}
         </select>
         <select
-          value={localityFilter}
-          onChange={(e) => setLocalityFilter(e.target.value)}
+          aria-label="Village or locality"
+          value={localityFilter ? `${siteFilter}:${localityFilter}` : ""}
+          disabled={mastersLoading || !!mastersError}
+          onChange={(e) => {
+            const [siteId, code] = e.target.value.split(":");
+            if (code) setSiteFilter(siteId);
+            setLocalityFilter(code || "");
+            setPage(1);
+          }}
           className={styles.filterSelect}
         >
           <option value="">All Localities</option>
-          {["01", "02", "03", "04"].map((code) => (
-            <option key={code} value={code}>
-              {code}
+          {localities.filter(locality => !siteFilter || String(locality.site_id) === siteFilter).map(locality => (
+            <option key={`${locality.site_id}:${locality.locality_code}`} value={`${locality.site_id}:${locality.locality_code}`}>
+              {locality.locality_code} - {locality.locality_name}{!siteFilter ? ` (${sites.find(site => site.site_id === locality.site_id)?.site_name || locality.site_id})` : ""}
             </option>
           ))}
         </select>
         <select
+          aria-label="Household status"
           value={cohortFilter}
-          onChange={(e) => setCohortFilter(e.target.value)}
+          onChange={(e) => { setCohortFilter(e.target.value); setPage(1); }}
           className={styles.filterSelect}
         >
           <option value="">All Statuses</option>
@@ -183,7 +224,7 @@ export default function HouseholdsPage() {
             <div className={styles.paginationActions}>
               <button
                 className={styles.secondaryBtn}
-                disabled={page <= 1}
+                disabled={listLoading || page <= 1}
                 onClick={() => setPage((current) => Math.max(1, current - 1))}
               >
                 Previous
@@ -191,7 +232,7 @@ export default function HouseholdsPage() {
               <span>{`Page ${page} of ${totalPages}`}</span>
               <button
                 className={styles.secondaryBtn}
-                disabled={page >= totalPages}
+                disabled={listLoading || page >= totalPages}
                 onClick={() => setPage((current) => Math.min(totalPages, current + 1))}
               >
                 Next

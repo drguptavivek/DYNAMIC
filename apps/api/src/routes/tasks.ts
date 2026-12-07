@@ -1,5 +1,5 @@
 import { Router, Request, Response } from "express";
-import { eq, and, ilike, or, desc, lte, not, inArray, sql } from "drizzle-orm";
+import { eq, and, inArray, sql } from "drizzle-orm";
 import { db, schema } from "../db";
 import { requireAuth } from "../middleware/auth";
 import { sendError, sendSuccess } from "../lib/errors";
@@ -18,6 +18,7 @@ router.get("/", requireAuth, async (req: Request, res: Response) => {
       site_id: siteIdStr,
       locality_code,
       task_type: taskType,
+      form_code: formCode,
       status: statusQuery,
       subject_id: subjectId,
       overdue: overdueStr,
@@ -45,6 +46,10 @@ router.get("/", requireAuth, async (req: Request, res: Response) => {
       conditions.push(eq(schema.followUpTasks.task_type, taskType as string));
     }
 
+    if (formCode) {
+      conditions.push(sql`coalesce(${schema.followUpTasks.form_code}, ${schema.followUpTasks.task_type}) = ${String(formCode)}`);
+    }
+
     if (subjectId) {
       conditions.push(eq(schema.followUpTasks.subject_id, subjectId as string));
     }
@@ -61,19 +66,12 @@ router.get("/", requireAuth, async (req: Request, res: Response) => {
 
     // Handle overdue filter
     if (overdueStr === "true") {
-      const today = new Date().toISOString().split("T")[0];
       conditions.push(
         and(
-          lte(schema.followUpTasks.deadline_date, today),
-          not(
-            inArray(schema.followUpTasks.status, [
-              "completed_on_time",
-              "completed_late",
-              "missed",
-              "cancelled",
-              "superseded",
-            ]),
-          ),
+          sql`coalesce(${schema.followUpTasks.deadline_date}, ${schema.followUpTasks.target_date}) < (now() at time zone 'Asia/Kolkata')::date`,
+          inArray(schema.followUpTasks.status, ["planned", "due", "urgent", "overdue", "in_progress"]),
+          sql`coalesce(${schema.followUpTasks.action_state}, 'enabled') <> 'disabled'`,
+          sql`coalesce(${schema.followUpTasks.form_availability}, 'available') <> 'disabled'`,
         )!,
       );
     }
@@ -92,7 +90,7 @@ router.get("/", requireAuth, async (req: Request, res: Response) => {
       .select()
       .from(schema.followUpTasks)
       .where(conditions.length > 0 ? and(...conditions) : undefined)
-      .orderBy(schema.followUpTasks.target_date)
+      .orderBy(schema.followUpTasks.target_date, schema.followUpTasks.task_id)
       .limit(perPage)
       .offset(offset);
 
