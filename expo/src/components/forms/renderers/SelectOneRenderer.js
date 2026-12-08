@@ -1,17 +1,20 @@
 /** Renders one localized choice as an accessible native single-select control. */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { StyleSheet, Text, TextInput, TouchableOpacity, View } from "react-native";
+import { Alert, StyleSheet, Text, TextInput, TouchableOpacity, View } from "react-native";
 
 import { getNativeQuestionChoices, getNativeQuestionValue, setNativeQuestionValue } from "../nativeSurveyModel.js";
 import { QuestionFrame, controlStyles } from "./QuestionFrame.js";
 import { acceptHhqHighestGradeYearEntry } from "./hhqHighestGrade.js";
-import { getNativeFormText } from "../../../lib/nativeFormText.js";
+import { getNativeFormText, NATIVE_FORM_TEXT } from "../../../lib/nativeFormText.js";
+import { showFormAlert } from "../../../lib/nativeFormPopups.js";
 
 export function SelectOneRenderer({ answerData, locale, question, onChange }) {
   const value = getNativeQuestionValue(question, answerData);
   const [selectedValue, setSelectedValue] = useState(value);
   const pendingValueRef = useRef(null);
   const disabled = question?.readOnly === true;
+  const isPsfMaritalStatus = question?.name === "psf_current_marital_status";
+  const showPsfMaritalReminder = isPsfMaritalStatus && [3, 4, 5, 6].includes(Number(selectedValue));
   const usesYearsEntry =
     question?.renderAs === "years_with_special_codes" || question?.renderAs === "days_with_special_codes";
   const allowYearsOverrideSpecialCodes =
@@ -38,13 +41,16 @@ export function SelectOneRenderer({ answerData, locale, question, onChange }) {
       const wrote = setNativeQuestionValue(question, choiceValue);
       if (wrote) {
         question.validate?.();
+        if (isPsfMaritalStatus && [3, 4, 5, 6].includes(Number(choiceValue))) {
+          showFormAlert(question.survey, Alert.alert, "Tracking will be stopped.", "");
+        }
         onChange?.();
         return;
       }
       pendingValueRef.current = null;
       setSelectedValue(getNativeQuestionValue(question, answerData));
     },
-    [answerData, disabled, onChange, question]
+    [answerData, disabled, isPsfMaritalStatus, onChange, question]
   );
 
   const commitYears = useCallback(
@@ -131,6 +137,13 @@ export function SelectOneRenderer({ answerData, locale, question, onChange }) {
           );
         })}
       </View>
+      {showPsfMaritalReminder ? (
+        <View style={styles.psfMaritalWarningBox}>
+          <Text style={styles.psfMaritalWarningText}>
+            {getNativeFormText(question.survey, "psf_marital_status_hrf_reminder", NATIVE_FORM_TEXT.PSF.psf_marital_status_hrf_reminder, locale)}
+          </Text>
+        </View>
+      ) : null}
     </QuestionFrame>
   );
 }
@@ -148,6 +161,8 @@ function clearRequiredValidationError(question) {
 }
 
 const styles = StyleSheet.create({
+  psfMaritalWarningBox: { padding: 10, borderWidth: 1, borderColor: "#f04438", borderRadius: 8, backgroundColor: "#fff1f0" },
+  psfMaritalWarningText: { color: "#b42318", fontSize: 13, lineHeight: 18, fontWeight: "800" },
   yearsRow: {
     alignItems: "center",
     flexDirection: "row",

@@ -23,6 +23,7 @@ export const LMP_TIMING_TEXT = {
 /** Questionnaire content rendered by native widgets outside SurveyJS JSON. */
 export const NATIVE_FORM_TEXT = {
   "PSF": {
+    psf_marital_status_hrf_reminder: "IF THE WOMEN REPORTED DIFFERENT MARITAL STATUS IN BHQ AND BWQ AND REPORTS A DIFFERENT MARITAL STATUS HERE, WE SHOULD CHANGE THE STATUS IN THE HRF FORM AS WELL.",
     popup_psf_answer_conflict_title: {
       default: NATIVE_FORM_POPUP_TEXT.PSF.popup_psf_answer_conflict_title,
       hi: "उत्तरों में विरोधाभास",
