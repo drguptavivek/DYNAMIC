@@ -483,6 +483,8 @@ router.post(
           }
           const contextKey = buildDraftContextKey(req.user!.sub, draft);
           const persist = async (store:typeof db) => {
+          if (draft.task_id) await store.execute(sql`select task_id from follow_up_tasks where task_id = ${String(draft.task_id)} for update`);
+          const [currentTask] = draft.task_id ? await store.select().from(schema.followUpTasks).where(eq(schema.followUpTasks.task_id, String(draft.task_id))).limit(1) : [];
           const matchingQuery = store
             .select()
             .from(schema.questionnaireDrafts)
@@ -496,6 +498,18 @@ router.post(
           const existingByContext = matchingDrafts.find((row) => row.context_key === contextKey);
           const existingById = matchingDrafts.find((row) => row.draft_id === draftId);
           if(existingById && (existingById.user_id!==req.user!.sub || existingById.context_key!==contextKey)) throw new Error("Draft identity belongs to a different workflow context");
+
+          // A stopped PSF pathway must not be revived by a late offline draft backup.
+          if (currentTask?.status === "cancelled" && currentTask.closed_reason?.startsWith("psf_tracking_stopped:")) {
+            await store.delete(schema.questionnaireDrafts).where(and(
+              eq(schema.questionnaireDrafts.user_id, req.user!.sub),
+              eq(schema.questionnaireDrafts.task_id, currentTask.task_id),
+              eq(schema.questionnaireDrafts.draft_status, "active"),
+              sql`${schema.questionnaireDrafts.submitted_form_response_id} is null`,
+            ));
+            synced += 1;
+            return;
+          }
 
           // A previous client version could create a second draft_id for the
           // same workflow context. Keep the context-key row as canonical and
@@ -514,7 +528,6 @@ router.post(
             synced += 1;
             return;
           }
-          const [currentTask] = draft.task_id ? await store.select().from(schema.followUpTasks).where(eq(schema.followUpTasks.task_id, String(draft.task_id))).limit(1) : [];
           const withdrawnTask = currentTask && ["superseded", "cancelled", "closed"].includes(currentTask.status || "") &&
             ["member_workflow_correction", "bhq_form_correction", "clinical_form_correction"].includes(currentTask.closed_reason || "");
           if (existing && !withdrawnTask && existing.client_updated_at >= clientUpdatedAt) {

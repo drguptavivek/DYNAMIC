@@ -34,6 +34,7 @@ function handlers(file, names, bindings) {
   visit(parse(source, { sourceType: "module", plugins: ["jsx"] }));
   assert.equal(found.size, names.length);
   const context = { ...navigation, findFirstNativeValidationQuestion,
+    blockPsfAnswerConflict: () => false,
     isPostSubmitCorrection: false, correctionSavingRef: { current: false },
     finalConfirmationPendingRef: { current: false }, hasPreviewedRef: { current: true },
     previewSignatureRef: { current: "reviewed" }, getDataSignature: () => "reviewed",

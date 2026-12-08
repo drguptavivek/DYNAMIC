@@ -27,6 +27,7 @@ export const NativeSurveyRenderer = forwardRef(function NativeSurveyRenderer({
   pageFooter,
   onCompleteRequested,
   onNextRequested,
+  onBeforeNext,
   onPreviewRequested,
   onSaveDraft,
   sectionDrawerOpen,
@@ -330,6 +331,7 @@ export const NativeSurveyRenderer = forwardRef(function NativeSurveyRenderer({
   }
 
   async function next() {
+    if (onBeforeNext?.(model)) return;
     if (canMoveToNextQuestion()) {
       const activeQuestion = visibleQuestions[activeQuestionIndex];
       const valid = activeQuestion?.validate?.() !== false;

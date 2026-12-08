@@ -1,4 +1,8 @@
 /** Derives PSF tracking disposition fields without creating workflow tasks. */
+import psfRules from "../../../shared/pregnancySurveillanceRules.cjs";
+import { getNativeFormText } from "./nativeFormText.js";
+
+export const { calculatePsfTrackingDisposition, getPsfAnswerConflict, PSF_ANSWER_CONFLICT_MESSAGE } = psfRules;
 
 export const PSF_ADDRESS_STATUS_FIELD = "psf_same_address_status";
 export const PSF_MARITAL_STATUS_FIELD = "psf_current_marital_status";
@@ -27,36 +31,12 @@ function numberOrNull(value) {
   return Number.isFinite(number) ? number : null;
 }
 
-export function calculatePsfTrackingDisposition(answers = {}) {
-  const addressStatus = numberOrNull(answers[PSF_ADDRESS_STATUS_FIELD]);
-  if (addressStatus === 3) {
-    return { disposition: "stopped", stopReason: "shifted_outside_study_area" };
-  }
-
-  const maritalStatus = numberOrNull(answers[PSF_MARITAL_STATUS_FIELD]);
-  if ([3, 4, 5, 6].includes(maritalStatus)) {
-    return { disposition: "stopped", stopReason: "marital_status" };
-  }
-
-  const sterilizationStatus = numberOrNull(answers[PSF_STERILIZATION_STATUS_FIELD]);
-  if ([1, 2, 3].includes(sterilizationStatus)) {
-    return { disposition: "stopped", stopReason: "sterilized" };
-  }
-
-  const hysterectomyStatus = numberOrNull(answers[PSF_HYSTERECTOMY_STATUS_FIELD]);
-  if (hysterectomyStatus === 1) {
-    return { disposition: "stopped", stopReason: "hysterectomy" };
-  }
-
-  const lmp = numberOrNull(answers[PSF_LMP_FIELD]);
-  if (lmp === 993) {
-    return { disposition: "stopped", stopReason: "hysterectomy" };
-  }
-  if (lmp === 994) {
-    return { disposition: "stopped", stopReason: "menopause" };
-  }
-
-  return { disposition: "active", stopReason: undefined };
+export function attachPregnancySurveillanceValidation(model) {
+  model.onValidateQuestion.add((sender, options) => {
+    if (![PSF_PREGNANT_NOW_FIELD, PSF_LMP_FIELD].includes(options.name)) return;
+    const message = getPsfAnswerConflict(sender.data);
+    if (message) options.error = getNativeFormText(sender, "popup_psf_answer_conflict_message", message);
+  });
 }
 
 function setValueIfChanged(model, name, value) {

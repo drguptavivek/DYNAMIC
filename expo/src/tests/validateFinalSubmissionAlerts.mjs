@@ -85,7 +85,7 @@ assert.equal(translateFormPopupText({ locale: "hi" }, FINAL_SUBMISSION_CONFIRMAT
 
 // Execute the real shared questionnaire host's finalization functions without a device or DB.
 const dashboard = fs.readFileSync(new URL("../modules/questionnaires/QuestionnaireDashboard.js", import.meta.url), "utf8");
-const requestSource = dashboard.slice(dashboard.indexOf("  function requestCompleteFromModel("), dashboard.indexOf("  function markDirty("));
+const requestSource = dashboard.slice(dashboard.indexOf("  function blockPsfAnswerConflict("), dashboard.indexOf("  function markDirty("));
 const completionSource = dashboard.slice(dashboard.indexOf("    let submissionStarted = false;"), dashboard.indexOf("    endOpen({ questions:"));
 function host({ failSave = false, special = false } = {}) {
   const log = { alerts: [], navigations: [], saves: 0, draftSubmitted: 0, previewOpened: 0, invalidFocused: 0 };
@@ -105,6 +105,7 @@ function host({ failSave = false, special = false } = {}) {
     requestFinalSubmissionConfirmation, waitForSubmissionAcknowledgement,
     Alert: { alert: (...args) => log.alerts.push(args) },
     showFormAlert,
+    getPsfAnswerConflict: () => null,
     form: { form_code: special ? "PSF" : "WQ", version: "1" },
     isWomanQuestionnaire: () => !special, hasIncompleteWqBornAliveChildFollowups: () => false,
     hasWqReproductionComparisonDeficit: () => false, WQ_REPRODUCTION_COMPARISON_FIELD: "comparison",

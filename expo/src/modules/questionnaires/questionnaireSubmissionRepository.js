@@ -17,6 +17,8 @@ import {
 } from "../households/householdIds.js";
 import { normalizeTaskAttemptLimits } from "../worklist/taskWorklist.js";
 import { isDeceasedWoman, terminateWomanState } from "../tasks/womanTermination.js";
+import { calculatePsfTrackingDisposition, getPsfAnswerConflict } from "../../../../shared/pregnancySurveillanceRules.cjs";
+import { draftMatchesPsfStoppedTask, stopPsfTrackingState } from "../tasks/psfTrackingStop.js";
 import { getLocalCalendarDate } from "../../lib/localDate.js";
 import { buildPffPefSnapshot, parsePffTaskSnapshot } from "../../lib/pffPrefillHelpers.js";
 import {
@@ -171,7 +173,7 @@ function buildQuestionnaireResponse({
 function saveWebFormResponse(response) {
   const storage = getStorage();
   if (!storage) return;
-  const state = readWebSqliteState(storage);
+  let state = readWebSqliteState(storage);
   const row = {
     id: response.id,
     task_id: response.task_id,
@@ -205,6 +207,27 @@ function saveWebFormResponse(response) {
           }
         : task,
     );
+  }
+  const tracking = response.form_code === "PSF" ? calculatePsfTrackingDisposition(response.answers_json) : null;
+  if (tracking?.disposition === "stopped") {
+    const beforeState = storage.getItem(WEB_SQLITE_STORAGE_KEY);
+    const beforeDrafts = storage.getItem("dynamic_questionnaire_drafts_v1");
+    const stopped = stopPsfTrackingState(state, { womanId: response.subject_id, householdId: response.household_id,
+      currentTaskId: response.task_id, stopReason: tracking.stopReason, timestamp: response.submitted_at });
+    const { cancelledTasks, ...nextState } = stopped;
+    const drafts = readStorageArray(storage, "dynamic_questionnaire_drafts_v1").filter(draft =>
+      !cancelledTasks.some(task => draftMatchesPsfStoppedTask(draft, task)));
+    try {
+      storage.setItem("dynamic_questionnaire_drafts_v1", JSON.stringify(drafts));
+      storage.setItem(WEB_SQLITE_STORAGE_KEY, JSON.stringify(nextState));
+    } catch (error) {
+      if (beforeDrafts === null) storage.removeItem("dynamic_questionnaire_drafts_v1");
+      else storage.setItem("dynamic_questionnaire_drafts_v1", beforeDrafts);
+      if (beforeState === null) storage.removeItem(WEB_SQLITE_STORAGE_KEY);
+      else storage.setItem(WEB_SQLITE_STORAGE_KEY, beforeState);
+      throw error;
+    }
+    return;
   }
   storage.setItem(WEB_SQLITE_STORAGE_KEY, JSON.stringify(state));
 }
@@ -1034,6 +1057,7 @@ async function promotePofLocally(response, taskContext) {
 
 async function promotePsfLocally(response, taskContext) {
   if (response.form_code !== "PSF" || !response.household_id ||
+      calculatePsfTrackingDisposition(response.answers_json).disposition === "stopped" ||
       Number(response.answers_json?.psf_pregnant_now) !== 1) return;
   const womanId = taskContext?.woman_id ||
     (response.subject_type === "woman" ? response.subject_id : null);
@@ -1250,6 +1274,13 @@ export async function saveQuestionnaireSubmission({
     throw new Error("This excluded form is no longer within the 10-minute correction period.");
   }
   let finalPayload = stripHouseholdGpsMetadata(payload || {});
+  if (String(formCode || "").toUpperCase() === "PSF") {
+    const conflict = getPsfAnswerConflict(finalPayload);
+    if (conflict) throw new Error(conflict);
+    const tracking = calculatePsfTrackingDisposition(finalPayload);
+    finalPayload = { ...finalPayload, psf_tracking_disposition: tracking.disposition,
+      psf_stop_reason: tracking.stopReason };
+  }
   if (String(formCode || "").toUpperCase() === "WQ" && taskContext?.subject_id &&
     finalPayload.wq_enter_structure_id_woman &&
     String(finalPayload.wq_enter_structure_id_woman).trim() !== String(taskContext.subject_id).trim()) {
@@ -1408,9 +1439,13 @@ export async function saveQuestionnaireSubmission({
     });
   }
 
-  await saveCanonicalFormResponse(response);
   let postSubmitBaseline = null;
-  if (response.form_code !== "HHQ") {
+  if (response.form_code === "PSF") {
+    try { postSubmitBaseline = await captureFormPostSubmitBefore(response, taskContext); }
+    catch (error) { console.warn("Could not retain this form's local editing history:", error); }
+  }
+  await saveCanonicalFormResponse(response);
+  if (!["HHQ", "PSF"].includes(response.form_code)) {
     try { postSubmitBaseline = await captureFormPostSubmitBefore(response, taskContext); }
     catch (error) { console.warn("Could not retain this form's local editing history:", error); }
   }

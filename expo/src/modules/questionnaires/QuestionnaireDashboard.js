@@ -66,6 +66,8 @@ import {
 } from "../../lib/pefPrefillHelpers.js";
 import {
   applyPregnancySurveillanceCalculations,
+  attachPregnancySurveillanceValidation,
+  getPsfAnswerConflict,
   shouldRecalculatePregnancySurveillance,
 } from "../../lib/pregnancySurveillanceBehaviors.js";
 import { getHousehold, listHouseholdMembers } from "../households/householdRepository.js";
@@ -477,8 +479,21 @@ export function QuestionnaireDashboard({
     return true;
   }
 
+  function blockPsfAnswerConflict(model) {
+    if (!isPregnancySurveillanceForm(form)) return false;
+    const message = getPsfAnswerConflict(model?.data);
+    if (!message) return false;
+    const question = model.getQuestionByName("psf_pregnant_now");
+    question?.validate();
+    model.getQuestionByName("psf_last_menstrual_period")?.validate();
+    showFormAlert(model, Alert.alert, "Conflict in the answers", message);
+    revealValidationError(model, question);
+    return true;
+  }
+
   function requestCompleteFromModel(model, confirmed = false) {
     if (!model || model.state === "completed" || correctionSavingRef.current || (!confirmed && finalConfirmationPendingRef.current)) return false;
+    if (blockPsfAnswerConflict(model)) return false;
     if (!model.validate()) {
       revealValidationError(model);
       return false;
@@ -630,6 +645,7 @@ export function QuestionnaireDashboard({
 
   async function openPreviewFromModel(model) {
     if (!model) return;
+    if (blockPsfAnswerConflict(model)) return;
     setPreviewOpen(true);
     setMemberSummaryOpen(false);
     setSectionDrawerOpen(false);
@@ -831,6 +847,7 @@ export function QuestionnaireDashboard({
     }
 
     if (isPregnancySurveillanceForm(form)) {
+      attachPregnancySurveillanceValidation(model);
       applyPregnancySurveillanceCalculations(model);
     }
 
@@ -1075,6 +1092,14 @@ export function QuestionnaireDashboard({
           requestAnimationFrame(() => rendererRef.current?.focusQuestion("psf_sterilization_status"));
         }
         applyPregnancySurveillanceCalculations(sender);
+        if (["psf_pregnant_now", "psf_last_menstrual_period"].includes(options.name)) {
+          if (!blockPsfAnswerConflict(sender)) {
+            for (const name of ["psf_pregnant_now", "psf_last_menstrual_period"]) {
+              const question = sender.getQuestionByName(name);
+              if (question?.errors?.length) question.validate();
+            }
+          }
+        }
         answerSnapshotRef.current = { ...(sender.data || {}) };
         setRendererAnswerData(answerSnapshotRef.current);
       }
@@ -1083,6 +1108,10 @@ export function QuestionnaireDashboard({
     model.onCurrentPageChanging.add((sender, options) => {
       const oldPageIndex = sender.pages.indexOf(options.oldCurrentPage);
       const newPageIndex = sender.pages.indexOf(options.newCurrentPage);
+      if (newPageIndex > oldPageIndex && blockPsfAnswerConflict(sender)) {
+        options.allow = false;
+        return;
+      }
       const reproductionComparisonPageIndex = sender.pages.findIndex(
         (page) => page.name === WQ_REPRODUCTION_COMPARISON_PAGE_NAME
       );
@@ -1164,6 +1193,11 @@ export function QuestionnaireDashboard({
     });
 
     model.onCompleting.add((sender, options) => {
+      if (blockPsfAnswerConflict(sender)) {
+        options.allow = false;
+        options.allowComplete = false;
+        return;
+      }
       if (isWomanQuestionnaire(form) && isWqRevisitStop(sender)) {
         return;
       }
@@ -1735,7 +1769,9 @@ export function QuestionnaireDashboard({
                         : ""
                     }
                     onCompleteRequested={requestCompleteFromModel}
+                    onBeforeNext={blockPsfAnswerConflict}
                     onNextRequested={(activeModel, currentPage) => {
+                      if (blockPsfAnswerConflict(activeModel)) return true;
                       if (
                         isHouseholdQuestionnaire(form) &&
                         currentPage?.name === HOUSEHOLD_SCHEDULE_PAGE_NAME &&

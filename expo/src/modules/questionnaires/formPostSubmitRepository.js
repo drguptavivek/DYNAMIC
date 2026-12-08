@@ -2,6 +2,8 @@ import { hasSavedPostSubmitEdit } from "./postSubmitEditUsage.js";
 import { POST_SUBMIT_FORM_CODES, projectFormPostSubmitState } from "./formPostSubmitProjection.js";
 import { preparePostSubmitAttachments } from "./formPostSubmitAttachments.js";
 import { isWqVisitorAnswers } from "./wqVisitorExclusion.js";
+import { getPsfAnswerConflict } from "../../../../shared/pregnancySurveillanceRules.cjs";
+import { draftMatchesPsfStoppedTask, isPsfStoppedTask } from "../tasks/psfTrackingStop.js";
 
 const tables = { follow_up_tasks: "id", eligible_women: "woman_id", pregnancies: "pregnancy_id", domain_events_outbox: "id" };
 const clone = value => JSON.parse(JSON.stringify(value));
@@ -51,6 +53,21 @@ function storageFor(db) {
   };
   return {
     rows, allAttachments, write,
+    removeStoppedDrafts: tasks => {
+      const stopped = tasks.filter(isPsfStoppedTask);
+      if (!stopped.length) return;
+      const keep = draft => !stopped.some(task => draftMatchesPsfStoppedTask(draft, task));
+      if (web) {
+        db.state.questionnaire_drafts = (db.state.questionnaire_drafts || []).filter(keep);
+        const storage = globalThis.window?.localStorage;
+        if (storage) storage.setItem("dynamic_questionnaire_drafts_v1",
+          JSON.stringify(decoded(storage.getItem("dynamic_questionnaire_drafts_v1") || "[]").filter(keep)));
+      } else {
+        for (const draft of db.getAllSync("SELECT * FROM questionnaire_drafts WHERE draft_status = 'active'", [])) {
+          if (!keep(draft)) run("DELETE FROM questionnaire_drafts WHERE draft_id = ?", [draft.draft_id]);
+        }
+      }
+    },
     state: householdId => Object.fromEntries(Object.keys(tables).map(table => [table, rows(table, householdId)])),
     baseline,
     putBaseline: (id, value) => {
@@ -73,7 +90,7 @@ function storageFor(db) {
         run("INSERT INTO form_response_revisions (response_id,revision,original_response_json,original_projection_json,corrected_answers_json,edited_by,edited_at) VALUES (?,?,?,?,?,?,?)", [row.id, revision, values.original_response_json, values.original_projection_json, values.corrected_answers_json, userId, timestamp]);
       }
     },
-    begin: () => web ? { state: clone(db.state), attachments: globalThis.window?.localStorage?.getItem("dynamic_form_attachments_v1"), history: globalThis.window?.localStorage?.getItem("dynamic_questionnaire_submissions_v1") }
+    begin: () => web ? { state: clone(db.state), attachments: globalThis.window?.localStorage?.getItem("dynamic_form_attachments_v1"), history: globalThis.window?.localStorage?.getItem("dynamic_questionnaire_submissions_v1"), drafts: globalThis.window?.localStorage?.getItem("dynamic_questionnaire_drafts_v1") }
       : (run("BEGIN IMMEDIATE"), null),
     commit: response => {
       if (!web) return run("COMMIT");
@@ -91,6 +108,8 @@ function storageFor(db) {
         else globalThis.window?.localStorage?.removeItem("dynamic_form_attachments_v1");
         if (mark.history !== undefined && mark.history !== null) globalThis.window.localStorage.setItem("dynamic_questionnaire_submissions_v1", mark.history);
         else globalThis.window?.localStorage?.removeItem("dynamic_questionnaire_submissions_v1");
+        if (mark.drafts !== undefined && mark.drafts !== null) globalThis.window.localStorage.setItem("dynamic_questionnaire_drafts_v1", mark.drafts);
+        else globalThis.window?.localStorage?.removeItem("dynamic_questionnaire_drafts_v1");
         db.persist();
       } else run("ROLLBACK");
     },
@@ -140,6 +159,10 @@ export function createFormPostSubmitRepository({ db, getEligibility, activeUserI
     }
     if (!payload || typeof payload !== "object" || Array.isArray(payload)) throw new Error("The corrected form answers are missing.");
     payload = clone(payload);
+    if (response.form_code === "PSF") {
+      const conflict = getPsfAnswerConflict(payload);
+      if (conflict) throw new Error(conflict);
+    }
     for (const key of new Set([...Object.keys(response.answers_json), ...Object.keys(payload)])) {
       if (/(?:^|_)(?:site_id|locality_code|structure_map_id|household_number|household_id|woman_hh_member_id|pregnancy_id|birth_id|enter_structure_id_woman)$/.test(key) && canonical(payload[key]) !== canonical(response.answers_json[key])) {
         throw new Error("The saved form's site, village and participant identities cannot be changed.");
@@ -213,7 +236,14 @@ export function createFormPostSubmitRepository({ db, getEligibility, activeUserI
     },
     captureAfter(response, before) {
       if (!before) return false;
-      store.putBaseline(response.id, compactBaseline({ ...before, after: store.state(response.household_id) }));
+      const after = store.state(response.household_id);
+      if (response.form_code === "PSF") {
+        // PSF stop is atomic with finalization; retain only its downstream pre-stop state for editing.
+        const source = after.follow_up_tasks.find(task => task.id === response.task_id || response.task_key && task.task_key === response.task_key);
+        if (source) before = { ...before, before: { ...before.before, follow_up_tasks: before.before.follow_up_tasks.map(task =>
+          task.id === source.id || source.task_key && task.task_key === source.task_key ? clone(source) : task) } };
+      }
+      store.putBaseline(response.id, compactBaseline({ ...before, after }));
       if (db.state) db.persist();
       return true;
     },
@@ -231,12 +261,15 @@ export function createFormPostSubmitRepository({ db, getEligibility, activeUserI
         if (now() >= prepared.window.expiresAt || stamp(fresh, state, baseline, prepared.payload) !== prepared.previewToken) throw new Error("The editing period ended or related work changed. Preview again.");
         const timestamp = new Date(now()).toISOString();
         store.revision(fresh, state.projection, prepared.payload, input.userId, timestamp);
-        for (const delta of changed(state.projection, prepared.projected)) {
+        const deltas = changed(state.projection, prepared.projected);
+        for (const delta of deltas) {
           if (delta.after) store.write(delta.table, delta.key, { ...delta.after, updated_at: timestamp });
           else if (delta.table === "domain_events_outbox") store.write(delta.table, delta.key, { ...delta.before, sync_status: "superseded", updated_at: timestamp });
           else if (delta.table === "pregnancies") store.write(delta.table, delta.key, { ...delta.before, pregnancy_status: "closed", sync_status: "pending", updated_at: timestamp });
           else throw new Error("This correction requires review of related study records.");
         }
+        if (fresh.form_code === "PSF") store.removeStoppedDrafts(deltas.filter(delta => delta.table === "follow_up_tasks" && delta.after &&
+          delta.before && !terminal.has(delta.before.status)).map(delta => delta.after));
         for (const attachment of prepared.attachmentPlan.attachments) store.write("form_attachments", "attachment_id", attachment);
         const response = { ...fresh, answers_json: JSON.stringify(prepared.payload), updated_at: timestamp,
           server_response_status: fresh.form_code === "WQ" ? (isWqVisitorAnswers(prepared.payload) ? "wq_visitor_excluded" : null) : fresh.server_response_status };

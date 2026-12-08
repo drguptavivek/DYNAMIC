@@ -5,6 +5,42 @@ import { getDb } from "./taskSchema.js";
 import { getLocalCalendarDate } from "../../lib/localDate.js";
 import { getTaskWorklistDate } from "../worklist/taskWorklistDate.js";
 import { cancelWomanTask, isDeceasedWoman, terminateWomanState } from "./womanTermination.js";
+import { calculatePsfTrackingDisposition, getPsfAnswerConflict } from "../../../../shared/pregnancySurveillanceRules.cjs";
+import { draftMatchesPsfStoppedTask, isPsfStoppedTask, stopPsfTrackingState } from "./psfTrackingStop.js";
+
+function removePsfStoppedTaskDrafts(db, tasks) {
+  const stopped = tasks.filter(isPsfStoppedTask);
+  if (!stopped.length) return;
+  for (const draft of db.getAllSync("SELECT * FROM questionnaire_drafts WHERE draft_status = 'active'")) {
+    if (stopped.some(task => draftMatchesPsfStoppedTask(draft, task))) {
+      db.runSync("DELETE FROM questionnaire_drafts WHERE draft_id = ?", [draft.draft_id]);
+    }
+  }
+}
+
+function applyLocalPsfStop(db, response, timestamp) {
+  if (String(response.form_code).toUpperCase() !== "PSF") return;
+  const answers = typeof response.answers_json === "string" ? JSON.parse(response.answers_json) : response.answers_json || {};
+  const conflict = getPsfAnswerConflict(answers);
+  if (conflict) throw new Error(conflict);
+  const tracking = calculatePsfTrackingDisposition(answers);
+  if (tracking.disposition !== "stopped") return;
+  const womanId = response.subject_id;
+  const householdId = response.household_id;
+  const state = {
+    pregnancies: db.getAllSync("SELECT * FROM pregnancies WHERE woman_id = ?", [womanId]),
+    follow_up_tasks: db.getAllSync("SELECT * FROM follow_up_tasks WHERE household_id = ?", [householdId]),
+  };
+  const stopped = stopPsfTrackingState(state, { womanId, householdId, currentTaskId: response.task_id,
+    stopReason: tracking.stopReason, timestamp });
+  for (const task of stopped.cancelledTasks) {
+    db.runSync(`UPDATE follow_up_tasks SET status = 'cancelled', lifecycle_status = 'cancelled',
+      closed_reason = ?, closed_at = ?, updated_at = ? WHERE id = ?`, [task.closed_reason, timestamp, timestamp, task.id]);
+  }
+  removePsfStoppedTaskDrafts(db, stopped.cancelledTasks);
+  db.runSync(`UPDATE eligible_women SET tracking_status = 'not_tracked', current_eligibility_status = 'not_eligible',
+    updated_at = ? WHERE woman_id = ? AND household_id = ?`, [timestamp, womanId, householdId]);
+}
 
 function getDeceasedWoman(db, womanId) {
   if (!womanId) return null;
@@ -35,6 +71,27 @@ function protectWomanTask(db, task, now) {
   const pregnancy = db.getFirstSync("SELECT * FROM pregnancies WHERE pregnancy_id = ?",
     [task.pregnancy_id || task.subject_id]);
   const womanId = task.woman_id || pregnancy?.woman_id || task.subject_id;
+  if (["PSF", "PEF", "PFF", "POF", "BAF", "SBF", "NFF", "CDF"].includes(String(task.task_type).toUpperCase()) &&
+      !["completed", "completed_on_time", "completed_late", "missed", "cancelled", "superseded", "closed", "closed_final_reason"].includes(task.status)) {
+    const pendingStops = db.getAllSync(`SELECT answers_json, task_id, task_key FROM form_responses WHERE household_id = ? AND subject_id = ?
+      AND form_code = 'PSF' AND sync_status = 'pending'`, [task.household_id, womanId]);
+    for (const row of pendingStops) {
+      const answers = typeof row.answers_json === "string" ? JSON.parse(row.answers_json) : row.answers_json;
+      if (getPsfAnswerConflict(answers)) continue;
+      const tracking = calculatePsfTrackingDisposition(answers);
+      if (tracking.disposition === "stopped") {
+        if (row.task_id === task.id || (row.task_key && row.task_key === task.task_key)) {
+          return { ...task, status: "completed", lifecycle_status: "completed", updated_at: now };
+        }
+        const stopped = stopPsfTrackingState({ follow_up_tasks: [task], pregnancies: pregnancy ? [pregnancy] : [] },
+          { womanId, householdId: task.household_id, stopReason: tracking.stopReason, timestamp: now });
+        if (stopped.cancelledTasks.length) {
+          const existing = db.getFirstSync("SELECT * FROM follow_up_tasks WHERE id = ? OR task_key = ?", [task.id, task.task_key || task.id]);
+          return { ...stopped.cancelledTasks[0], closed_at: isPsfStoppedTask(existing) ? existing.closed_at : now };
+        }
+      }
+    }
+  }
   return getDeceasedWoman(db, womanId) ? cancelWomanTask(task, now) : task;
 }
 
@@ -702,6 +759,7 @@ export function saveTask(task) {
         now,
       ],
     );
+    removePsfStoppedTaskDrafts(db, [task]);
     return { ...task, created_at, updated_at: now };
   } catch (error) {
     console.error("Error saving task:", error);
@@ -806,6 +864,7 @@ export function saveTaskBatch(tasks) {
         ],
       );
     }
+    removePsfStoppedTaskDrafts(db, tasks);
     db.runSync("COMMIT");
   } catch (error) {
     db.runSync("ROLLBACK");
@@ -1096,6 +1155,7 @@ export function saveFormResponse(response) {
       );
     }
 
+    applyLocalPsfStop(db, response, now);
     db.runSync("COMMIT");
     return { ...response, id: responseId, submitted_at: submittedAt, created_at: response.created_at || now };
   } catch (error) {

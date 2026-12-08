@@ -4,6 +4,7 @@ import { mergeBhqDraftCorrections } from "../../../../shared/bhqDraftCorrections
  * Persists mutable questionnaire drafts in browser storage or the shared native SQLite database.
  */
 import { deriveDraftIndexFields, getDraftHouseholdId, getDraftSubjectId } from "./draftPendingForms.js";
+import { draftMatchesPsfStoppedTask } from "../tasks/psfTrackingStop.js";
 
 const DRAFT_STORAGE_KEY = "dynamic_questionnaire_drafts_v1";
 
@@ -30,6 +31,17 @@ function parseJson(value, fallback) {
   } catch {
     return fallback;
   }
+}
+
+async function isPsfStoppedDraft(draft) {
+  if (draft?.draft_status !== "active" || draft.submitted_form_response_id) return false;
+  if (!["PSF", "PEF", "PFF", "POF", "BAF", "SBF", "NFF", "CDF"].includes(String(draft.form_code || "").toUpperCase())) return false;
+  const storage = getWebStorage();
+  const tasks = storage
+    ? parseJson(storage.getItem("dynamic_web_sqlite_v2"), {}).follow_up_tasks || []
+    : (await getNativeDatabase()).getAllSync(`SELECT id, task_key, household_id, subject_id, woman_id, pregnancy_id, task_type, status, lifecycle_status, closed_reason
+        FROM follow_up_tasks WHERE closed_reason LIKE 'psf_tracking_stopped:%'`);
+  return tasks.some(task => draftMatchesPsfStoppedTask(draft, task));
 }
 
 // Test-only seam: lets tests inject a fake SQLite-like db without touching the
@@ -191,6 +203,7 @@ async function readRows() {
 
 async function persistDraft(draft) {
   draft = stripHouseholdGpsMetadata(draft);
+  if (await isPsfStoppedDraft(draft)) throw new Error("Pregnancy tracking has stopped for this woman. This task and its draft are no longer available.");
   // Computed fresh on every write so household_id/site_id/woman_id/etc. stay
   // in sync with json_payload, whether persistDraft is called with a
   // brand-new draft (no columns yet) or a decoded existing row (columns
@@ -799,11 +812,23 @@ export async function mergeServerQuestionnaireDrafts(drafts, context = {}) {
   if (!Array.isArray(drafts)) return 0;
   const storage = getWebStorage();
   const rows = storage ? await readRows() : null;
+  if (storage) {
+    for (let i = rows.length - 1; i >= 0; i--) {
+      if (await isPsfStoppedDraft(rows[i])) rows.splice(i, 1);
+    }
+    storage.setItem(DRAFT_STORAGE_KEY, JSON.stringify(rows));
+  }
   let merged = 0;
 
   for (const incoming of drafts) {
     if (!incoming?.draft_id) continue;
     if (context.userId && incoming.user_id !== context.userId) continue;
+    if (await isPsfStoppedDraft(incoming)) {
+      const existing = storage ? rows.find(row => row.draft_id === incoming.draft_id)
+        : await queryFirstRow("draft_id = ?", [incoming.draft_id]);
+      if (existing && await isPsfStoppedDraft(existing)) await removeQuestionnaireDraft(existing.draft_id);
+      continue;
+    }
     if (isAdminWithdrawnDraft(incoming)) {
       if (!context.userId || incoming.user_id !== context.userId) continue;
       const candidates = storage ? rows : [await queryFirstRow("draft_id = ?", [incoming.draft_id]),

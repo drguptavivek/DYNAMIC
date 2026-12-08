@@ -100,6 +100,8 @@ Object.assign(NATIVE_FORM_POPUP_TEXT.PEF, {
 });
 Object.assign(NATIVE_FORM_POPUP_TEXT.PFF, { popup_fill_pof: "Fill pregnancy outcome form." });
 Object.assign(NATIVE_FORM_POPUP_TEXT.PSF, {
+  popup_psf_answer_conflict_title: "Conflict in the answers",
+  popup_psf_answer_conflict_message: "Conflict in the answers. Please correct Q12 or Q13: pregnancy cannot be Yes when menopause or hysterectomy is selected.",
   popup_woman_exited: "Thank you. This woman has exited from the study.",
   popup_pef_generated: "PEF form generated for this woman.",
   popup_psf_rescheduled: "PSF rescheduled.",

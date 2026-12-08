@@ -185,3 +185,9 @@ Certain events end active tracks and cancel future uncompleted tasks:
   Offline reconciliation, stale submissions, household refresh, and replay must
   not reopen this track. Reopening requires an approved correction.
 - Completed history is preserved.
+
+## PSF answer conflicts and tracking stops
+
+- PSF Q12 `Yes` conflicts with Q13 `Has had hysterectomy` (993) or `In menopause` (994). Show the form-localized conflict popup, focus Q12, and block forward navigation, preview and final submission until the interviewer corrects either answer. Never silently change either answer. Submission storage and server promotion enforce the same shared rule.
+- Derive PSF stopping decisions from its recorded answers rather than trusting the client-calculated tracking flag. A stopped PSF closes only the individual woman's unfinished pregnancy-tracking tasks, including in-progress tasks and tasks with saved drafts. Apply the provisional stop immediately offline and the authoritative stop during accepted sync.
+- Remove saved drafts linked to those cancelled tasks, including backed-up drafts; stale device uploads must not restore them. Do not remove completed forms, other women's tasks/drafts, household tasks or independent child follow-up. Keep the submitted PSF as the evidence for the stop and its recorded reason.

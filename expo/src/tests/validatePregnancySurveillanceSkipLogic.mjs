@@ -12,7 +12,7 @@ const require = stubOfflineDatabase(createFakeSqliteDb(), import.meta.url);
 const { prepareQuestionnaireSurveyJson } = await import(
   "../modules/questionnaires/questionnaireSurveyJsonTransforms.js"
 );
-const { getNativeRendererKind } = await import("../components/forms/nativeSurveyModel.js");
+const { getNativeRendererKind, getVisiblePageQuestions, buildNativeSurveyPreview } = await import("../components/forms/nativeSurveyModel.js");
 const { applyPregnancySurveillanceCalculations, calculatePsfTrackingDisposition } =
   await import("../lib/pregnancySurveillanceBehaviors.js");
 const { buildPsfPrefill } = require("../lib/prefillMapper.js");
@@ -97,5 +97,26 @@ assert.equal(prefill.psf_woman_line_number, "07");
 assert.equal(prefill.psf_interview_date, "2026-08-30");
 assert.equal(prefill.psf_current_address, "Test address");
 assert.ok(readOnlyFields.includes("psf_woman_id"));
+
+for (const definition of [form, { ...form, clearInvisibleValues: "onHidden" }]) {
+  const restored = new Model(prepareQuestionnaireSurveyJson(definition));
+  restored.data = { ...prefill };
+  for (const name of ["psf_household_id", "psf_woman_line_number"]) {
+    assert.equal(restored.getQuestionByName(name).renderAs, "background");
+    assert.equal(restored.getQuestionByName(name).readOnly, true);
+    assert.ok(!getVisiblePageQuestions(restored.pages[0]).some(question => question.name === name));
+  }
+  assert.equal(restored.getQuestionByName("psf_woman_id").isVisible, true);
+  const previewNames = buildNativeSurveyPreview(restored).flatMap(page => page.questions.map(question => question.name));
+  assert.ok(!previewNames.includes("psf_household_id"));
+  assert.ok(!previewNames.includes("psf_woman_line_number"));
+  assert.ok(previewNames.includes("psf_woman_id"));
+  restored.clearInvisibleValues = "onComplete";
+  restored.clearUnusedValues();
+  const saved = JSON.parse(JSON.stringify(restored.data));
+  assert.equal(saved.psf_household_id, prefill.psf_household_id);
+  assert.equal(saved.psf_woman_line_number, prefill.psf_woman_line_number);
+  assert.equal(saved.psf_woman_id, prefill.psf_woman_id);
+}
 
 console.log("Pregnancy Surveillance Excel conversion and skip-logic tests passed.");

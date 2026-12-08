@@ -1556,6 +1556,14 @@ export function getPreparedSurveyJson(form) {
 export function prepareQuestionnaireSurveyJson(form) {
   const nativeTitleFallbacks = {};
   let surveyJson = prepareSurveyJson(form);
+  if (String(form?.form_code || "").toUpperCase() === "PSF") {
+    surveyJson.pages = surveyJson.pages.map(page => ({ ...page,
+      elements: (page.elements || []).map(element =>
+        ["psf_household_id", "psf_woman_line_number"].includes(element.name)
+          ? { ...element, renderAs: "background", readOnly: true }
+          : element),
+    }));
+  }
   if (String(form?.form_code || "").toUpperCase() === "UF") {
     // Older synced definitions must not restore the retired final report upload.
     surveyJson.pages = surveyJson.pages.map(page => ({ ...page,

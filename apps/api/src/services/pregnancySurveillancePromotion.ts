@@ -1,11 +1,12 @@
 import { schema } from "../db";
 import { getDb } from "../lib/dbContext";
 import type { FormAnswers } from "./promotionEventBridge";
-import { and, eq, inArray, or } from "drizzle-orm";
+import { and, eq, inArray, isNull, ne, notInArray, or } from "drizzle-orm";
 import { randomUUID } from "crypto";
 import { pregnancyDetected } from "@dynamic/event-core";
 import { writeTasksFromDescriptors } from "./taskWriter";
 import { buildDetectedPregnancyId, nextPregnancySequence } from "@dynamic/shared-domain";
+import { calculatePsfTrackingDisposition, getPsfAnswerConflict } from "../../../../shared/pregnancySurveillanceRules.cjs";
 
 type FormResponseRow = typeof schema.formResponses.$inferSelect;
 
@@ -24,6 +25,9 @@ export async function promotePregnancySurveillance(
   response: FormResponseRow,
   answers: FormAnswers,
 ): Promise<void> {
+  const conflict = getPsfAnswerConflict(answers);
+  if (conflict) throw new Error(conflict);
+  const tracking = calculatePsfTrackingDisposition(answers);
   const now = new Date();
   const values = {
     form_response_id: response.form_response_id,
@@ -43,8 +47,8 @@ export async function promotePregnancySurveillance(
     hysterectomy_status: integerOrNull(answers.psf_hysterectomy_status),
     pregnancy_status: integerOrNull(answers.psf_pregnant_now),
     lmp_response_json: answers.psf_last_menstrual_period ?? null,
-    tracking_disposition: textOrNull(answers.psf_tracking_disposition),
-    stop_reason: textOrNull(answers.psf_stop_reason),
+    tracking_disposition: tracking.disposition,
+    stop_reason: tracking.stopReason ?? null,
     pregnancy_detected: integerOrNull(answers.psf_pregnancy_detected),
     created_at: response.created_at ?? now,
     updated_at: now,
@@ -69,7 +73,7 @@ export async function promotePregnancySurveillance(
 
   // A positive PSF pregnancy report starts the separate PEF pathway and ends
   // only the outstanding PSF series. Completed PSF responses remain history.
-  if (pregnantNow && womanId && householdId) {
+  if (pregnantNow && values.tracking_disposition !== "stopped" && womanId && householdId) {
     const [woman] = await getDb()
       .select()
       .from(schema.eligibleWomen)
@@ -142,7 +146,7 @@ export async function promotePregnancySurveillance(
           inArray(schema.followUpTasks.status, ["planned", "pending", "due", "overdue"]),
         ),
       );
-  } else if (womanId && values.tracking_disposition === "stopped") {
+  } else if (womanId && householdId && values.tracking_disposition === "stopped") {
     // A permanent stop condition removes the woman from the pregnancy
     // surveillance pathway. Keep the WQ/HRF history intact, but close every
     // outstanding pregnancy-related task (including a future PEF) and mark
@@ -156,15 +160,38 @@ export async function promotePregnancySurveillance(
       })
       .where(eq(schema.eligibleWomen.woman_id, womanId));
 
-    await getDb()
+    const pregnancies = await getDb().select({ pregnancy_id: schema.pregnancies.pregnancy_id })
+      .from(schema.pregnancies)
+      .where(and(eq(schema.pregnancies.woman_id, womanId), eq(schema.pregnancies.household_id, householdId)));
+    const pregnancyIds = pregnancies.map(pregnancy => pregnancy.pregnancy_id);
+    const cancelledTasks = await getDb()
       .update(schema.followUpTasks)
-      .set({ status: "cancelled", closed_at: now, closed_reason: values.stop_reason || "psf_ineligible", updated_at: now })
+      .set({ status: "cancelled", closed_at: now, closed_reason: `psf_tracking_stopped:${values.stop_reason}`, updated_at: now })
       .where(
         and(
-          or(eq(schema.followUpTasks.woman_id, womanId), eq(schema.followUpTasks.subject_id, womanId)),
+          eq(schema.followUpTasks.household_id, householdId),
+          response.task_id ? ne(schema.followUpTasks.task_id, response.task_id) : undefined,
+          or(
+            eq(schema.followUpTasks.woman_id, womanId),
+            eq(schema.followUpTasks.subject_id, womanId),
+            inArray(schema.followUpTasks.pregnancy_id, pregnancyIds),
+            inArray(schema.followUpTasks.subject_id, pregnancyIds),
+          ),
+          isNull(schema.followUpTasks.child_id),
+          or(isNull(schema.followUpTasks.subject_type), notInArray(schema.followUpTasks.subject_type, ["child", "household"])),
           inArray(schema.followUpTasks.task_type, ["PSF", "PEF", "PFF", "POF", "BAF", "SBF", "NFF", "CDF"]),
-          inArray(schema.followUpTasks.status, ["planned", "pending", "due", "overdue"]),
+          inArray(schema.followUpTasks.status, ["open", "planned", "pending", "due", "urgent", "overdue", "in_progress", "disabled"]),
+          isNull(schema.followUpTasks.completed_at),
         ),
-      );
+      ).returning({ task_id: schema.followUpTasks.task_id });
+    if (cancelledTasks.length) {
+      await getDb().delete(schema.questionnaireDrafts).where(and(
+        eq(schema.questionnaireDrafts.household_id, householdId),
+        eq(schema.questionnaireDrafts.site_id, response.site_id),
+        inArray(schema.questionnaireDrafts.task_id, cancelledTasks.map(task => task.task_id)),
+        eq(schema.questionnaireDrafts.draft_status, "active"),
+        isNull(schema.questionnaireDrafts.submitted_form_response_id),
+      ));
+    }
   }
 }

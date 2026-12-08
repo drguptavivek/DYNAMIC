@@ -22,6 +22,26 @@ export const LMP_TIMING_TEXT = {
 };
 /** Questionnaire content rendered by native widgets outside SurveyJS JSON. */
 export const NATIVE_FORM_TEXT = {
+  "PSF": {
+    popup_psf_answer_conflict_title: {
+      default: NATIVE_FORM_POPUP_TEXT.PSF.popup_psf_answer_conflict_title,
+      hi: "उत्तरों में विरोधाभास",
+      kn: "ಉತ್ತರಗಳಲ್ಲಿ ವಿರೋಧಾಭಾಸ",
+      mr: "उत्तरांमध्ये विसंगती",
+      ta: "பதில்களில் முரண்பாடு",
+      te: "సమాధానాల్లో విరుద్ధత",
+      ur: "جوابات میں تضاد",
+    },
+    popup_psf_answer_conflict_message: {
+      default: NATIVE_FORM_POPUP_TEXT.PSF.popup_psf_answer_conflict_message,
+      hi: "उत्तरों में विरोधाभास है। आगे बढ़ने से पहले कृपया Q12 या Q13 का उत्तर ठीक करें।",
+      kn: "ಉತ್ತರಗಳಲ್ಲಿ ವಿರೋಧಾಭಾಸವಿದೆ. ಮುಂದುವರಿಯುವ ಮೊದಲು ದಯವಿಟ್ಟು Q12 ಅಥವಾ Q13 ರ ಉತ್ತರವನ್ನು ಸರಿಪಡಿಸಿ.",
+      mr: "उत्तरांमध्ये विसंगती आहे. पुढे जाण्यापूर्वी कृपया Q12 किंवा Q13 चे उत्तर दुरुस्त करा.",
+      ta: "பதில்களில் முரண்பாடு உள்ளது. தொடர்வதற்கு முன் Q12 அல்லது Q13 இன் பதிலைத் திருத்தவும்.",
+      te: "సమాధానాల్లో విరుద్ధత ఉంది. కొనసాగించే ముందు దయచేసి Q12 లేదా Q13 సమాధానాన్ని సరిచేయండి.",
+      ur: "جوابات میں تضاد ہے۔ آگے بڑھنے سے پہلے براہ کرم Q12 یا Q13 کا جواب درست کریں۔",
+    },
+  },
   "PEF": {
     ...NATIVE_IMAGE_FORM_TEXT,
     ...NATIVE_ANC_IMAGE_FORM_TEXT,

@@ -91,6 +91,7 @@ for (const correcting of [true, false]) {
     correctionSavingRef: { current: false }, finalConfirmationPendingRef: { current: false },
     hasPreviewedRef: { current: true }, previewSignatureRef: { current: JSON.stringify(model.data) },
     form: {}, isWomanQuestionnaire: () => false, getDataSignature: JSON.stringify,
+    blockPsfAnswerConflict: () => false,
     isPostSubmitCorrection: correcting, savePostSubmitCorrectionFromModel: () => calls.push("correction"),
   };
   handler("requestCompleteFromModel", context)(model, true);

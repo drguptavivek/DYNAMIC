@@ -6,6 +6,8 @@ import { normalizeTaskAttemptLimits } from "../worklist/taskWorklist.js";
 import { terminateWomanState } from "../tasks/womanTermination.js";
 import { isWqVisitorAnswers } from "./wqVisitorExclusion.js";
 import { isPefNegativeUptAnswers } from "../../lib/pefPrefillHelpers.js";
+import { calculatePsfTrackingDisposition, getPsfAnswerConflict } from "../../../../shared/pregnancySurveillanceRules.cjs";
+import { stopPsfTrackingState } from "../tasks/psfTrackingStop.js";
 
 export const POST_SUBMIT_FORM_CODES = ["WQ", "HRF", "PEF", "UF", "PFF", "POF", "BAF", "SBF", "NFF", "CDF", "PSF"];
 const terminal = new Set(["completed", "completed_on_time", "completed_late", "missed", "cancelled", "superseded", "closed", "closed_final_reason"]);
@@ -16,6 +18,10 @@ export function projectFormPostSubmitState({ response, taskContext = {}, state: 
   let state = clone(initial);
   const answers = response.answers_json || {};
   const code = response.form_code;
+  if (code === "PSF") {
+    const conflict = getPsfAnswerConflict(answers);
+    if (conflict) throw new Error(conflict);
+  }
   if (!POST_SUBMIT_FORM_CODES.includes(code)) throw new Error("This questionnaire is not available for this correction.");
   const sourceTask = taskContext;
   const womanId = sourceTask.woman_id || sourceTask.household_member_id || answers.pof_woman_hh_member_id || answers.baf_woman_hh_member_id ||
@@ -138,6 +144,10 @@ export function projectFormPostSubmitState({ response, taskContext = {}, state: 
       if (promotion) addTasks(generatePregnancySurveillanceTaskDescriptors({ household_id: response.household_id, woman_id: woman,
         eligibility_date: promotion.event.payload.outcome_date, source_event_id: promotion.event.event_id }));
     }
+  } else if (code === "PSF" && calculatePsfTrackingDisposition(answers).disposition === "stopped" && womanId) {
+    const { cancelledTasks, ...stopped } = stopPsfTrackingState(state, { womanId, householdId: response.household_id,
+      currentTaskId: response.task_id, stopReason: calculatePsfTrackingDisposition(answers).stopReason, timestamp });
+    state = stopped;
   } else if (code === "PSF" && Number(answers.psf_pregnant_now) === 1 && womanId) {
     const promotion = pregnancyDetected.promoteEvidence({ event_id: `local-pregnancy-detected:${womanId}:${response.id}`,
       site_id: Number(response.site_id), locality_code: String(response.locality_code || ""), household_id: response.household_id,
