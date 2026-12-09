@@ -46,7 +46,7 @@ test("BHQ draft correction, actual sync backup/pull and scope preserve field pro
   assert.deepEqual((await database.select().from(schema.questionnaireDrafts).where(eq(schema.questionnaireDrafts.draft_id,"draft")))[0].json_payload,raw);
   await call(()=>applyBhqDraftCorrection("draft","manager",{...input,preview_token:preview.preview_token}));
   const [corrected]=await database.select().from(schema.questionnaireDrafts).where(eq(schema.questionnaireDrafts.draft_id,"draft"));
-  assert.equal(corrected.client_updated_at.toISOString(),updated.toISOString());assert.equal((corrected.completion_state as any).currentPageName,"page_02_household_schedule");assert.equal((corrected.completion_state as any).locale,"hi");
+  assert.ok(corrected.client_updated_at>updated);assert.equal((corrected.completion_state as any).currentPageName,"page_02_household_schedule");assert.equal((corrected.completion_state as any).locale,"hi");
   assert.equal((await database.select().from(schema.adminCorrectionEvents))[0].reason_code,"bhq_draft_correction");assert.equal((await database.select().from(schema.formResponses)).length,0);assert.equal((await database.select().from(schema.householdMembers)).length,0);assert.equal((await database.select().from(schema.followUpTasks)).length,0);
   await assert.rejects(call(()=>applyBhqDraftCorrection("draft","manager",{...input,preview_token:preview.preview_token})),/changed/);
   for(const key of ["select","insert","update","transaction","execute"]){restored.set(key,(db as any)[key]);(db as any)[key]=(database as any)[key].bind(database);}
@@ -56,6 +56,44 @@ test("BHQ draft correction, actual sync backup/pull and scope preserve field pro
   const pulled=await sync("get",{});assert.equal(pulled.status,200);assert.equal(pulled.response.data.drafts.length,1);assert.equal(pulled.response.data.drafts[0].completion_state.locale,"hi");
   const oldOther={...base,draft_id:"non-bhq",form_code:"PEF",form_version:"v1",subject_type:"woman",subject_id:hh+"-01",created_at:created.toISOString(),updated_at:"2026-12-01T13:00:00Z",json_payload:{household_id:hh,unrelated:"unchanged"},completion_state:{currentPageName:"existing"}};
   const otherPush=await sync("post",{device_id:"phone",drafts:[oldOther]});assert.deepEqual(otherPush.response.data.errors,[]);const [nonBhq]=await database.select().from(schema.questionnaireDrafts).where(eq(schema.questionnaireDrafts.draft_id,"non-bhq"));assert.deepEqual(nonBhq.json_payload,oldOther.json_payload);assert.deepEqual(nonBhq.completion_state,oldOther.completion_state);
+  // Every questionnaire draft supports locale correction without completion or task generation.
+  const allCodes=["WQ","HRF","PEF","UF","PFF","POF","BAF","SBF","NFF","CDF","PSF"];
+  for(const [index,code] of allCodes.entries()){
+   const id=`all-${code}`,subject=code==="HRF"?hh:`${hh}-${String(index+2).padStart(2,"0")}`;
+   const payload=code==="WQ"?{wq_language_questionnaire:7}:{};
+   await database.insert(schema.questionnaireDrafts).values({...base,draft_id:id,context_key:`worker|${code}|${base.form_version}|none|${code==="HRF"?"household":"woman"}|${subject}`,form_code:code,subject_type:code==="HRF"?"household":"woman",subject_id:subject,json_payload:payload,completion_state:{locale:"default",currentPageName:"saved-page"}});
+   const context=await call(()=>getBhqDraftCorrectionContext(id,"manager"));assert.equal(context.form_code,code);assert.equal(context.locale,"default");assert.equal(context.language_options.length,6);
+   const body={draft_id:id,answers:payload,locale:"hi",reason:"Verified wrong language"};
+   const plan=await call(()=>previewBhqDraftCorrection(id,"manager",body));assert.equal(plan.can_apply,true);assert.deepEqual(plan.tasks_to_create,[]);
+   await call(()=>applyBhqDraftCorrection(id,"manager",{...body,preview_token:plan.preview_token}));
+   const [saved]=await database.select().from(schema.questionnaireDrafts).where(eq(schema.questionnaireDrafts.draft_id,id));
+   assert.equal((saved.completion_state as any).locale,"hi");assert.equal((saved.completion_state as any).currentPageName,"saved-page");assert.ok(saved.client_updated_at>updated);
+   const push=await sync("post",{device_id:"phone",drafts:[{...saved,created_at:created.toISOString(),updated_at:"2026-12-01T15:00:00Z",json_payload:{...payload,untouched_offline:"new answer"},completion_state:{locale:"default",currentPageName:"later-page"}}]});
+   assert.deepEqual(push.response.data.errors,[],code);
+   const [rebased]=await database.select().from(schema.questionnaireDrafts).where(eq(schema.questionnaireDrafts.draft_id,id));assert.equal((rebased.completion_state as any).locale,"hi",code);assert.equal((rebased.completion_state as any).currentPageName,"later-page",code);assert.equal((rebased.json_payload as any).untouched_offline,"new answer",code);
+   assert.ok(rebased.client_updated_at.toISOString()>"2026-12-01T15:00:00Z",code);
+   if(code==="WQ")assert.equal((rebased.json_payload as any).wq_language_questionnaire,1);
+  }
+  assert.equal((await database.select().from(schema.followUpTasks)).length,0);
+  const [pefDraft]=await database.select().from(schema.questionnaireDrafts).where(eq(schema.questionnaireDrafts.draft_id,"all-PEF"));
+  const pefInput={draft_id:"all-PEF",answers:pefDraft.json_payload,locale:"ta",reason:"Verified another language"};
+  const stalePlan=await call(()=>previewBhqDraftCorrection("all-PEF","manager",pefInput));
+  await database.update(schema.questionnaireDrafts).set({json_payload:{...(pefDraft.json_payload as object),pef_enrollment_date:"2026-12-09"}}).where(eq(schema.questionnaireDrafts.draft_id,"all-PEF"));
+  await assert.rejects(call(()=>applyBhqDraftCorrection("all-PEF","manager",{...pefInput,preview_token:stalePlan.preview_token})),/changed/);
+  const [beforeFailure]=await database.select().from(schema.questionnaireDrafts).where(eq(schema.questionnaireDrafts.draft_id,"all-PEF"));
+  const failureInput={...pefInput,answers:beforeFailure.json_payload},failurePlan=await call(()=>previewBhqDraftCorrection("all-PEF","manager",failureInput));
+  const auditCount=(await database.select().from(schema.adminCorrections)).length;
+  await pool.query(`create function reject_draft_audit() returns trigger language plpgsql as $$ begin raise exception 'test audit failure'; end $$`);
+  await pool.query(`create trigger reject_draft_audit before insert on admin_correction_events for each row execute function reject_draft_audit()`);
+  await assert.rejects(call(()=>applyBhqDraftCorrection("all-PEF","manager",{...failureInput,preview_token:failurePlan.preview_token})),(error:any)=>String(error.cause?.message||error.message).includes("test audit failure"));
+  assert.deepEqual((await database.select().from(schema.questionnaireDrafts).where(eq(schema.questionnaireDrafts.draft_id,"all-PEF")))[0],beforeFailure);
+  assert.equal((await database.select().from(schema.adminCorrections)).length,auditCount);
+  await pool.query(`drop trigger reject_draft_audit on admin_correction_events`);
+  const [wqDraft]=await database.select().from(schema.questionnaireDrafts).where(eq(schema.questionnaireDrafts.draft_id,"all-WQ"));
+  await database.insert(schema.questionnaireDrafts).values({...wqDraft,draft_id:"other-woman",context_key:"other-woman-context",subject_id:hh+"-99"});
+  await database.insert(schema.formResponses).values({form_response_id:"wq-final",response_id:"wq-final",household_id:hh,site_id:2,locality_code:"39",form_code:"WQ",form_version:base.form_version,response_status:"primary",subject_type:wqDraft.subject_type,subject_id:wqDraft.subject_id,answers_json:wqDraft.json_payload});
+  await assert.rejects(call(()=>getBhqDraftCorrectionContext("all-WQ","manager")),/already ended/);
+  assert.equal((await call(()=>getBhqDraftCorrectionContext("other-woman","manager"))).subject_id,hh+"-99");
   for(const [key,method] of restored){(db as any)[key]=method;}restored.clear();
   await database.insert(schema.formResponses).values({form_response_id:"final",response_id:"final",household_id:hh,site_id:2,locality_code:"39",form_code:"HHQ",form_version:"9 MAY 2026",response_status:"primary",answers_json:raw});await assert.rejects(call(()=>getBhqDraftCorrectionContext("draft","manager")),/already ended/);
   await database.update(schema.userAreaAssignments).set({active_to:"2020-01-01"}).where(eq(schema.userAreaAssignments.assignment_id,"area"));assert.equal((await call(()=>listBhqDraftCorrections("manager"))).total,0);

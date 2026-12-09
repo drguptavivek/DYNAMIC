@@ -530,10 +530,10 @@ router.post(
           }
           const withdrawnTask = currentTask && ["superseded", "cancelled", "closed"].includes(currentTask.status || "") &&
             ["member_workflow_correction", "bhq_form_correction", "clinical_form_correction"].includes(currentTask.closed_reason || "");
-          if (existing && !withdrawnTask && existing.client_updated_at >= clientUpdatedAt) {
+          if (existing && !withdrawnTask && !(existing.completion_state as any)?.bhq_admin_corrections?.length && draft.draft_status === "active" && existing.client_updated_at >= clientUpdatedAt) {
             return;
           }
-          const corrected = draft.form_code === "HHQ" ? mergeBhqDraftBackup(draft,existing) : draft;
+          const corrected = mergeBhqDraftBackup({...draft,device_id:deviceId},existing);
 
           const values = {
             draft_id: existing?.draft_id || draftId,
@@ -556,7 +556,7 @@ router.post(
             draft_status: withdrawnTask ? "superseded" : draft.draft_status === "active" ? "active" : String(draft.draft_status || "active"),
             submitted_form_response_id: draft.submitted_form_response_id || null,
             client_created_at: existing?.client_created_at || clientCreatedAt,
-            client_updated_at: clientUpdatedAt,
+            client_updated_at: new Date(corrected.updated_at),
             server_updated_at: new Date(),
           };
           if (existing) {
@@ -570,7 +570,7 @@ router.post(
           synced += 1;
           };
           await db.transaction(async tx => {
-            if (draft.form_code === "HHQ") await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${bhqDraftLockKey(contextKey)},0))`);
+            await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${bhqDraftLockKey(contextKey)},0))`);
             if (scope.household_id) await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`form-opportunity|HHQ|${scope.household_id}`},0))`);
             await persist(tx as unknown as typeof db);
           });

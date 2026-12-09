@@ -390,6 +390,7 @@ export function QuestionnaireDashboard({
   const isPostSubmitCorrection = correctionContext?.kind === "post_submit";
   const [submissions, setSubmissions] = useState([]);
   const [saveMessage, setSaveMessage] = useState("");
+  const [draftCorrection, setDraftCorrection] = useState(null);
   const [activeLocale, setActiveLocale] = useState(locale || "default");
   const [languageState, setLanguageState] = useState("loading");
   const [languageError, setLanguageError] = useState("");
@@ -1371,6 +1372,7 @@ export function QuestionnaireDashboard({
     restoredDraftKeyRef.current = restoreKey;
 
     async function restoreDraft() {
+      setDraftCorrection(null);
       if (isPostSubmitCorrection) {
         const attachments = await listPendingAttachmentsForResponses([correctionContext.responseId]);
         if (cancelled) return;
@@ -1390,6 +1392,7 @@ export function QuestionnaireDashboard({
       if (cancelled) return;
 
       if (draft) {
+        setDraftCorrection(draft.completion_state?.bhq_admin_revision ? draft.completion_state : null);
         const restoredLocale = getDraftFormLocale(draft, survey, locale);
         formLocaleRef.current = restoredLocale;
         survey.locale = restoredLocale;
@@ -1761,7 +1764,11 @@ export function QuestionnaireDashboard({
                     compactPager={false}
                     locale={activeLocale}
                     model={survey}
-                    notice={saveMessage}
+                    notice={[
+                      draftCorrection ? getNativeFormText(survey, "draft_admin_corrected", "Your data manager or scientist corrected this draft. Review the corrected answers, then continue from your saved section.") : "",
+                      draftCorrection?.bhq_admin_conflicts?.length ? getNativeFormText(survey, "draft_admin_conflict", "Some offline answers differed from the verified corrections. The corrected answers are shown; the differing values are preserved for your data manager to review.") : "",
+                      saveMessage,
+                    ].filter(Boolean).join("\n")}
                     pageIntro={(currentPage) => getQuestionnairePageIntro(form, currentPage?.name, survey)}
                     pageFooter={(currentPage) =>
                       currentPage?.name === WQ_OUTCOME_PAGE_NAME && isWqVisitorAnswers(survey.data)

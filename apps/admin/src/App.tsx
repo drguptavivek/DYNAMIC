@@ -44,7 +44,8 @@ export default function App() {
               <Route path="/masters" element={<MastersPage />} />
               <Route path="/households" element={<HouseholdsPage />} />
               <Route path="/household-members" element={<HouseholdMembersPage />} />
-              <Route path="/bhq-drafts" element={<BhqDraftsPage />} />
+              <Route path="/form-drafts" element={<BhqDraftsPage />} />
+              <Route path="/bhq-drafts" element={<Navigate to="/form-drafts" replace />} />
               <Route path="/household-members/:householdId" element={<HouseholdMembersPage />} />
               <Route path="/tasks" element={<TasksPage />} />
               <Route path="/data-quality" element={<DataQualityPage />} />

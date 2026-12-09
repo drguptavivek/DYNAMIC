@@ -414,7 +414,14 @@ const restoredCount = await mergeServerQuestionnaireDrafts(
   [{ ...syncRecord, draft_status: "active", updated_at: "2099-01-01T00:00:00.000Z" }],
   { userId: "fdc-1", deviceId: "replacement-device" },
 );
-assert.equal(restoredCount, 1);
+assert.equal(restoredCount, 0, "A newer server backup must not revive locally submitted work");
+assert.equal((await listQuestionnaireDraftsForSync("fdc-1")).find(draft => draft.draft_id === crossDeviceDraft.draft_id).draft_status, "submitted");
+// A replacement device without this local terminal record can recover an active server-backed draft.
+await removeQuestionnaireDraft(crossDeviceDraft.draft_id);
+assert.equal(await mergeServerQuestionnaireDrafts(
+  [{ ...syncRecord, draft_status: "active", updated_at: "2099-01-01T00:00:00.000Z" }],
+  { userId: "fdc-1", deviceId: "replacement-device" },
+), 1);
 const restoredDraft = await getActiveQuestionnaireDraft({
   ...context,
   taskId: "task-cross-device",

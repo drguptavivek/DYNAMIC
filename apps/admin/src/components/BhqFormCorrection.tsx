@@ -7,11 +7,14 @@ import CorrectionDraftReview, { type AffectedDraft, type DraftWithdrawal } from 
 type Answers = Record<string, unknown>;
 type Question = Record<string, any>;
 type SavedAttachment = { attachment_id: string; question_name: string; display_name: string; download_path: string };
-type Context = { definition_note?: string; attachments?: SavedAttachment[]; form_code?: string; conflicts?: { path: (string | number)[]; local_value: unknown; corrected_value: unknown }[]; form_response_id?: string; draft_id?: string; household_id: string; form_version: string; definition: Question; answers: Answers; locked_fields: string[] };
+type Context = { definition_note?: string; attachments?: SavedAttachment[]; form_code?: string; locale?: string; language_options?: { code: string; label: string }[]; conflicts?: { path: (string | number)[]; local_value: unknown; corrected_value: unknown }[]; form_response_id?: string; draft_id?: string; household_id: string; form_version: string; definition: Question; answers: Answers; locked_fields: string[] };
 type Preview = { drafts_to_withdraw?: AffectedDraft[]; preview_token: string; can_apply: boolean; changes: { field: string; label: string; old_value: unknown; new_value: unknown }[]; tasks_to_create: { form_code: string; target_date: string }[]; tasks_to_withdraw: { task_id: string; form_code: string }[]; warnings: string[] };
 type Path = (string | number)[];
 const text = (value: unknown): string => typeof value === "string" ? value : value && typeof value === "object" ? text((value as Question).default || (value as Question).en || Object.values(value).find(entry => typeof entry === "string" && entry)) : "";
 const clone = <T,>(value: T): T => JSON.parse(JSON.stringify(value));
+const draftLanguages = [{ code: "default", label: "English" }, { code: "hi", label: "Hindi" }, { code: "kn", label: "Kannada" }, { code: "mr", label: "Marathi" }, { code: "ta", label: "Tamil" }, { code: "te", label: "Telugu" }];
+const languageLocales: Record<number, string> = { 1: "hi", 2: "kn", 3: "mr", 4: "ta", 5: "te", 7: "default" };
+const localeOf = (context: Context) => context.locale === "en" ? "default" : context.locale || languageLocales[Number(context.answers.hhq_language_questionnaire ?? context.answers.wq_language_questionnaire)] || "default";
 const formName = (value: string) => value === "WQ" ? "BWQ" : value === "HHQ" ? "BHQ" : value;
 const display = (value: unknown): string => value === undefined || value === null || value === "" ? "Not recorded" : Array.isArray(value) ? value.map(display).join("; ") : typeof value === "object" ? Object.entries(value).map(([key, entry]) => `${key}: ${display(entry)}`).join("; ") : String(value);
 const hasValue = (value: unknown) => value !== undefined && value !== null && value !== "";
@@ -35,7 +38,7 @@ function definitionQuestions(definition: Question, questions = new Map<string, Q
   return questions;
 }
 
-type Props = { responseId?: string; formCode?: "WQ" | "PEF" | "PFF"; onClose: () => void; onSaved: (message: string) => void; onBusyChange: (busy: boolean) => void } & (
+type Props = { responseId?: string; formCode?: string; onClose: () => void; onSaved: (message: string) => void; onBusyChange: (busy: boolean) => void } & (
   { member: { household_member_id: string; household_id: string; name?: string }; draftId?: never; householdId?: never } |
   { member?: never; draftId: string; householdId: string }
 );
@@ -43,6 +46,7 @@ export default function BhqFormCorrection({ member, draftId, householdId, respon
   const [context, setContext] = useState<Context | null>(null);
   const [answers, setAnswers] = useState<Answers>({});
   const [reason, setReason] = useState("");
+  const [draftLocale, setDraftLocale] = useState("");
   const [preview, setPreview] = useState<Preview | null>(null);
   const [verified, setVerified] = useState(false);
   const [affectedDrafts, setAffectedDrafts] = useState<AffectedDraft[]>([]);
@@ -52,20 +56,21 @@ export default function BhqFormCorrection({ member, draftId, householdId, respon
   const [error, setError] = useState("");
   const [revision, setRevision] = useState(0);
   const [images, setImages] = useState<Record<string, { url?: string; error?: string }>>({});
-  const label = formName(formCode || "HHQ");
-  const clinical = !!responseId;
+  const label = formName(context?.form_code || formCode || "HHQ");
+  const clinical = !!responseId || !!draftId && (context?.form_code || formCode || "HHQ") !== "HHQ";
+  const draftLanguageField = draftId && context ? [...definitionQuestions(context.definition).keys()].find(name => /_language_questionnaire$/.test(name)) : undefined;
   const expectedHousehold = householdId || member?.household_id;
-  const path = draftId ? `/bhq-drafts/${encodeURIComponent(draftId)}` : `/members/${encodeURIComponent(member!.household_member_id)}${responseId ? `/forms/${encodeURIComponent(responseId)}` : ""}`;
+  const path = draftId ? `/form-drafts/${encodeURIComponent(draftId)}` : `/members/${encodeURIComponent(member!.household_member_id)}${responseId ? `/forms/${encodeURIComponent(responseId)}` : ""}`;
   const endpoint = (action: string) => `${path}/${draftId || responseId ? action : `bhq-${action}`}`;
-  const dirty = !!context && JSON.stringify(answers) !== JSON.stringify(context.answers);
+  const dirty = !!context && (JSON.stringify(answers) !== JSON.stringify(context.answers) || !!draftId && draftLocale !== localeOf(context));
 
   useEffect(() => {
     let cancelled = false;
     setLoading(true); setError(""); setContext(null); setPreview(null); setVerified(false); setReason(""); setAffectedDrafts([]); setDraftWithdrawals([]);
     api.get<Context>(endpoint("correction-context")).then(result => {
       if (cancelled) return;
-      if (result.household_id !== expectedHousehold || draftId && result.draft_id !== draftId || responseId && (result.form_response_id !== responseId || result.form_code !== formCode)) throw new Error(`The saved ${label} does not match this household and form.`);
-      setContext(result); setAnswers(clone(result.answers));
+      if (result.household_id !== expectedHousehold || draftId && (result.draft_id !== draftId || !!formCode && result.form_code !== formCode) || responseId && (result.form_response_id !== responseId || result.form_code !== formCode)) throw new Error(`The saved ${label} does not match this household and form.`);
+      setContext(result); setAnswers(clone(result.answers)); setDraftLocale(localeOf(result));
     }).catch(value => { if (!cancelled) setError(value instanceof Error ? value.message : `Could not load the saved ${label}.`); })
       .finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
@@ -119,7 +124,16 @@ export default function BhqFormCorrection({ member, draftId, householdId, respon
   }
   function invalidate() { setPreview(null); setVerified(false); setError(""); setAffectedDrafts([]); setDraftWithdrawals([]); }
   function reviewDrafts(reviews: DraftWithdrawal[]) { setDraftWithdrawals(reviews); setPreview(null); setVerified(false); setError(""); }
+  function changeLanguage(locale: string) {
+    setDraftLocale(locale);
+    if (draftLanguageField) {
+      const code = Object.entries(languageLocales).find(([, value]) => value === locale)?.[0];
+      if (code) setAnswers(current => changedAt(current, [draftLanguageField], Number(code)));
+    }
+    invalidate();
+  }
   function change(answerPath: Path, value: unknown) {
+    if (draftId && answerPath.length === 1 && answerPath[0] === draftLanguageField) setDraftLocale(languageLocales[Number(value)] || "");
     setAnswers(current => {
       let next = changedAt(current, answerPath, value);
       if (answerPath[answerPath.length - 1] === "member_living_since_birth" && Number(value) === 95) next = changedAt(next, [...answerPath.slice(0, -1), "member_residence_duration"], { years: "", months: "" });
@@ -128,7 +142,7 @@ export default function BhqFormCorrection({ member, draftId, householdId, respon
     });
     invalidate();
   }
-  function payload() { return { ...(draftId ? { draft_id: context!.draft_id } : { form_response_id: context!.form_response_id }), answers, reason: reason.trim(), ...(draftWithdrawals.length ? { draft_withdrawals: draftWithdrawals } : {}) }; }
+  function payload() { return { ...(draftId ? { draft_id: context!.draft_id, locale: draftLocale } : { form_response_id: context!.form_response_id }), answers, reason: reason.trim(), ...(draftWithdrawals.length ? { draft_withdrawals: draftWithdrawals } : {}) }; }
   async function requestPreview(event: React.FormEvent) {
     event.preventDefault();
     if (!context || busy || !dirty || !reason.trim()) return;
@@ -143,11 +157,11 @@ export default function BhqFormCorrection({ member, draftId, householdId, respon
   }
   async function save() {
     if (!context || !preview?.can_apply || !verified || busy) return;
-    if (!window.confirm(`Apply these verified ${label} corrections for household ${context.household_id}? ${draftId ? "The worker will receive the corrected draft on sync and resume at the saved section. No tasks are generated until final submission." : "The original submission and completed history will be preserved."}${draftWithdrawals.length ? ` ${draftWithdrawals.length} reviewed saved draft(s) will be withdrawn and preserved for audit.` : ""}`)) return;
+    if (!window.confirm(`Apply these verified ${label} corrections for household ${context.household_id}? ${draftId ? "The worker must save and close the draft, sync, then reopen it to continue at the saved section. No tasks are generated until final submission." : "The original submission and completed history will be preserved."}${draftWithdrawals.length ? ` ${draftWithdrawals.length} reviewed saved draft(s) will be withdrawn and preserved for audit.` : ""}`)) return;
     setBusy(true); onBusyChange(true); setError("");
     try {
       const result = await api.post<{ message: string }>(endpoint("corrections"), { ...payload(), preview_token: preview.preview_token });
-      onSaved(`${result.message} ${clinical ? "Corrected answers appear in admin views and exports. Ask the worker to sync for updated tasks; unrelated device drafts are preserved." : "Ask the assigned field worker to sync the app."}`);
+      onSaved(`${result.message} ${responseId ? "Corrected answers appear in admin views and exports. Ask the worker to sync for updated tasks; unrelated device drafts are preserved." : "Ask the assigned field worker to sync the app."}`);
     } catch (value) { setError(value instanceof Error ? value.message : `Could not save the ${label} corrections. Preview again before retrying.`); setPreview(null); setVerified(false); setDraftWithdrawals([]); setAffectedDrafts([]); }
     finally { setBusy(false); onBusyChange(false); }
   }
@@ -166,7 +180,7 @@ export default function BhqFormCorrection({ member, draftId, householdId, respon
     if (question.type === "paneldynamic") {
       const rows = Array.isArray(value) ? value as Answers[] : [];
       const roster = name === "hhq_household_members";
-      const contacts = !clinical && !roster;
+      const contacts = !clinical && name === "hhq_contact_mobile_numbers";
       return <fieldset key={key} className={styles.repeat}><legend>{title}</legend><p>{roster ? "Existing members retain their IDs and order." : contacts ? "Recorded contact numbers" : "Existing recorded entries retain their identity and order."}</p>
         {rows.map((entry, index) => <fieldset key={index} className={styles.repeatRow}><legend>{roster ? `Member ${display(entry.member_line_number || index + 1)}: ${display(entry.member_name)}` : `Entry ${index + 1}`}</legend>{question.templateElements?.map((child: Question) => renderQuestion(applicable ? child : { ...child, visible: false }, [...answerPath, index], entry, locked))}
           {contacts && !locked && <button type="button" onClick={() => change(answerPath, rows.filter((_, rowIndex) => rowIndex !== index))}>Remove contact {index + 1}</button>}
@@ -194,7 +208,7 @@ export default function BhqFormCorrection({ member, draftId, householdId, respon
     const description = text(question.description);
     const control = (yearsWithSpecialCodes && question.type === "text" || specialNumeric) ? <div className={styles.specialYears}>
       <label>{specialNumeric ? "Numeric answer" : "Completed years"}<input aria-label={title} type="number" min="0" max={specialNumeric ? hint === "days_with_special_codes" ? 30 : question.validators?.find((item: Question) => item.type === "numeric")?.maxValue : 25} step="1" value={choices.some((choice: any) => String(choice.value) === String(value)) ? "" : typeof value === "number" || typeof value === "string" ? value : ""} disabled={locked} onChange={event => change(answerPath, event.target.value === "" ? "" : specialNumeric && question.preserveString ? event.target.value : Number(event.target.value))} /></label>
-      <label>Or select a recorded answer<select aria-label={`${title}: special answer`} value={choices.some((choice: any) => String(choice.value) === String(value)) ? JSON.stringify(choices.find((choice: any) => String(choice.value) === String(value)).value) : ""} disabled={locked} onChange={event => change(answerPath, event.target.value ? JSON.parse(event.target.value) : "")}><option value="">{specialNumeric ? "Enter numeric answer" : "Enter completed years"}</option>{choices.map((choice: any) => <option key={String(choice.value)} value={JSON.stringify(choice.value)} disabled={!!draftId && name === "hhq_language_questionnaire" && Number(choice.value) === 6}>{choice.label}</option>)}</select></label>
+      <label>Or select a recorded answer<select aria-label={`${title}: special answer`} value={choices.some((choice: any) => String(choice.value) === String(value)) ? JSON.stringify(choices.find((choice: any) => String(choice.value) === String(value)).value) : ""} disabled={locked} onChange={event => change(answerPath, event.target.value ? JSON.parse(event.target.value) : "")}><option value="">{specialNumeric ? "Enter numeric answer" : "Enter completed years"}</option>{choices.map((choice: any) => <option key={String(choice.value)} value={JSON.stringify(choice.value)} disabled={!!draftId && /_language_questionnaire$/.test(name) && Number(choice.value) === 6}>{choice.label}</option>)}</select></label>
     </div> : question.type === "checkbox" ? <div className={styles.choices}>{choices.map((choice: any) => {
       const selected = Array.isArray(value) ? value : value === undefined || value === null || value === "" ? [] : [value];
       const exclusive = choice.exclusive || name === "hhq_observation_only" && choice.value === "C";
@@ -204,7 +218,7 @@ export default function BhqFormCorrection({ member, draftId, householdId, respon
       }} />{choice.label}</label>;
     })}</div> : ["radiogroup", "dropdown"].includes(question.type) && choices.length ? <select aria-label={title} value={!hasValue(value) ? "" : JSON.stringify(choices.find((choice: any) => String(choice.value) === String(value))?.value ?? value)} disabled={locked} onChange={event => change(answerPath, event.target.value ? JSON.parse(event.target.value) : "")}>
       <option value="">Not recorded</option>{value !== undefined && value !== null && value !== "" && !choices.some((choice: any) => String(choice.value) === String(value)) && <option value={JSON.stringify(value)}>{display(value)} (recorded value)</option>}
-      {choices.map((choice: any) => <option key={String(choice.value)} value={JSON.stringify(choice.value)} disabled={!!draftId && name === "hhq_language_questionnaire" && Number(choice.value) === 6}>{choice.label}</option>)}
+      {choices.map((choice: any) => <option key={String(choice.value)} value={JSON.stringify(choice.value)} disabled={!!draftId && /_language_questionnaire$/.test(name) && Number(choice.value) === 6}>{choice.label}</option>)}
     </select> : question.type === "comment" ? <textarea aria-label={title} value={typeof value === "string" ? value : ""} disabled={locked} maxLength={question.maxLength} onChange={event => change(answerPath, event.target.value)} />
       : (question.type === "text" || question.type === "expression") && (!hasValue(value) || typeof value === "string" || typeof value === "number") ? <input aria-label={title} type={question.type === "expression" ? "text" : question.inputType || "text"} step={question.inputType === "number" ? "any" : undefined} value={typeof value === "string" || typeof value === "number" ? value : ""} disabled={locked || question.type === "expression"} min={question.min ?? question.validators?.find((item: Question) => item.type === "numeric")?.minValue} max={question.max ?? question.validators?.find((item: Question) => item.type === "numeric")?.maxValue} maxLength={question.maxLength} onChange={event => change(answerPath, question.inputType === "number" && event.target.value !== "" ? Number(event.target.value) : event.target.value)} />
       : <p className={styles.recorded}>{display(value)}</p>;
@@ -214,6 +228,7 @@ export default function BhqFormCorrection({ member, draftId, householdId, respon
   function previewValue(field: string, value: unknown): string {
     if (!hasValue(value)) return "Not recorded";
     const key = field.split(/[.\[\]]/).filter(Boolean).at(-1) || field;
+    if (draftId && key === "locale") return (context?.language_options || draftLanguages).find(language => language.code === value)?.label || String(value);
     const question = questions.get(key) || questions.get(({ sex: "member_sex", reported_age_years: "member_age_years", marital_status: "member_marital_status" } as Record<string, string>)[key]);
     if (Array.isArray(value)) return value.map(entry => previewValue(field, entry)).join("; ");
     if (typeof value === "object") return Object.entries(value as Answers).map(([name, entry]) => `${text(questions.get(name)?.title) || name}: ${previewValue(name, entry)}`).join("; ");
@@ -222,10 +237,11 @@ export default function BhqFormCorrection({ member, draftId, householdId, respon
   }
   const additional = Object.entries(answers).filter(([name]) => !questions.has(name));
   return <div className={styles.backdrop}><section id="bhq-correction-dialog" className={styles.dialog} role="dialog" aria-modal="true" aria-labelledby="bhq-correction-title">
-    <header><div><h2 id="bhq-correction-title">{draftId ? "Edit BHQ draft" : `Edit filled ${label}`}</h2><p>Household {expectedHousehold}{context && ` · Version ${context.form_version}`}</p></div><button id="bhq-correction-close" type="button" disabled={busy} onClick={close}>Close</button></header>
-    <div className={styles.content} tabIndex={0} aria-label={draftId ? "BHQ draft correction form" : `Filled ${label} correction form`}>
-      {loading ? <p role="status">{draftId ? "Loading the BHQ draft…" : `Loading the filled ${label}…`}</p> : context ? <form noValidate onSubmit={requestPreview}>
-        <p>{draftId ? "Correct this server-backed draft only after verifying the mistake. The worker receives corrections on sync and resumes at the saved section. Unrelated answers are preserved; tasks are generated only after final submission. Household and member identities stay fixed." : "Correct verified mistakes only. Original answers and completed history are preserved. Household and member identities stay fixed."}</p>
+    <header><div><h2 id="bhq-correction-title">{draftId ? `Edit ${label} draft` : `Edit filled ${label}`}</h2><p>Household {expectedHousehold}{context && ` · Version ${context.form_version}`}</p></div><button id="bhq-correction-close" type="button" disabled={busy} onClick={close}>Close</button></header>
+    <div className={styles.content} tabIndex={0} aria-label={draftId ? `${label} draft correction form` : `Filled ${label} correction form`}>
+      {loading ? <p role="status">{draftId ? `Loading the ${label} draft…` : `Loading the filled ${label}…`}</p> : context ? <form noValidate onSubmit={requestPreview}>
+        <p>{draftId ? "Correct this server-backed draft only after verifying the mistake. The worker should save and close the draft, sync, then reopen it to continue at the saved section. Unrelated answers are preserved; tasks are generated only after final submission. Household and member identities stay fixed." : "Correct verified mistakes only. Original answers and completed history are preserved. Household and member identities stay fixed."}</p>
+        {draftId && <label className={styles.draftLanguage}>Questionnaire language<select aria-label="Draft questionnaire language" value={draftLocale} disabled={busy} onChange={event => changeLanguage(event.target.value)}>{(context.language_options || draftLanguages).map(language => <option key={language.code} value={language.code}>{language.label}</option>)}</select></label>}
         {context.definition_note ? <p>{context.definition_note}</p> : null}
         {!!context.conflicts?.length && <details className={styles.additional}><summary>Worker edits that conflicted with earlier corrections</summary>{context.conflicts.map((conflict, index) => <p key={index}><strong>{conflict.path.join(".")}</strong>: worker value {display(conflict.local_value)}; corrected value {display(conflict.corrected_value)}</p>)}</details>}
         {(context.definition.pages || [{ name: "form", title: label, elements: context.definition.elements || [] }]).map((page: Question) => <section key={page.name} className={styles.section}><h3>{text(page.title) || page.name}</h3>{page.elements?.map((question: Question) => renderQuestion(visible(page, answers) ? question : { ...question, visible: false }))}</section>)}
@@ -242,7 +258,7 @@ export default function BhqFormCorrection({ member, draftId, householdId, respon
             {preview.can_apply && <><label className={styles.verify}><input type="checkbox" aria-label={`Verify ${label} corrections`} checked={verified} disabled={busy} onChange={event => setVerified(event.target.checked)} />I verified these corrections and reviewed their task impact.</label><button type="button" disabled={busy || !verified} onClick={save}>{busy ? "Saving…" : `Confirm ${label} corrections`}</button></>}
           </div>}
         </section>
-      </form> : <button type="button" onClick={() => setRevision(value => value + 1)}>{draftId ? "Reload BHQ draft" : `Reload filled ${label}`}</button>}
+      </form> : <button type="button" onClick={() => setRevision(value => value + 1)}>{draftId ? `Reload ${label} draft` : `Reload filled ${label}`}</button>}
       {error && <p role="alert" className={styles.warning}>{error}</p>}
     </div>
   </section></div>;

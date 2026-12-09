@@ -107,6 +107,7 @@ const model = { data: {} };
 const calls = [];
 const context = {
   isPostSubmitCorrection: true, correctionContext: { responseId: "original", answers },
+  setDraftCorrection: value => calls.push(["draftCorrection", value]),
   listPendingAttachmentsForResponses: async ids => {
     assert.deepEqual(clone(ids), ["original"]);
     return [{ attachment_id: "photo", local_uri: "file:///original.jpg" }];
@@ -124,7 +125,7 @@ assert.equal(model.data.wq_visitor_excluded, true);
 assert.equal(model.data.wq_result_interview, 1);
 assert.equal(model.data.reports[0].images[0].local_uri, "file:///original.jpg");
 assert.equal(model.locale, "hi");
-assert.deepEqual(calls, [["locale", "hi"], ["language", "locked"]]);
+assert.deepEqual(calls, [["draftCorrection", null], ["locale", "hi"], ["language", "locked"]], "Post-submit restoration clears any earlier draft-correction notice");
 assert.equal(answers.reports[0].images[0].local_uri, undefined, "Source evidence is not mutated for rendering");
 console.log("All-form post-submit host: exact answers/photos, no draft writes, validation/preview/task-impact confirmation, cancellation/failure preservation and unchanged normal submit passed.");
 

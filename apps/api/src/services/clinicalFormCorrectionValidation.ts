@@ -147,3 +147,6 @@ export function planClinicalProjectionCorrection(code: string, before: Answers, 
   const changed = (lifecycle[code] || []).filter(key=>!same(before[key],after[key]) && !handledFields.includes(key));
   return { projectionPatch: {} as Record<string,unknown>, reviewWarnings: changed.length ? [`Clinical workflow review is required before changing lifecycle or scheduling answers: ${changed.join(", ")}. Existing completed work will not be reopened or replaced.`] : [] };
 }
+
+// Draft corrections share field-value validation without final-submission required gates.
+export { check as validateCorrectionValue };

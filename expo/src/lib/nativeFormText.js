@@ -339,6 +339,13 @@ for (const code of Object.keys(NATIVE_FORM_POPUP_TEXT)) {
   NATIVE_FORM_TEXT[code] = { ...NATIVE_FORM_TEXT[code], ...formEditText };
 }
 
+for (const code of Object.keys(NATIVE_FORM_POPUP_TEXT).filter(code => code !== "HHQ")) {
+  NATIVE_FORM_TEXT[code] = { ...NATIVE_FORM_TEXT[code],
+    draft_admin_corrected: "Your data manager or scientist corrected this draft. Review the corrected answers, then continue from your saved section.",
+    draft_admin_conflict: "Some offline answers differed from the verified corrections. The corrected answers are shown; the differing values are preserved for your data manager to review.",
+  };
+}
+
 const sectionDialogText = Object.fromEntries(Object.entries(NATIVE_FORM_DIALOG_TEXT).filter(([key]) => key !== "preview_row"));
 for (const code of ["WQ", "PEF"]) {
   NATIVE_FORM_TEXT[code] = { ...NATIVE_FORM_TEXT[code],

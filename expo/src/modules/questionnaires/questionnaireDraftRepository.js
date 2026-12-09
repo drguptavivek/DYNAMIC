@@ -138,7 +138,7 @@ function decodeDraftMatchRow(row) {
   // a caller from treating a summary as a resumable full draft.
   match.json_payload = {};
   match.completion_state = typeof row.completion_state === "string" &&
-    (row.form_code === "HHQ" && row.completion_state.includes('"bhq_admin_') || row.completion_state.includes('"admin_workflow_withdrawal"'))
+    (row.completion_state.includes('"bhq_admin_') || row.completion_state.includes('"admin_workflow_withdrawal"'))
     ? parseJson(row.completion_state, {}) : {};
   return match;
 }
@@ -880,9 +880,9 @@ export async function mergeServerQuestionnaireDrafts(drafts, context = {}) {
           candidates.find((row) => getDraftHouseholdUserKey(row) === incomingHouseholdUserKey) || null;
       }
     }
-    const corrections = incoming.form_code === "HHQ" && incoming.completion_state?.bhq_admin_corrections?.length;
+    const corrections = incoming.completion_state?.bhq_admin_corrections?.length;
     if (isAdminWithdrawnDraft(existing)) continue;
-    if (corrections && existing && existing.draft_status !== "active") continue;
+    if (existing && (existing.draft_status !== "active" || existing.submitted_form_response_id)) continue;
     const hasPendingCorrections = corrections && existing?.completion_state?.bhq_admin_revision !== incoming.completion_state.bhq_admin_corrections[incoming.completion_state.bhq_admin_corrections.length - 1]?.revision;
     if (existing && String(existing.updated_at) >= String(incoming.updated_at) && !hasPendingCorrections) continue;
     const corrected = corrections ? mergeBhqDraftCorrections(existing || null, incoming) : incoming;

@@ -37,3 +37,6 @@
 .review p { overflow-wrap: anywhere; font-size: .85rem; line-height: 1.5; }
 .warning { color: #b91c1c; line-height: 1.5; }
 @media (max-width: 600px) { .backdrop { padding: 0; } .dialog { width: 100%; height: 100dvh; max-height: 100dvh; border-radius: 0; } .dialog header, .content { padding: 14px; } .question { padding: 11px; } .section fieldset { margin: 10px; } }
+
+.draftLanguage { display:flex; flex-direction:column; gap:6px; max-width:360px; margin:14px 0; }
+.draftLanguage select { padding:9px; border:1px solid #cbd5e1; border-radius:5px; background:white; color:inherit; font:inherit; }

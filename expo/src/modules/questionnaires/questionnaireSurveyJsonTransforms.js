@@ -1561,7 +1561,9 @@ export function prepareQuestionnaireSurveyJson(form) {
       elements: (page.elements || []).map(element =>
         ["psf_household_id", "psf_woman_line_number"].includes(element.name)
           ? { ...element, renderAs: "background", readOnly: true }
-          : element),
+          : element.name === "psf_last_menstrual_period"
+            ? { ...element, type: "text", inputType: "text" }
+            : element),
     }));
   }
   if (String(form?.form_code || "").toUpperCase() === "UF") {
