@@ -3,7 +3,9 @@
  * Maps household and member context to SurveyJS field values
  */
 
-import { listFormResponses } from "../modules/tasks/taskRepository.js";
+import { getFormResponseById, getLocalPregnancyWomanId, listFormResponses } from "../modules/tasks/taskRepository.js";
+import { getHouseholdMemberSync } from "./householdSync.js";
+import { buildUfIdentityPrefill } from "./ufPrefillHelpers.js";
 import { getSavedHouseholdGps } from "../modules/households/householdGpsRepository.js";
 import {
   buildPefSourcePrefill,
@@ -234,6 +236,23 @@ export function buildPffPrefill(member, household, task = null, today = new Date
   return { prefill, readOnlyFields };
 }
 
+/** UF identity follows its actual pregnancy source; restored answers remain authoritative. */
+export function buildUfPrefill(member, household, task = {}, today = new Date()) {
+  const pregnancyId = task.pregnancy_id || (!task.subject_type || task.subject_type === "pregnancy" ? task.subject_id : "");
+  const householdId = task.household_id || household?.household_id;
+  const womanId = task.woman_id || task.household_member_id ||
+    (pregnancyId ? getLocalPregnancyWomanId(pregnancyId) : "");
+  const context = { ...task, site_id: task.site_id ?? household?.site_id,
+    household_id: householdId, pregnancy_id: pregnancyId, woman_id: womanId };
+  const linkedId = task.source_form_response_id || task.sourceFormResponseId || task.source_response_id;
+  const linked = linkedId ? getFormResponseById(linkedId) : null;
+  const responses = householdId ? listFormResponses({ household_id: householdId }) : [];
+  const rosterMember = member || (womanId ? getHouseholdMemberSync(womanId) : null);
+  const identity = buildUfIdentityPrefill(linked ? [linked, ...responses] : responses, context, rosterMember);
+  return { prefill: { ...identity.prefill, uf_form_completed_date: formatLocalIsoDate(today) },
+    readOnlyFields: identity.readOnlyFields };
+}
+
 /** Build prefill for Pregnancy Surveillance Form without applying task flow. */
 export function buildPsfPrefill(member, household, today = new Date()) {
   if (!member || !household) {
@@ -375,6 +394,8 @@ export function buildPrefillForTask(task, household, member) {
       return buildPefPrefill(member, household, task);
     case "PFF":
       return buildPffPrefill(member, household, task);
+    case "UF":
+      return buildUfPrefill(member, household, task);
     case "PSF":
       return buildPsfPrefill(member, household);
     case "POF":

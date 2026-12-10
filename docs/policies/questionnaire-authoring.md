@@ -73,3 +73,5 @@ After questionnaire JSON changes:
 2. Rebuild `outputs/pretsing-form-json/all_forms.json` if the extraction output changed.
 3. Run `npm --workspace expo test`.
 4. Browser-check UI-affecting changes.
+
+UF Q18 Abdomen is one coded question with Normal (1), Abnormal (2), and Not indicated in report (3). Normalize older cached split definitions into that one control; restore a legacy third-option answer into the canonical field only when it is blank, preserving the original stored evidence. UF task opening prefills woman/husband identity and pregnancy ID from its matching PEF/PFF source, with scoped roster fallback and current local completion date. Never borrow a different woman or pregnancy, invent report findings, or overwrite nonblank draft answers.

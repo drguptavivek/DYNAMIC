@@ -1502,6 +1502,16 @@ export function normalizeQuestionnaireSurveyData(form, data) {
   if (!data || typeof data !== "object") {
     return data || {};
   }
+  if (String(form?.form_code || "").toUpperCase() === "UF") {
+    // Older definitions split Q18 across two controls. Preserve the original
+    // payload, but display its third-option answer through the single Q18.
+    const abdomen = data.uf_organ_status_abdomen;
+    if ((abdomen === undefined || abdomen === null || abdomen === "") &&
+        String(data.uf_organ_status_abdomen_2) === "3") {
+      return { ...data, uf_organ_status_abdomen: data.uf_organ_status_abdomen_2 };
+    }
+    return data;
+  }
   if (isPefForm(form)) {
     const hasRetiredAnswer = PEF_RETIRED_FIELDS.some((fieldName) =>
       Object.prototype.hasOwnProperty.call(data, fieldName)
@@ -1567,9 +1577,21 @@ export function prepareQuestionnaireSurveyJson(form) {
     }));
   }
   if (String(form?.form_code || "").toUpperCase() === "UF") {
-    // Older synced definitions must not restore the retired final report upload.
+    const abdomenContinuation = surveyJson.pages.flatMap(page => page.elements || [])
+      .find(element => element.name === "uf_organ_status_abdomen_2");
+    // The PDF's Q18 choice 3 continued onto its next page, not a new question.
+    // Repair older synced definitions as well as the bundled definition.
     surveyJson.pages = surveyJson.pages.map(page => ({ ...page,
-      elements: (page.elements || []).filter(element => element.name !== "uf_upload_photo_pdf_usg_report_ancy"),
+      elements: (page.elements || [])
+        .filter(element => !["uf_upload_photo_pdf_usg_report_ancy", "uf_organ_status_abdomen_2"].includes(element.name))
+        .map(element => {
+          if (element.name !== "uf_organ_status_abdomen" || !abdomenContinuation) return element;
+          const choices = [...(element.choices || [])];
+          for (const choice of abdomenContinuation.choices || []) {
+            if (!choices.some(existing => String(existing.value) === String(choice.value))) choices.push(choice);
+          }
+          return { ...element, choices };
+        }),
     }));
   }
   surveyJson = scopeDynamicPanelExpressions(surveyJson);
@@ -1653,6 +1675,10 @@ export function prepareQuestionnaireSurveyJson(form) {
     for (const [key, saved] of Object.entries(form?.native_form_translations?.[locale] || {})) {
       translations[key] = { ...translations[key], ...saved,
         choices: { ...translations[key]?.choices, ...saved.choices } };
+    }
+    if (String(form?.form_code || "").toUpperCase() === "UF" && translations.uf_organ_status_abdomen_2?.choices) {
+      translations.uf_organ_status_abdomen = { ...translations.uf_organ_status_abdomen,
+        choices: { ...translations.uf_organ_status_abdomen_2.choices, ...translations.uf_organ_status_abdomen?.choices } };
     }
     if (Object.keys(translations).length) {
       surveyJson = formTranslation.applyFormTextTranslations(surveyJson, locale, translations, form);

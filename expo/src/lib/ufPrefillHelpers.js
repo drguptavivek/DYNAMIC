@@ -1,0 +1,57 @@
+/** UF copies identity from its source pregnancy, never report measurements. */
+const text = value => typeof value === "string" ? value.trim() : "";
+const present = values => values.map(text).filter(Boolean);
+
+function sourceAnswers(response) {
+  try {
+    const answers = response?.answers_json ?? response?.json_payload;
+    const parsed = typeof answers === "string" ? JSON.parse(answers) : answers;
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function sourceMatches(response, task) {
+  const code = String(response?.form_code || "").toUpperCase();
+  if (!["PEF", "PFF"].includes(code)) return false;
+  if (response.household_id !== task.household_id) return false;
+  if (response.site_id != null && task.site_id != null && String(response.site_id) !== String(task.site_id)) return false;
+  if (response.sync_status && !["pending", "synced"].includes(response.sync_status)) return false;
+  const status = response.server_response_status || response.response_status;
+  if (status && !["primary", "accepted"].includes(status)) return false;
+  const answers = sourceAnswers(response);
+  const pregnancyIds = present([answers[`${code.toLowerCase()}_pregnancy_id`], response.pregnancy_id,
+    response.subject_type === "pregnancy" ? response.subject_id : null]);
+  if (!pregnancyIds.length || pregnancyIds.some(id => id !== task.pregnancy_id)) return false;
+  const womanIds = present([answers[`${code.toLowerCase()}_woman_hh_member_id`], response.woman_id,
+    ["person", "woman", "household_member"].includes(response.subject_type) ? response.subject_id : null]);
+  return !womanIds.some(id => id !== task.woman_id);
+}
+
+export function findUfSourceResponse(responses = [], task = {}) {
+  if (!task.household_id || !task.pregnancy_id || !task.woman_id) return null;
+  if (task.subject_type === "pregnancy" && task.subject_id && task.subject_id !== task.pregnancy_id) return null;
+  const linkedId = task.source_form_response_id || task.sourceFormResponseId || task.source_response_id;
+  const linked = linkedId && responses.find(response =>
+    [response.id, response.form_response_id, response.submission_id].includes(linkedId));
+  // An explicit conflicting link must not be silently replaced with another interview.
+  if (linked) return sourceMatches(linked, task) ? linked : null;
+  return responses.filter(response => sourceMatches(response, task)).sort((a, b) =>
+    String(b.submitted_at || b.created_at || "").localeCompare(String(a.submitted_at || a.created_at || "")))[0] || null;
+}
+
+export function buildUfIdentityPrefill(responses, task, member) {
+  const source = findUfSourceResponse(responses, task);
+  const answers = sourceAnswers(source);
+  const sourceCode = String(source?.form_code || "").toLowerCase();
+  const sameMember = member && text(member.individual_id) === task.woman_id &&
+    (!member.household_id || member.household_id === task.household_id) &&
+    (member.site_id == null || task.site_id == null || String(member.site_id) === String(task.site_id));
+  const prefill = {
+    uf_woman_name: text(answers[`${sourceCode}_woman_name`]) || (sameMember ? text(member.member_name || member.name) : ""),
+    uf_husband_name: text(answers[`${sourceCode}_husband_name`]) || (sameMember ? text(member.husband_name) : ""),
+    uf_pregnancy_id: task.pregnancy_id || "",
+  };
+  return { prefill, readOnlyFields: Object.keys(prefill).filter(key => prefill[key] !== "") };
+}

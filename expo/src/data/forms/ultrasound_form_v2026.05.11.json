@@ -761,7 +761,7 @@
           "renderingHint": {
             "render_as": "radio"
           },
-          "rawText": "Organ status: Abdomen 1 Normal 2 Abnormal",
+          "rawText": "Organ status: Abdomen 1 Normal 2 Abnormal 3 not indicated in report",
           "choices": [
             {
               "value": 1,
@@ -786,33 +786,7 @@
                 "te": "",
                 "ur": ""
               }
-            }
-          ],
-          "validationRulesSource": [
-            "single coded option"
-          ]
-        },
-        {
-          "type": "radiogroup",
-          "name": "uf_organ_status_abdomen_2",
-          "title": {
-            "default": "Organ status: Abdomen",
-            "hi": "अंग की स्थिति: पेट",
-            "kn": "",
-            "mr": "",
-            "ta": "",
-            "te": "",
-            "ur": ""
-          },
-          "order": 19,
-          "section_order": 1,
-          "sourceCode": "18",
-          "sourceType": "select_one",
-          "renderingHint": {
-            "render_as": "radio"
-          },
-          "rawText": "Organ status: Abdomen 3 not indicated in report",
-          "choices": [
+            },
             {
               "value": 3,
               "text": {
