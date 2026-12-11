@@ -12,14 +12,18 @@ function sourceAnswers(response) {
   }
 }
 
-function sourceMatches(response, task) {
-  const code = String(response?.form_code || "").toUpperCase();
-  if (!["PEF", "PFF"].includes(code)) return false;
+function inScope(response, task) {
+  if (!response || typeof response !== "object") return false;
   if (response.household_id !== task.household_id) return false;
   if (response.site_id != null && task.site_id != null && String(response.site_id) !== String(task.site_id)) return false;
   if (response.sync_status && !["pending", "synced"].includes(response.sync_status)) return false;
   const status = response.server_response_status || response.response_status;
-  if (status && !["primary", "accepted"].includes(status)) return false;
+  return !status || ["primary", "accepted"].includes(status);
+}
+
+function sourceMatches(response, task) {
+  const code = String(response?.form_code || "").toUpperCase();
+  if (!["PEF", "PFF"].includes(code) || !inScope(response, task)) return false;
   const answers = sourceAnswers(response);
   const pregnancyIds = present([answers[`${code.toLowerCase()}_pregnancy_id`], response.pregnancy_id,
     response.subject_type === "pregnancy" ? response.subject_id : null]);
@@ -27,6 +31,45 @@ function sourceMatches(response, task) {
   const womanIds = present([answers[`${code.toLowerCase()}_woman_hh_member_id`], response.woman_id,
     ["person", "woman", "household_member"].includes(response.subject_type) ? response.subject_id : null]);
   return !womanIds.some(id => id !== task.woman_id);
+}
+
+const husbandName = value => {
+  const name = text(value);
+  return name.toLowerCase() === "husband not in household" ? "" : name;
+};
+const recordedAt = response => Date.parse(response?.submitted_at || response?.created_at || "");
+
+function previousHusbandName(responses, source, task) {
+  const cutoff = recordedAt(source);
+  if (!Number.isFinite(cutoff)) return "";
+  const previous = responses.filter(response => inScope(response, task) &&
+    Number.isFinite(recordedAt(response)) && recordedAt(response) <= cutoff)
+    .sort((left, right) => recordedAt(right) - recordedAt(left));
+  for (const response of previous) {
+    if (!sourceMatches(response, task)) continue;
+    const code = String(response.form_code).toLowerCase();
+    const name = husbandName(sourceAnswers(response)[`${code}_husband_name`]);
+    if (name) return name;
+  }
+  // Older PSF/PEF forms can lack a copied spouse name. Recover only a prior
+  // recorded answer for this woman, never a household head or another pregnancy.
+  for (const response of previous) {
+    const code = String(response.form_code || "").toUpperCase();
+    if (!["WQ", "BWQ", "PSF"].includes(code)) continue;
+    const answers = sourceAnswers(response);
+    const womanIds = present([response.woman_id,
+      !response.subject_type || ["person", "woman", "household_member"].includes(response.subject_type) ? response.subject_id : null,
+      code === "PSF" ? answers.psf_woman_id : answers.wq_enter_structure_id_woman]);
+    if (!womanIds.length || womanIds.some(id => id !== task.woman_id)) continue;
+    const pregnancyIds = present([response.pregnancy_id,
+      response.subject_type === "pregnancy" ? response.subject_id : null,
+      code === "PSF" ? answers.psf_pregnancy_id : answers.wq_pregnancy_id]);
+    if (pregnancyIds.some(id => id !== task.pregnancy_id)) continue;
+    if (code === "PSF" && answers.psf_household_id && answers.psf_household_id !== task.household_id) continue;
+    const name = husbandName(code === "PSF" ? answers.psf_husband_name : answers.wq_husband_partner_name);
+    if (name) return name;
+  }
+  return "";
 }
 
 export function findUfSourceResponse(responses = [], task = {}) {
@@ -50,7 +93,8 @@ export function buildUfIdentityPrefill(responses, task, member) {
     (member.site_id == null || task.site_id == null || String(member.site_id) === String(task.site_id));
   const prefill = {
     uf_woman_name: text(answers[`${sourceCode}_woman_name`]) || (sameMember ? text(member.member_name || member.name) : ""),
-    uf_husband_name: text(answers[`${sourceCode}_husband_name`]) || (sameMember ? text(member.husband_name) : ""),
+    uf_husband_name: husbandName(answers[`${sourceCode}_husband_name`]) ||
+      (source ? previousHusbandName(responses, source, task) : ""),
     uf_pregnancy_id: task.pregnancy_id || "",
   };
   return { prefill, readOnlyFields: Object.keys(prefill).filter(key => prefill[key] !== "") };
