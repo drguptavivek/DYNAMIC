@@ -1,6 +1,14 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { Model } from "survey-core";
+import vm from "node:vm";
+import { transformSync } from "esbuild";
+import { createSurveyModel } from "../polyfills/surveyCoreNative.js";
+import * as nativeModel from "../components/forms/nativeSurveyModel.js";
+import * as numericInput from "../components/forms/renderers/multipleTextValue.js";
+import * as regexValidation from "../components/forms/validators/RegexValidator.js";
+import * as mobileConfirmation from "../components/forms/renderers/mobileNumberConfirmation.js";
+import * as formPopups from "../lib/nativeFormPopups.js";
 import {
   normalizeQuestionnaireSurveyData,
   prepareQuestionnaireSurveyJson,
@@ -61,3 +69,81 @@ assert.equal(normalizeQuestionnaireSurveyData(form, conflicting), conflicting,
   "Do not silently overwrite an existing canonical answer when both old controls were answered");
 assert.deepEqual(normalizeQuestionnaireSurveyData({ form_code: "PEF" }, { [legacyName]: 3 }), { [legacyName]: 3 });
 console.log("UF: one Q18 with three choices, old synced definitions/translations repaired, legacy answers preserved.");
+
+// Exercise the actual numeric renderer and both runtimes: validating only the
+// regex would miss number coercion that removes a decimal point while typing.
+const measurementNames = ["uf_measurement_crown_rump_length_mm",
+  "uf_measurement_bi_parietal_diameter_mm", "uf_measurement_nuchal_translucency_mm"];
+const oldMeasurements = structuredClone(form);
+for (const question of oldMeasurements.pages.flatMap(page => page.elements)) {
+  if (!measurementNames.includes(question.name)) continue;
+  question.inputType = "number";
+  question.renderingHint.render_as = "fixed_width_numeric_boxes";
+  question.validators = question.validators.filter(validator => validator.type !== "regex");
+}
+const oldMeasurementsBefore = structuredClone(oldMeasurements);
+const preparedOldMeasurements = prepareQuestionnaireSurveyJson(oldMeasurements);
+assert.deepEqual(oldMeasurements, oldMeasurementsBefore, "Cached source is not mutated by compatibility preparation");
+const React = { createElement: (type, props, ...children) => ({ type, props: props || {}, children: children.flat(Infinity) }),
+  useRef: value => ({ current: value }) };
+const rendererContext = { module: { exports: {} }, require(name) {
+  if (name === "react") return { ...React, default: React, __esModule: true };
+  if (name === "react-native") return { Alert: { alert() {} }, TextInput: "TextInput" };
+  if (name.endsWith("/QuestionFrame.js")) return { QuestionFrame: "QuestionFrame", controlStyles: {} };
+  if (name.endsWith("/nativeSurveyModel.js")) return nativeModel;
+  if (name.endsWith("/RegexValidator.js")) return regexValidation;
+  if (name.endsWith("/multipleTextValue.js")) return numericInput;
+  if (name.endsWith("/mobileNumberConfirmation.js")) return mobileConfirmation;
+  if (name.endsWith("/nativeFormPopups.js")) return formPopups;
+  throw new Error(name);
+} };
+vm.runInNewContext(transformSync(fs.readFileSync(new URL("../components/forms/renderers/NumberRenderer.js", import.meta.url), "utf8"),
+  { loader: "jsx", format: "cjs" }).code, rendererContext);
+const nodes = node => node && typeof node === "object" ? [node, ...node.children.flatMap(nodes)] : [];
+createSurveyModel({ elements: [] }); // Apply the supported DOM-free validation patch.
+for (const definition of [prepareQuestionnaireSurveyJson(form), preparedOldMeasurements]) {
+  for (const name of measurementNames) {
+    const field = definition.pages.flatMap(page => page.elements).find(question => question.name === name);
+    assert.equal(field.validators.filter(validator => validator.type === "numeric").length, 1);
+    assert.equal(field.validators.filter(validator => validator.type === "regex").length, 1);
+    assert.equal(field.isRequired, undefined, "Optional measurements stay optional");
+    for (const make of [json => new Model(json), createSurveyModel]) {
+      const survey = make({ pages: [{ name: "measurement", elements: [field] },
+        { name: "next", elements: [{ name: "after_measurement", type: "text" }] }] });
+      const question = survey.getQuestionByName(name);
+      // Browser Survey Core is tested headlessly; only DOM focus/scroll is stubbed.
+      survey.scrollElementToTop = () => {};
+      question.focusInputElement = () => {};
+      assert.equal(numericInput.getNativeKeyboardType(question), "decimal-pad");
+      assert.equal(nativeModel.getNativeRendererKind(question), "number");
+      const render = () => nodes(rendererContext.module.exports.NumberRenderer({ question, locale: "en", onChange() {} }))
+        .find(node => node.type === "TextInput");
+      for (const text of ["16", "16.", "16.2", "16.20"]) {
+        render().props.onChangeText(text);
+        assert.equal(survey.getValue(name), text, "Keep the dot and entered precision while typing");
+      }
+      for (const value of [undefined, "", 0, 16, 16.5, 16.25, "0.00", "16.2", "16.20", ".25", "-16.25"]) {
+        survey.currentPageNo = 0;
+        survey.data = { [name]: value };
+        assert.equal(question.validate(), true, `${name} accepts ${String(value)}`);
+        assert.equal(survey.nextPage(), true, "Next accepts whole, one/two decimal and optional empty measurements");
+        assert.equal(survey.validate(), true, "Final validation accepts valid precision");
+        if (value !== undefined && value !== "") assert.equal(survey.getValue(name), value);
+      }
+      for (const value of [16.251, "16.251", "16.250", "0.001", "16.", "not a number"]) {
+        survey.currentPageNo = 0;
+        survey.data = { [name]: value };
+        assert.equal(question.validate(), false, `${name} rejects ${String(value)}`);
+        assert.equal(survey.nextPage(), false, "Next blocks excessive precision restored from a draft too");
+        assert.equal(survey.validate(), false, "Final validation blocks excessive precision");
+        assert.equal(survey.getValue(name), value, "Do not round, truncate or clear the recorded answer");
+      }
+      render().props.onChangeText("16.251");
+      render().props.onBlur({});
+      assert.ok(nativeModel.getNativeQuestionErrors(question).some(message => message.includes("2 decimal places")));
+      assert.equal(survey.getValue(name), "16.251", "Blur reports the error rather than changing the measurement");
+      survey.dispose();
+    }
+  }
+}
+console.log("UF Q11/Q12/Q13: two-decimal precision, native decimal typing, draft restore and navigation/final validation passed.");

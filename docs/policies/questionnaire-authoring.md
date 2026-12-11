@@ -75,3 +75,5 @@ After questionnaire JSON changes:
 4. Browser-check UI-affecting changes.
 
 UF Q18 Abdomen is one coded question with Normal (1), Abnormal (2), and Not indicated in report (3). Normalize older cached split definitions into that one control; restore a legacy third-option answer into the canonical field only when it is blank, preserving the original stored evidence. UF task opening prefills woman/husband identity and pregnancy ID from its matching PEF/PFF source, with scoped roster fallback and current local completion date. Never borrow a different woman or pregnancy, invent report findings, or overwrite nonblank draft answers.
+
+UF Q11 (crown-rump length), Q12 (biparietal diameter) and Q13 (nuchal translucency) accept numeric measurements with at most two decimal places. Apply the same validation to bundled and older downloaded definitions and restored draft values. Whole numbers and one decimal place remain valid; keep optional blanks and do not silently round or truncate entered measurements.

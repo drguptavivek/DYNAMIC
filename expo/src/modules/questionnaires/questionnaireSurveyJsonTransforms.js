@@ -1577,6 +1577,12 @@ export function prepareQuestionnaireSurveyJson(form) {
     }));
   }
   if (String(form?.form_code || "").toUpperCase() === "UF") {
+    const measurementNames = new Set([
+      "uf_measurement_crown_rump_length_mm", "uf_measurement_bi_parietal_diameter_mm",
+      "uf_measurement_nuchal_translucency_mm",
+    ]);
+    const precisionRegex = "^[+-]?(?:\\d+(?:\\.\\d{1,2})?|\\.\\d{1,2})$";
+    const precisionText = "Enter a number with up to 2 decimal places (for example 16, 16.5 or 16.25).";
     const abdomenContinuation = surveyJson.pages.flatMap(page => page.elements || [])
       .find(element => element.name === "uf_organ_status_abdomen_2");
     // The PDF's Q18 choice 3 continued onto its next page, not a new question.
@@ -1585,6 +1591,15 @@ export function prepareQuestionnaireSurveyJson(form) {
       elements: (page.elements || [])
         .filter(element => !["uf_upload_photo_pdf_usg_report_ancy", "uf_organ_status_abdomen_2"].includes(element.name))
         .map(element => {
+          if (measurementNames.has(element.name)) {
+            // Retain decimal entry text so typing a dot or trailing zero does not
+            // coerce it away before precision validation, including saved drafts.
+            const validators = [...(element.validators || [])];
+            if (!validators.some(validator => validator.type === "regex" && validator.regex === precisionRegex)) {
+              validators.push({ type: "regex", regex: precisionRegex, text: { default: precisionText } });
+            }
+            return { ...element, inputType: "text", renderAs: "numeric_textbox", validators };
+          }
           if (element.name !== "uf_organ_status_abdomen" || !abdomenContinuation) return element;
           const choices = [...(element.choices || [])];
           for (const choice of abdomenContinuation.choices || []) {

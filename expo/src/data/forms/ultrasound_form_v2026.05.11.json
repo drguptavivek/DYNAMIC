@@ -468,13 +468,20 @@
           "sourceCode": "11",
           "sourceType": "decimal",
           "renderingHint": {
-            "render_as": "fixed_width_numeric_boxes"
+            "render_as": "numeric_textbox"
           },
           "rawText": "Measurement: Crown-Rump Length |_|_|_| mm",
-          "inputType": "number",
+          "inputType": "text",
           "validators": [
             {
               "type": "numeric"
+            },
+            {
+              "type": "regex",
+              "regex": "^[+-]?(?:\\d+(?:\\.\\d{1,2})?|\\.\\d{1,2})$",
+              "text": {
+                "default": "Enter a number with up to 2 decimal places (for example 16, 16.5 or 16.25)."
+              }
             }
           ]
         },
@@ -495,13 +502,20 @@
           "sourceCode": "12",
           "sourceType": "decimal",
           "renderingHint": {
-            "render_as": "fixed_width_numeric_boxes"
+            "render_as": "numeric_textbox"
           },
           "rawText": "Measurement: Bi Parietal Diameter |_|_|_| mm",
-          "inputType": "number",
+          "inputType": "text",
           "validators": [
             {
               "type": "numeric"
+            },
+            {
+              "type": "regex",
+              "regex": "^[+-]?(?:\\d+(?:\\.\\d{1,2})?|\\.\\d{1,2})$",
+              "text": {
+                "default": "Enter a number with up to 2 decimal places (for example 16, 16.5 or 16.25)."
+              }
             }
           ]
         },
@@ -522,13 +536,20 @@
           "sourceCode": "13",
           "sourceType": "decimal",
           "renderingHint": {
-            "render_as": "fixed_width_numeric_boxes"
+            "render_as": "numeric_textbox"
           },
           "rawText": "Measurement: Nuchal Translucency |_|_|_| mm",
-          "inputType": "number",
+          "inputType": "text",
           "validators": [
             {
               "type": "numeric"
+            },
+            {
+              "type": "regex",
+              "regex": "^[+-]?(?:\\d+(?:\\.\\d{1,2})?|\\.\\d{1,2})$",
+              "text": {
+                "default": "Enter a number with up to 2 decimal places (for example 16, 16.5 or 16.25)."
+              }
             }
           ]
         },
