@@ -2,11 +2,13 @@
 import assert from "node:assert/strict";
 import { Model } from "survey-core";
 import form from "../data/forms/pregnancy_followup_form_v2026.08.25.json" with { type: "json" };
-import { prepareQuestionnaireSurveyJson } from "../modules/questionnaires/questionnaireSurveyJsonTransforms.js";
+import { normalizeQuestionnaireSurveyData, prepareQuestionnaireSurveyJson } from "../modules/questionnaires/questionnaireSurveyJsonTransforms.js";
+import { validatePefUltrasoundReports } from "../modules/attachments/pefUltrasoundReports.js";
 import { shouldShowPffOutcomeReminder } from "../lib/pffOutcomeReminder.js";
 import {
   assertNativeSurveySupport,
   getNativeRendererKind,
+  buildNativeSurveyPreview,
 } from "../components/forms/nativeSurveyModel.js";
 import {
   buildPffLinkedSourcePrefill,
@@ -53,7 +55,7 @@ assert.equal(
   byName.get("pff_additional_symptom_types").choices.find((choice) => choice.value === "N").isExclusive,
   true,
 );
-assert.equal(byName.get("pff_first_ultrasound_report_image").renderAs, "form_single_image");
+assert.equal(byName.get("pff_first_ultrasound_report_image").renderAs, "form_ultrasound_reports");
 assert.equal(byName.get("pff_additional_ultrasound_reports").renderAs, "form_ultrasound_reports");
 assert.equal(byName.get("pff_anc_card_image").renderAs, "form_single_image");
 assert.equal(byName.get("pff_weight_kg_measured_site").validators[1].regex, "^\\d{2,3}\\.\\d$");
@@ -70,8 +72,62 @@ for (const element of elements.filter((item) => /^\d+$/.test(item.sourceCode || 
   assert.ok(!title.startsWith(`${element.sourceCode}. ${element.sourceCode}. `), `Question ${element.sourceCode} has duplicate numbering`);
 }
 assert.equal(model.getQuestionByName("pff_first_ultrasound_report_image").title, "Upload first ultrasound report");
-assert.equal(getNativeRendererKind(model.getQuestionByName("pff_first_ultrasound_report_image")), "pef-anc-card-image");
+assert.equal(getNativeRendererKind(model.getQuestionByName("pff_first_ultrasound_report_image")), "pef-ultrasound-reports");
 assert.equal(getNativeRendererKind(model.getQuestionByName("pff_additional_ultrasound_reports")), "pef-ultrasound-reports");
+
+const cachedDefinition = structuredClone(form);
+const cachedFirstUpload = cachedDefinition.pages.flatMap(page => page.elements || [])
+  .find(question => question.name === "pff_first_ultrasound_report_image");
+cachedFirstUpload.renderAs = "form_single_image";
+const repairedFirstUpload = new Model(prepareQuestionnaireSurveyJson(cachedDefinition))
+  .getQuestionByName("pff_first_ultrasound_report_image");
+assert.equal(getNativeRendererKind(repairedFirstUpload), "pef-ultrasound-reports", "Cached Q13 definitions use the PEF multi-report control");
+assert.equal(cachedFirstUpload.renderAs, "form_single_image", "Preparing a cached definition does not mutate it");
+assert.equal(repairedFirstUpload.isRequired, cachedFirstUpload.isRequired);
+assert.equal(repairedFirstUpload.visibleIf, model.getQuestionByName("pff_first_ultrasound_report_image").visibleIf, "Cached and bundled Q13 upload keep the same branch conditions");
+const repairedAgain = new Model(prepareQuestionnaireSurveyJson(prepareQuestionnaireSurveyJson(cachedDefinition)))
+  .getQuestionByName("pff_first_ultrasound_report_image");
+assert.equal(getNativeRendererKind(repairedAgain), "pef-ultrasound-reports", "Repeating the Q13 repair keeps the multi-report control");
+
+const legacyFirstImage = {
+  attachment_id: "legacy-first-image", local_uri: "file:///legacy.jpg",
+  mime_type: "image/jpeg", original_name: "legacy.jpg", file_size: 123,
+  server_attachment_id: "server-image", download_url: "/attachments/server-image",
+};
+const legacyAnswers = { pff_first_ultrasound_report_image: legacyFirstImage, pff_ultrasound_facility: "Clinic" };
+const restoredLegacy = normalizeQuestionnaireSurveyData(form, legacyAnswers);
+assert.equal(restoredLegacy.pff_first_ultrasound_report_image.report_count, 1);
+assert.deepEqual(restoredLegacy.pff_first_ultrasound_report_image.reports[0].images, [legacyFirstImage], "Old single images retain their identity and metadata");
+assert.equal(restoredLegacy.pff_ultrasound_facility, "Clinic");
+assert.equal(legacyAnswers.pff_first_ultrasound_report_image, legacyFirstImage, "Restore leaves saved evidence unchanged");
+assert.notEqual(restoredLegacy.pff_first_ultrasound_report_image.reports[0].images[0], legacyFirstImage, "The restored legacy image is cloned");
+assert.equal(restoredLegacy.pff_first_ultrasound_report_image.reports[0].ultrasound_date, "");
+assert.match(validatePefUltrasoundReports(restoredLegacy.pff_first_ultrasound_report_image), /date/i, "An undated legacy draft asks for its date without inventing one");
+assert.deepEqual(normalizeQuestionnaireSurveyData(form, {}), {}, "Absent upload answers stay absent");
+const twoImageReport = {
+  report_count: 2,
+  reports: [1, 2].map(number => ({
+    report_id: `report-${number}`, ultrasound_date: "2026-12-10",
+    images: [1, 2].map(image => ({ ...legacyFirstImage, attachment_id: `report-${number}-image-${image}` })),
+  })),
+};
+assert.equal(validatePefUltrasoundReports(twoImageReport), null, "Q13 accepts dated reports with two images each, just like PEF");
+assert.deepEqual(normalizeQuestionnaireSurveyData(form, { pff_first_ultrasound_report_image: twoImageReport })
+  .pff_first_ultrasound_report_image, twoImageReport, "New report collections retain all reports and image metadata");
+assert.deepEqual(normalizeQuestionnaireSurveyData(form, {
+  pff_first_ultrasound_report_image: { attachment_id: "not-a-legacy-image", reports: null },
+}).pff_first_ultrasound_report_image, { report_count: 0, reports: [] }, "Malformed collection values are not reinterpreted as old root images");
+assert.match(validatePefUltrasoundReports({ ...twoImageReport, report_count: 3 }), /Add all 3/);
+assert.match(validatePefUltrasoundReports({ report_count: 6, reports: [] }), /1 to 5/);
+const legacyPreviewModel = new Model(prepareQuestionnaireSurveyJson(form));
+legacyPreviewModel.data = {
+  pff_visit_type: 1, pff_vital_migration_status_woman: 1, pff_pregnancy_status: 1,
+  pff_ultrasound_form_already_been_filled: 1, pff_any_time_during_pregnancy_ultrasound_test: 1,
+  pff_first_ultrasound_report: 1, pff_first_ultrasound_report_image: legacyFirstImage,
+};
+const legacyPreviewUpload = buildNativeSurveyPreview(legacyPreviewModel)
+  .flatMap(page => page.questions).find(question => question.name === "pff_first_ultrasound_report_image");
+assert.equal(legacyPreviewUpload.value, "1. Date not selected", "Read-only preview retains an old single-image upload");
 
 model.setValue("pff_visit_type", 1);
 model.setValue("pff_vital_migration_status_woman", 1);

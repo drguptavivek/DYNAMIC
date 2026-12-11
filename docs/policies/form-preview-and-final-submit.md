@@ -71,3 +71,5 @@ After Confirm and Submit passes:
 5. return the user to the appropriate form/task route
 
 No downstream state changes may happen from preview alone.
+
+PFF Q13 uses the same ultrasound-report collection control as PEF: one to five dated reports, with one or two images per report. Keep the existing `pff_first_ultrasound_report_image` field identity and Q13 Yes/No routing. Drafts, pending corrections and final submissions retain every image and its report/image sequence and scan date. Older single-image PFF answers remain readable and uploadable; opening them in the new control retains the original image without inventing a scan date. ANC images remain single-image controls.

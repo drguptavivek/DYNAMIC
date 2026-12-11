@@ -799,10 +799,10 @@ export function QuestionnaireDashboard({
           options.name === PFF_FIRST_ULTRASOUND_IMAGE_FIELD &&
           Number(sender.getValue("pff_first_ultrasound_report")) === 1
         ) {
-          const message = validatePefAncCardImage(
+          const message = validatePefUltrasoundReports(
             options.value ?? sender.getValue(PFF_FIRST_ULTRASOUND_IMAGE_FIELD),
           );
-          if (message) options.error = message.replace("ANC card", "ultrasound report");
+          if (message) options.error = message;
         }
         if (
           options.name === PFF_ADDITIONAL_ULTRASOUND_REPORTS_FIELD &&

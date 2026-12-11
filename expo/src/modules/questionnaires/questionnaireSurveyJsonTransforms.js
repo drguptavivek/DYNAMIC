@@ -4,6 +4,7 @@ import formTranslation from "../../../../shared/formTranslation.cjs";
  * Applies form-specific compatibility transforms before a definition enters Survey Core.
  */
 import { prepareSurveyJson } from "../../lib/prepareSurveyJson.js";
+import { normalizePffFirstUltrasoundReports } from "../attachments/pefUltrasoundReports.js";
 import {
   PEF_NEGATIVE_UPT_VALUE,
   PEF_ON_SPOT_UPT_RESULT_FIELD,
@@ -1502,6 +1503,14 @@ export function normalizeQuestionnaireSurveyData(form, data) {
   if (!data || typeof data !== "object") {
     return data || {};
   }
+  if (String(form?.form_code || "").toUpperCase() === PFF_FORM_CODE) {
+    const firstReports = data.pff_first_ultrasound_report_image;
+    if (!firstReports || typeof firstReports !== "object") return data;
+    return {
+      ...data,
+      pff_first_ultrasound_report_image: normalizePffFirstUltrasoundReports(firstReports),
+    };
+  }
   if (String(form?.form_code || "").toUpperCase() === "UF") {
     // Older definitions split Q18 across two controls. Preserve the original
     // payload, but display its third-option answer through the single Q18.
@@ -1617,6 +1626,13 @@ export function prepareQuestionnaireSurveyJson(form) {
     surveyJson = applyPefNegativeUptOutcome(surveyJson);
   }
   if (String(form?.form_code || "").toUpperCase() === PFF_FORM_CODE) {
+    // Repair cached definitions while retaining the existing field identity and routing.
+    surveyJson.pages = surveyJson.pages.map(page => ({ ...page,
+      elements: (page.elements || []).map(element =>
+        element.name === "pff_first_ultrasound_report_image"
+          ? { ...element, sourceType: "image_collection", renderAs: "form_ultrasound_reports" }
+          : element),
+    }));
     surveyJson = applyPffDeathStop(surveyJson);
   }
   if (isHhqForm(form)) {

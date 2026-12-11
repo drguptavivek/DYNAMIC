@@ -1033,9 +1033,9 @@ router.post(
       const imageSequence = Number.parseInt(String(req.body?.image_sequence || "1"), 10);
       const isUltrasound = [
         PEF_ULTRASOUND_REPORTS_FIELD,
+        PFF_FIRST_ULTRASOUND_IMAGE_FIELD,
         PFF_ADDITIONAL_ULTRASOUND_REPORTS_FIELD,
       ].includes(questionName);
-      const isSingleUltrasound = questionName === PFF_FIRST_ULTRASOUND_IMAGE_FIELD;
       const isAncCard = [PEF_ANC_CARD_IMAGE_FIELD, PFF_ANC_CARD_IMAGE_FIELD].includes(questionName);
       const validFormQuestion =
         (formCode === "PEF" && [PEF_ULTRASOUND_REPORTS_FIELD, PEF_ANC_CARD_IMAGE_FIELD].includes(questionName)) ||
@@ -1047,11 +1047,10 @@ router.post(
 
       if (
         !attachmentId || !responseId || !validFormQuestion ||
-        (!isUltrasound && !isSingleUltrasound && !isAncCard) || !householdId || !womanId ||
+        (!isUltrasound && !isAncCard) || !householdId || !womanId ||
         !deviceId || !displayName || !Number.isInteger(sequence) ||
         !Number.isInteger(imageSequence) ||
         (isUltrasound && (sequence < 1 || sequence > 5 || imageSequence < 1 || imageSequence > 2)) ||
-        (isSingleUltrasound && (sequence !== 1 || imageSequence !== 1)) ||
         (isAncCard && (sequence !== 1 || imageSequence !== 1))
       ) {
         return sendError(res, 400, "INVALID_ATTACHMENT_METADATA", "Invalid form attachment metadata");
@@ -1059,7 +1058,7 @@ router.post(
       if (isUltrasound && ultrasoundDate && !isIsoCalendarDate(ultrasoundDate)) {
         return sendError(res, 400, "INVALID_ULTRASOUND_DATE", "Ultrasound date must use YYYY-MM-DD format");
       }
-      if ((isAncCard || isSingleUltrasound) && ultrasoundDate) {
+      if (isAncCard && ultrasoundDate) {
         return sendError(res, 400, "INVALID_ATTACHMENT_METADATA", "ANC card images cannot include an ultrasound date");
       }
       if (!req.file || !req.file.mimetype.startsWith("image/")) {

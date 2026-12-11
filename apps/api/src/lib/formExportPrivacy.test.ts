@@ -69,6 +69,13 @@ test("Non-PIS preserves roster rows and clinical codes while masking nested iden
     wq_01_respondent_s_backgr_in_what_month_and_year_were_you_born: { month: "02", year: "1998" },
     pef_blood_pressure: { systolic: 120, diastolic: 80 },
     pef_anc_card_image: { attachment_id: "private-image-id", local_uri: "file:///PRIVATE_CARD.jpg" },
+    pff_first_ultrasound_report_image: {
+      report_count: 2,
+      reports: [
+        { ultrasound_date: "2026-10-01", images: [{ attachment_id: "PRIVATE_FIRST", relative_path: "imageuploads/PRIVATE_FIRST.jpg" }] },
+        { ultrasound_date: "2026-10-02", images: [{ attachment_id: "PRIVATE_SECOND", local_uri: "file:///PRIVATE_SECOND.jpg" }] },
+      ],
+    },
     pff_additional_ultrasound_reports: [{ images: [{ relative_path: "imageuploads/PRIVATE.jpg" }] }],
     narrative: { comments: "PRIVATE_NOTE", otherSpecify: "PRIVATE_OTHER" },
     national_id: "PRIVATE_GOVERNMENT_ID", pof_delivery_date: "2026-10-01", baf_birth_date: "2026-10-01",
@@ -101,6 +108,8 @@ test("Non-PIS preserves roster rows and clinical codes while masking nested iden
   assert.equal(masked.wq_pregnancy_history[0].pregnancy_02_reproduction_is_name_still_alive, 1);
   assert.equal(masked.wq_pregnancy_history[0].pregnancy_02_reproduction_if_born_alive_and_still_living_is_name_liv, 2);
   assert.deepEqual(masked.pef_blood_pressure, { systolic: 120, diastolic: 80 });
+  assert.equal(masked.pff_first_ultrasound_report_image as unknown, FORM_EXPORT_MASK,
+    "Non-PIS masks the entire first-ultrasound report collection, including nested image locations");
   assert.equal(masked.wq_interview_date, "2026-10-28");
   assert.equal(masked.uf_ultrasound_date, "2026-09-01");
   assert.equal(masked.ordinary_code, 0);

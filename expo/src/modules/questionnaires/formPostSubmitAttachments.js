@@ -31,7 +31,8 @@ export function preparePostSubmitAttachments({ response, payload, attachments = 
     }
     const uri = old?.local_uri || image.local_uri;
     if (!old) {
-      const directory = /anc_card|first_ultrasound_report_image/.test(questionName) ? "pef-anc-card" : "pef-ultrasound-reports";
+      const legacyFirstImage = questionName === "pff_first_ultrasound_report_image" && !Array.isArray(nextPayload[questionName]?.reports);
+      const directory = /anc_card/.test(questionName) || legacyFirstImage ? "pef-anc-card" : "pef-ultrasound-reports";
       if (!/^file:\/\/\//.test(String(uri)) || /[?#\\]|(?:^|\/)\.\.(?:\/|$)|%2e|%2f/i.test(String(uri)) ||
         !String(uri).endsWith(`/${directory}/${id}.${String(uri).split(".").at(-1)}`) ||
         !/\.(?:jpg|jpeg|png|webp|heic|heif)$/i.test(String(uri))) {
@@ -52,7 +53,7 @@ export function preparePostSubmitAttachments({ response, payload, attachments = 
   }
   for (const [flag, field, multiple] of fields) {
     if (Number(nextPayload[flag]) !== 1) { delete nextPayload[field]; continue; }
-    if (multiple) {
+    if (multiple || (field === "pff_first_ultrasound_report_image" && Array.isArray(nextPayload[field]?.reports))) {
       const value = normalizePefUltrasoundReports(nextPayload[field]);
       value.reports = value.reports.map((report, reportIndex) => ({ ...report,
         images: report.images.map((image, imageIndex) => imageValue(image, field, reportIndex, imageIndex, report.ultrasound_date)) }));

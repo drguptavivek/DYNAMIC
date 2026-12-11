@@ -19,10 +19,10 @@ test("multipart PEF/PFF uploads store exact bytes and safely retry after failure
   let selectResults: any[][] = [];
   let failInsert = false;
   const mockedDb = db as any;
-  mockedDb.select = () => ({ from: () => ({ where: () => ({
+  mockedDb.select = () => ({ from: () => { const query = { innerJoin: () => query, where: () => ({
     limit: async () => selectResults.shift() || [],
     then: (resolve: (rows: any[]) => unknown) => resolve(selectResults.shift() || []),
-  }) }) });
+  }) }; return query; } });
   mockedDb.insert = (table: unknown) => ({ values: async (row: any) => {
     assert.equal(table, schema.formAttachments);
     if (failInsert) throw new Error("injected metadata persistence failure");
@@ -39,7 +39,7 @@ test("multipart PEF/PFF uploads store exact bytes and safely retry after failure
     const previous = rows.get(req.body.attachment_id);
     selectResults = [
       [{ authorized: true, user_id: "worker-1" }],
-      [{ household_id: "2-02-0001-01" }],
+      [{ household_id: "2-02-0001-01", site_id: 2, locality_code: "02" }],
       req.body.woman_id === "2-02-0001-01-02" ? [{ woman_id: req.body.woman_id }] : [],
     ];
     if (req.body.woman_id !== "2-02-0001-01-02") selectResults.push([]);
@@ -110,6 +110,40 @@ test("multipart PEF/PFF uploads store exact bytes and safely retry after failure
     const jpegResult = await upload(jpegImage, jpeg);
     assert.ok(jpegResult.data.relative_path.endsWith(".jpg"));
     assert.deepEqual(await readFile(path.join(root, jpegResult.data.relative_path.replace(/^imageuploads\//, ""))), jpeg);
+    assert.equal(rows.get("pff_first_ultrasound_report_image").ultrasound_date, null,
+      "Legacy first-ultrasound images remain valid without a report date");
+    for (const [report, image] of [[1, 2], [5, 2]]) {
+      const firstReport = {
+        ...attachment("PFF", "pff_first_ultrasound_report_image", `-${report}-${image}`),
+        report_sequence: report, image_sequence: image, ultrasound_date: "2026-10-08",
+      };
+      const result = await upload(firstReport);
+      const row = rows.get(firstReport.attachment_id);
+      assert.equal(row.report_sequence, report);
+      assert.equal(row.image_sequence, image);
+      assert.equal(row.ultrasound_date, "2026-10-08");
+      assert.deepEqual(await upload(firstReport), result, "Multi-report images retry idempotently");
+    }
+    for (const metadata of [
+      { report_sequence: 0 }, { report_sequence: 6 }, { image_sequence: -1 }, { image_sequence: 3 },
+      { form_code: "PEF" },
+    ]) {
+      await assert.rejects(upload({
+        ...attachment("PFF", "pff_first_ultrasound_report_image", "invalid-metadata"), ...metadata,
+      }), /Invalid form attachment metadata/);
+    }
+    for (const date of ["not-a-date", "2026-02-30"]) {
+      await assert.rejects(upload({
+        ...attachment("PFF", "pff_first_ultrasound_report_image", "invalid-date"), ultrasound_date: date,
+      }), /Ultrasound date must use YYYY-MM-DD/);
+    }
+    for (const form of ["PEF", "PFF"]) {
+      for (const metadata of [{ report_sequence: 2 }, { image_sequence: 2 }, { ultrasound_date: "2026-10-08" }]) {
+        await assert.rejects(upload({
+          ...attachment(form, `${form.toLowerCase()}_anc_card_image`, "invalid-multi"), ...metadata,
+        }), /Invalid form attachment metadata|ANC card images cannot include/);
+      }
+    }
   } finally {
     await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
     mockedDb.select = originalSelect;

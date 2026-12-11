@@ -438,6 +438,17 @@ for (const [index, selectedMode] of [[0, 2], [1, 1]]) {
       pff_visit_type: selectedMode,
       pff_pregnancy_status: 1,
       pff_vital_migration_status_woman: 1,
+      pff_first_ultrasound_report: 1,
+      pff_first_ultrasound_report_image: index === 0 ? {
+        report_count: 2,
+        reports: [0, 1].map(reportIndex => ({ report_id: `pff-report-${reportIndex}`,
+          ultrasound_date: `2026-09-${20 + reportIndex}`,
+          images: [0, 1].map(imageIndex => ({ attachment_id: `pff-first-${reportIndex}-${imageIndex}`,
+            local_uri: `file:///documents/pef-ultrasound-reports/pff-first-${reportIndex}-${imageIndex}.jpg`,
+            mime_type: "image/jpeg", original_name: "report.jpg", file_size: 100 })),
+        })),
+      } : { attachment_id: "legacy-pff-first", local_uri: "file:///documents/pef-anc-card/legacy-pff-first.jpg",
+        mime_type: "image/jpeg", original_name: "legacy.jpg", file_size: 100 },
     },
     deviceId: "device-1",
   });
@@ -445,6 +456,21 @@ for (const [index, selectedMode] of [[0, 2], [1, 1]]) {
   const state = JSON.parse(window.localStorage.getItem("dynamic_web_sqlite_v2") || "{}");
   const storedResponse = state.form_responses.find((row) => row.id === pffSubmission.id);
   assert.equal(JSON.parse(storedResponse.answers_json).pff_visit_type, selectedMode);
+  const savedFirst = JSON.parse(storedResponse.answers_json).pff_first_ultrasound_report_image;
+  assert.equal(JSON.stringify(savedFirst).includes("local_uri"), false);
+  const firstAttachments = JSON.parse(window.localStorage.getItem("dynamic_form_attachments_v1") || "[]")
+    .filter(row => row.form_response_id === pffSubmission.id);
+  if (index === 0) {
+    assert.equal(savedFirst.report_count, 2);
+    assert.equal(firstAttachments.length, 4);
+    assert.deepEqual(firstAttachments.map(row => [row.report_sequence, row.image_sequence, row.ultrasound_date]),
+      [[1, 1, "2026-09-20"], [1, 2, "2026-09-20"], [2, 1, "2026-09-21"], [2, 2, "2026-09-21"]]);
+  } else {
+    assert.equal(savedFirst.attachment_id, "legacy-pff-first");
+    assert.equal(firstAttachments.length, 1);
+    assert.equal(firstAttachments[0].ultrasound_date, null);
+  }
+
   for (const [roundIndex, round] of scheduledPffRounds.entries()) {
     const storedTask = state.follow_up_tasks.find((row) => row.task_key === round.task_key);
     assert.equal(storedTask.default_expected_mode, plannedModes[roundIndex]);

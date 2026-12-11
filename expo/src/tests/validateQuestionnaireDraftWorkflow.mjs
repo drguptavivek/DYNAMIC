@@ -482,3 +482,24 @@ damagedRows.find((row) => row.draft_id === womanB.draft_id).json_payload.wq_ente
 store.set("dynamic_questionnaire_drafts_v1", JSON.stringify(damagedRows));
 assert.equal(await getActiveQuestionnaireDraft({ ...otherWomanContext, preferredDraftId: womanB.draft_id }), null,
   "legacy drafts with another woman's readonly ID must remain stored but never restore");
+
+const pffReports = { report_count: 2, reports: [0, 1].map(reportIndex => ({
+  report_id: `pff-report-${reportIndex}`, ultrasound_date: `2026-11-${20 + reportIndex}`,
+  images: [0, 1].map(imageIndex => ({ attachment_id: `pff-image-${reportIndex}-${imageIndex}`,
+    local_uri: "file:///private/device-only.jpg", mime_type: "image/jpeg", file_size: 100 })),
+})) };
+const pffCollectionBackup = toDraftSyncRecord({ ...crossDeviceDraft, form_code: "PFF",
+  json_payload: { household_id: "2-02-0009-01", pff_first_ultrasound_report_image: pffReports } });
+const backedUpReports = pffCollectionBackup.json_payload.pff_first_ultrasound_report_image;
+assert.equal(JSON.stringify(backedUpReports).includes("local_uri"), false);
+assert.equal(backedUpReports.reports.length, 2);
+assert.equal(backedUpReports.reports[1].images.length, 2);
+assert.equal(backedUpReports.reports[1].report_sequence, 2);
+assert.equal(backedUpReports.reports[1].images[1].image_sequence, 2);
+assert.equal(backedUpReports.reports[1].ultrasound_date, "2026-11-21");
+const oldFirstBackup = toDraftSyncRecord({ ...crossDeviceDraft, form_code: "PFF",
+  json_payload: { household_id: "2-02-0009-01", pff_first_ultrasound_report_image: {
+    attachment_id: "legacy-first-image", local_uri: "file:///private/legacy.jpg", mime_type: "image/jpeg" } } });
+assert.equal(oldFirstBackup.json_payload.pff_first_ultrasound_report_image.attachment_id, "legacy-first-image");
+assert.equal(oldFirstBackup.json_payload.pff_first_ultrasound_report_image.local_uri, undefined);
+console.log("PFF first ultrasound draft backups retain collection metadata and legacy single-image compatibility.");

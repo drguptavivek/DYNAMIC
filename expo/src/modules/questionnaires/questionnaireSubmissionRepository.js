@@ -1328,11 +1328,16 @@ export async function saveQuestionnaireSubmission({
   if (String(formCode || "").toUpperCase() === "PFF") {
     if (Number(finalPayload.pff_first_ultrasound_report) === 1) {
       finalizedPffFirstUltrasoundImage = finalPayload[PFF_FIRST_ULTRASOUND_IMAGE_FIELD];
-      const attachmentError = validatePefAncCardImage(finalizedPffFirstUltrasoundImage);
+      const multipleReports = Array.isArray(finalizedPffFirstUltrasoundImage?.reports);
+      const attachmentError = multipleReports
+        ? validatePefUltrasoundReports(finalizedPffFirstUltrasoundImage)
+        : validatePefAncCardImage(finalizedPffFirstUltrasoundImage);
       if (attachmentError) throw new Error(attachmentError.replace("ANC card", "ultrasound report"));
       finalPayload = {
         ...finalPayload,
-        [PFF_FIRST_ULTRASOUND_IMAGE_FIELD]: sanitizePefAncCardImage(finalizedPffFirstUltrasoundImage),
+        [PFF_FIRST_ULTRASOUND_IMAGE_FIELD]: multipleReports
+          ? sanitizePefUltrasoundReports(finalizedPffFirstUltrasoundImage)
+          : sanitizePefAncCardImage(finalizedPffFirstUltrasoundImage),
       };
     } else if (Object.prototype.hasOwnProperty.call(finalPayload, PFF_FIRST_ULTRASOUND_IMAGE_FIELD)) {
       finalPayload = { ...finalPayload };
@@ -1413,7 +1418,9 @@ export async function saveQuestionnaireSubmission({
     await saveFinalizedAttachments({
       response,
       questionName: PFF_FIRST_ULTRASOUND_IMAGE_FIELD,
-      value: { reports: [finalizedPffFirstUltrasoundImage] },
+      value: Array.isArray(finalizedPffFirstUltrasoundImage.reports)
+        ? finalizedPffFirstUltrasoundImage
+        : { reports: [finalizedPffFirstUltrasoundImage] },
       womanId: taskContext?.woman_id || taskContext?.household_member_id,
       taskContext,
     });

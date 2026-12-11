@@ -21,6 +21,14 @@ const captureFilename = require.resolve("../modules/questionnaires/formPostSubmi
 const captureStub = new Module(captureFilename); captureStub.loaded = true;
 captureStub.exports = { captureFormPostSubmitBefore: async () => null, captureFormPostSubmitAfter: async () => false };
 require.cache[captureFilename] = captureStub;
+// Finalized image writes also lazily load taskSchema; lower that import for this isolated native binding.
+const attachmentFilename = require.resolve("../modules/attachments/attachmentRepository.js");
+const nativeAttachments = new Module(attachmentFilename); nativeAttachments.filename = attachmentFilename;
+nativeAttachments.paths = Module._nodeModulePaths(new URL("../modules/attachments", import.meta.url).pathname.replace(/^\/(\w:)/, "$1"));
+nativeAttachments._compile(require("esbuild").transformSync(fs.readFileSync(attachmentFilename, "utf8"),
+  { format: "cjs", supported: { "dynamic-import": false } }).code, attachmentFilename);
+require.cache[attachmentFilename] = nativeAttachments;
+
 // Lower only the native lazy imports, as Metro does, so real repositories use the isolated SQLite binding.
 const filename = require.resolve("../modules/questionnaires/questionnaireSubmissionRepository.js");
 const compiled = require("esbuild").transformSync(fs.readFileSync(filename, "utf8"), { format: "cjs", supported: { "dynamic-import": false } }).code;
@@ -43,6 +51,14 @@ const values = {
 };
 const variants = Object.entries(values).concat([
   ["PEF", { ...values.PEF, pef_on_spot_upt_result: 2 }],
+  ["PFF", { ...values.PFF, pff_first_ultrasound_report: 1,
+    pff_first_ultrasound_report_image: { report_count: 2, reports: [0, 1].map(reportIndex => ({
+      report_id: `native-report-${reportIndex}`, ultrasound_date: `2026-11-${20 + reportIndex}`,
+      images: [0, 1].map(imageIndex => ({ attachment_id: `native-image-${reportIndex}-${imageIndex}`,
+        local_uri: `file:///documents/pef-ultrasound-reports/native-image-${reportIndex}-${imageIndex}.jpg`,
+        mime_type: "image/jpeg", original_name: "scan.jpg", file_size: 100 })),
+    })) } }],
+
   ["PFF", { ...values.PFF, pff_pregnancy_status: 2 }], ["PFF", { ...values.PFF, pff_pregnancy_status: 3 }],
   ["PFF", { ...values.PFF, pff_vital_migration_status_woman: 2 }],
 ]);
@@ -83,6 +99,13 @@ for (const [code, payload] of variants) for (const mode of routingFor(code, payl
   if (code === "PFF") db.runSync("INSERT INTO follow_up_tasks (id,task_key,household_id,subject_type,subject_id,woman_id,pregnancy_id,task_type,status,lifecycle_status) VALUES ('sibling','sibling-key',?,'pregnancy',?,?,?,'PFF','open','open')", [hh, pregnancy, woman, pregnancy]);
   const before = readProjection();
   const response = await saveQuestionnaireSubmission({ formCode: code, formVersion: "test", payload, taskId: task.id, taskContext: task, deviceId: "device", userId: user });
+  if (payload.pff_first_ultrasound_report_image?.reports) {
+    const images = db.getAllSync("SELECT * FROM form_attachments WHERE form_response_id = ? ORDER BY report_sequence,image_sequence", [response.id]);
+    assert.equal(images.length, 4);
+    assert.deepEqual(images.map(row => [row.report_sequence, row.image_sequence, row.ultrasound_date]),
+      [[1, 1, "2026-11-20"], [1, 2, "2026-11-20"], [2, 1, "2026-11-21"], [2, 2, "2026-11-21"]]);
+    assert.equal(JSON.stringify(response.answers_json).includes("local_uri"), false);
+  }
   const submitted = Date.parse(response.submitted_at); let time = submitted + 1000;
   const repo = createFormPostSubmitRepository({ db, activeUserId: () => user, now: () => time,
     getEligibility: async () => ({ eligible: true, expiresAt: submitted + 600000 }) });

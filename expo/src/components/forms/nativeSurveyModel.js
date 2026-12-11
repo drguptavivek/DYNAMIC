@@ -1,4 +1,5 @@
 import { getNativeFormText, formatNativeFormText, NATIVE_QUESTION_TITLE_KEYS } from "../../lib/nativeFormText.js";
+import { normalizePffFirstUltrasoundReports } from "../../modules/attachments/pefUltrasoundReports.js";
 /**
  * Centralizes native renderer selection, localized Survey Core metadata, values, and previews.
  */
@@ -847,7 +848,10 @@ function displayValue(question) {
     return getNativeQuestionChoices(question, question.survey?.locale).find((choice) => String(choice.value) === "98")?.text || "98";
   }
   if (["pef_ultrasound_reports", "form_ultrasound_reports"].includes(question?.renderAs)) {
-    const reports = Array.isArray(question.value?.reports) ? question.value.reports : [];
+    const value = question.name === "pff_first_ultrasound_report_image"
+      ? normalizePffFirstUltrasoundReports(question.value)
+      : question.value;
+    const reports = Array.isArray(value?.reports) ? value.reports : [];
     return reports.length > 0
       ? reports.map((report, index) => `${index + 1}. ${report.ultrasound_date || "Date not selected"}`).join("; ")
       : "-";

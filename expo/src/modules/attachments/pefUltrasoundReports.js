@@ -37,6 +37,19 @@ export function normalizePefUltrasoundReports(value) {
   };
 }
 
+/** Retain the image from older PFF Q13 drafts without inventing a scan date. */
+export function normalizePffFirstUltrasoundReports(value) {
+  if (value && typeof value === "object" && !Array.isArray(value) &&
+      value.attachment_id && !Object.prototype.hasOwnProperty.call(value, "reports")) {
+    return normalizePefUltrasoundReports({ report_count: 1, reports: [{
+      report_id: value.report_id || value.attachment_id,
+      ultrasound_date: value.ultrasound_date || "",
+      images: [{ ...value }],
+    }] });
+  }
+  return normalizePefUltrasoundReports(value);
+}
+
 export function validatePefUltrasoundReports(value) {
   const normalized = normalizePefUltrasoundReports(value);
   if (normalized.report_count < 1 || normalized.report_count > PEF_ULTRASOUND_REPORTS_MAX) {
