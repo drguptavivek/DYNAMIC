@@ -84,6 +84,30 @@ export function findUfSourceResponse(responses = [], task = {}) {
     String(b.submitted_at || b.created_at || "").localeCompare(String(a.submitted_at || a.created_at || "")))[0] || null;
 }
 
+/** Shared UF/PFF spouse resolution; retained snapshots supply names, never dates. */
+export function resolvePregnancyHusbandName(responses, task, source, retainedPefSnapshot = null) {
+  if (!task.household_id || !task.pregnancy_id || !task.woman_id) return "";
+  if (task.subject_type === "pregnancy" && task.subject_id && task.subject_id !== task.pregnancy_id) return "";
+  const linkedId = task.source_form_response_id || task.sourceFormResponseId || task.source_response_id;
+  const linked = linkedId && responses.find(response =>
+    [response?.id, response?.form_response_id, response?.submission_id].includes(linkedId));
+  if (linked && (!source || ![source.id, source.form_response_id, source.submission_id].includes(linkedId))) return "";
+  if (source && !sourceMatches(source, task)) return "";
+  const answers = sourceAnswers(source);
+  const code = String(source?.form_code || "").toLowerCase();
+  const recordedName = husbandName(answers[`${code}_husband_name`]);
+  if (recordedName) return recordedName;
+  if (retainedPefSnapshot?.pef_pregnancy_id === task.pregnancy_id &&
+      retainedPefSnapshot?.pef_woman_hh_member_id === task.woman_id &&
+      text(task.woman_id).startsWith(`${task.household_id}-`) &&
+      (!retainedPefSnapshot.household_id || retainedPefSnapshot.household_id === task.household_id) &&
+      (retainedPefSnapshot.site_id == null || task.site_id == null || String(retainedPefSnapshot.site_id) === String(task.site_id))) {
+    const retainedName = husbandName(retainedPefSnapshot.pef_husband_name);
+    if (retainedName) return retainedName;
+  }
+  return source ? previousHusbandName(responses, source, task) : "";
+}
+
 export function buildUfIdentityPrefill(responses, task, member) {
   const source = findUfSourceResponse(responses, task);
   const answers = sourceAnswers(source);
@@ -93,8 +117,7 @@ export function buildUfIdentityPrefill(responses, task, member) {
     (member.site_id == null || task.site_id == null || String(member.site_id) === String(task.site_id));
   const prefill = {
     uf_woman_name: text(answers[`${sourceCode}_woman_name`]) || (sameMember ? text(member.member_name || member.name) : ""),
-    uf_husband_name: husbandName(answers[`${sourceCode}_husband_name`]) ||
-      (source ? previousHusbandName(responses, source, task) : ""),
+    uf_husband_name: resolvePregnancyHusbandName(responses, task, source),
     uf_pregnancy_id: task.pregnancy_id || "",
   };
   return { prefill, readOnlyFields: Object.keys(prefill).filter(key => prefill[key] !== "") };

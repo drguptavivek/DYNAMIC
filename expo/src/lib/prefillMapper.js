@@ -5,7 +5,7 @@
 
 import { getFormResponseById, getLocalPregnancyWomanId, listFormResponses } from "../modules/tasks/taskRepository.js";
 import { getHouseholdMemberSync } from "./householdSync.js";
-import { buildUfIdentityPrefill } from "./ufPrefillHelpers.js";
+import { buildUfIdentityPrefill, findUfSourceResponse, resolvePregnancyHusbandName } from "./ufPrefillHelpers.js";
 import { getSavedHouseholdGps } from "../modules/households/householdGpsRepository.js";
 import {
   buildPefSourcePrefill,
@@ -210,6 +210,24 @@ export function buildPffPrefill(member, household, task = null, today = new Date
 
   const sourcePrefill = buildPffLinkedSourcePrefill(responses, task);
   const pefAnswers = sourcePrefill.pefAnswers;
+  const husbandHouseholdId = task?.household_id || household?.household_id;
+  const pregnancyWomanId = pregnancyId ? getLocalPregnancyWomanId(pregnancyId) : "";
+  const husbandWomanId = task?.woman_id || task?.household_member_id || pregnancyWomanId ||
+    (member?.individual_id?.startsWith(`${husbandHouseholdId}-`) &&
+      (!member.household_id || member.household_id === husbandHouseholdId) ? member.individual_id : "");
+  const husbandContext = { ...task, household_id: husbandHouseholdId,
+    site_id: task?.site_id ?? household?.site_id, pregnancy_id: pregnancyId, woman_id: husbandWomanId };
+  if ([task?.woman_id, task?.household_member_id, pregnancyWomanId].some(id => id && id !== husbandWomanId)) {
+    husbandContext.woman_id = "";
+  }
+  const husbandResponses = husbandContext.household_id
+    ? listFormResponses({ household_id: husbandContext.household_id }) : [];
+  const linkedSourceId = task?.source_form_response_id || task?.sourceFormResponseId || task?.source_response_id;
+  const linkedSource = linkedSourceId ? getFormResponseById(linkedSourceId) : null;
+  if (linkedSource) husbandResponses.unshift(linkedSource);
+  const husbandSource = linkedSourceId && !linkedSource ? null : findUfSourceResponse(husbandResponses.filter(response =>
+    String(response.form_code || "").toUpperCase() === "PEF"), husbandContext);
+  const husband = resolvePregnancyHusbandName(husbandResponses, husbandContext, husbandSource, taskSnapshot);
 
   const wqResponse = responses.find((response) => {
     const code = String(response.form_code || "").toUpperCase();
@@ -222,13 +240,15 @@ export function buildPffPrefill(member, household, task = null, today = new Date
     || "";
   const prefill = {
     ...sourcePrefill.prefill,
+    pff_husband_name: husband,
     pff_current_address: household?.address || pefAnswers.pef_current_address || "",
     pff_visit_date: formatLocalIsoDate(today),
     pff_height_cm_automatically_filled_woman_s_questionnaire: height,
   };
 
   const readOnlyFields = [
-    ...sourcePrefill.readOnlyFields,
+    ...sourcePrefill.readOnlyFields.filter(fieldName => fieldName !== "pff_husband_name"),
+    ...(husband ? ["pff_husband_name"] : []),
     "pff_current_address",
   ].filter((fieldName) => prefill[fieldName] !== "");
   if (height) readOnlyFields.push("pff_height_cm_automatically_filled_woman_s_questionnaire");
