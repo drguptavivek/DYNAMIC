@@ -76,6 +76,7 @@ Rules:
   preview, and close must not create a draft. Existing HHQ drafts continue to
   autosave normally.
 - Manual Save Draft writes locally immediately.
+- The form-header language switch updates the interview's current locale and its existing language answer, where present. Persist the selected locale with the same draft and saved section through ordinary autosave/save/close. A locale change alone must not bypass BHQ's Section 1 deferred-draft rule or create a draft during a post-submit edit. Never recreate the interview model or replace existing answers when switching language.
 - Form navigation actions save the current local draft after the destination section/page has been resolved.
 - App backgrounding, navigation away, or form close should save dirty drafts before leaving.
 - Failed local draft save must be visible to the field user.

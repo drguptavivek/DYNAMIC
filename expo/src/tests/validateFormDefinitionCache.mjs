@@ -315,4 +315,78 @@ function loadRuntimeFormCatalog(fakeDb) {
   );
 }
 
-console.log("Form definition cache validation passed");
+// Translation-only changes must refresh all twelve forms without changing the
+// currently open models or the saved interview recovery state.
+{
+  const fakeDb = createMetaDb();
+  const require = stubOfflineDatabase(fakeDb, import.meta.url);
+  const authPath = require.resolve("../modules/auth/authStore.js");
+  const previousAuth = require.cache[authPath];
+  require.cache[authPath] = { id: authPath, filename: authPath, loaded: true, exports: { getToken: () => "test-token" } };
+  const previousFetch = globalThis.fetch;
+  try {
+    const { getBundledFormByCode, formCatalog } = require("../data/formCatalog");
+    const codes = formCatalog.map(form => form.form_code);
+    assert.equal(codes.length, 12);
+    const oldVersions = codes.map(form_code => ({ form_code, version: "same-version", checksum: `old-${form_code}` }));
+    const remoteVersions = codes.map(form_code => ({ form_code, version: "same-version", checksum: `translated-${form_code}` }));
+    const downloads = remoteVersions.map(metadata => {
+      const json = structuredClone(getBundledFormByCode(metadata.form_code));
+      json.pages[0].title = { default: `Corrected English ${metadata.form_code}`, hi: `Corrected Hindi ${metadata.form_code}` };
+      return { ...metadata, json };
+    });
+    fakeDb.seed("form_versions", JSON.stringify(oldVersions));
+    for (const code of codes) fakeDb.seed(`form_json_${code}`, JSON.stringify(getBundledFormByCode(code)));
+    const recovery = { draft_id: "saved-draft", json_payload: { retained_answer: "saved", reports: [{ attachment_id: "image-1" }] }, completion_state: { locale: "hi", currentPageName: "saved-section", checklist: [true] } };
+    fakeDb.seed("draft_recovery_sentinel", JSON.stringify(recovery));
+    const catalog = loadRuntimeFormCatalog(fakeDb), sync = require("../modules/sync/syncService.js");
+    const before = codes.map(code => catalog.getRuntimeFormByCode(code));
+    const openModels = before.map(form => { const model = new Model(form); model.data = structuredClone(recovery.json_payload); model.locale = "hi"; return model; });
+    const modelSnapshots = openModels.map(model => JSON.stringify({ data: model.data, locale: model.locale, page: model.currentPage?.name }));
+    const writesBeforeRefresh = fakeDb.calls.filter(call => call.method === "runSync").length;
+    let payload = { forms: downloads.slice(0, -1) }, calls = 0;
+    globalThis.fetch = async () => { calls++; return { ok: true, json: async () => ({ data: payload }) }; };
+    await assert.rejects(sync.refreshProtocolForms(remoteVersions), /incomplete/);
+    assert.equal(fakeDb.store.get("form_versions"), JSON.stringify(oldVersions));
+    assert.equal(fakeDb.calls.filter(call => call.method === "runSync").length, writesBeforeRefresh, "partial batch changes no cached definition or manifest");
+    payload = { forms: downloads.map((form, index) => index ? form : { ...form, checksum: "stale-translation" }) };
+    await assert.rejects(sync.refreshProtocolForms(remoteVersions), /changed during Sync/);
+    assert.equal(fakeDb.store.get("form_versions"), JSON.stringify(oldVersions));
+    payload = { forms: [...downloads, downloads[0]] };
+    await assert.rejects(sync.refreshProtocolForms(remoteVersions), /unexpected/);
+    payload = {};
+    await assert.rejects(sync.refreshProtocolForms(remoteVersions), /incomplete/);
+    payload = { forms: downloads };
+    assert.deepEqual(await sync.refreshProtocolForms(remoteVersions), { formsUpdated: 12 });
+    assert.equal(calls, 5, "failed batch remains eligible for the next manual Sync attempt");
+    assert.deepEqual(JSON.parse(fakeDb.store.get("form_versions")), remoteVersions);
+    assert.equal(fakeDb.store.get("draft_recovery_sentinel"), JSON.stringify(recovery));
+    for (const [index, code] of codes.entries()) {
+      const fresh = catalog.getRuntimeFormByCode(code);
+      assert.notEqual(fresh, before[index], `${code} cache invalidates despite unchanged form version`);
+      assert.equal(fresh.pages[0].title.hi, `Corrected Hindi ${code}`);
+      assert.equal(fresh.pages[0].title.default, `Corrected English ${code}`);
+      assert.equal(JSON.stringify({ data: openModels[index].data, locale: openModels[index].locale, page: openModels[index].currentPage?.name }), modelSnapshots[index], `${code} currently open answers/locale/page remain intact`);
+    }
+    assert.deepEqual(await sync.refreshProtocolForms(remoteVersions), { formsUpdated: 0 });
+    assert.equal(calls, 5, "unchanged checksums do not redownload definitions");
+    const code = codes[0], download = downloads[0];
+    payload = { forms: [download] };
+    for (const raw of ["", "{broken", JSON.stringify({ ...download.json, form_code: "WRONG" }), JSON.stringify({ form_code: code, pages: [] })]) {
+      fakeDb.seed(`form_json_${code}`, raw);
+      assert.deepEqual(await sync.refreshProtocolForms(remoteVersions), { formsUpdated: 1 }, "current manifest cannot hide a missing or corrupt durable definition");
+      assert.equal(JSON.parse(fakeDb.store.get(`form_json_${code}`)).pages[0].title.hi, `Corrected Hindi ${code}`);
+    }
+    fakeDb.seed(`form_json_${code}`, JSON.stringify(getBundledFormByCode(code)));
+    fakeDb.store.delete(`form_json_checksum_${code}`);
+    assert.deepEqual(await sync.refreshProtocolForms(remoteVersions), { formsUpdated: 1 }, "legacy partial refresh with valid old JSON and a new manifest is repaired once");
+    assert.equal(fakeDb.store.get(`form_json_checksum_${code}`), download.checksum);
+    assert.deepEqual(await sync.refreshProtocolForms(remoteVersions), { formsUpdated: 0 });
+    assert.equal(fakeDb.store.get("draft_recovery_sentinel"), JSON.stringify(recovery));
+  } finally {
+    globalThis.fetch = previousFetch;
+    if (previousAuth) require.cache[authPath] = previousAuth; else delete require.cache[authPath];
+  }
+}
+
+console.log("Form definition cache validation passed, including all twelve same-version translation refreshes and partial/stale retries");

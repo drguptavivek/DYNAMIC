@@ -310,6 +310,16 @@ test("BHQ roster split, coded/labelled data, submitter filters and privacy prese
   assert.equal(detail.answers_json.hhq_household_head_name, responses[0].answers_json.hhq_household_head_name, "Detail retains immutable raw answers explicitly");
   assert.equal(detail.effective_answers_json.hhq_household_head_name, "Corrected head", "Detail exposes corrected administrative answers separately");
   assert.equal(JSON.stringify(responses), beforeCorrectionExport, "Effective exports preserve original response evidence");
+  const originalFormCode = responses[0].form_code;
+  for (const code of ["HRF", "UF", "PSF", "POF", "BAF", "SBF", "NFF", "CDF"]) {
+    responses[0].form_code = code;
+    const field = `${code.toLowerCase()}_verified_value`;
+    answerOverrides.set("response-a", { [field]: "Verified correction" });
+    await detailRoute.stack.at(-1).handle({ params: { id: "response-a" }, user: { site_id: 2 } }, { status() { return this; }, json(value: any) { detail = value.data; } });
+    assert.equal(detail.effective_answers_json[field], "Verified correction", `${code}: administrative details use the corrected view`);
+    assert.equal(detail.answers_json[field], undefined, `${code}: original answers stay separate`);
+  }
+  responses[0].form_code = originalFormCode;
   answerOverrides.clear();
   const beforeInvalid = reads;
   for (const query of [{ export_type: "invalid" }, { value_format: "invalid" }, { privacy: "invalid" }, { submitted_by_user_id: [] }, { date: [] }, { date: "2026-02-30" }, { date: "" }, { date: null }, { date_from: "2026-11-11" }, { date_to: "2026-11-11" }, { date_from: "2026-11-12", date_to: "2026-11-11" }, { date: "2026-11-11", date_from: "2026-11-11", date_to: "2026-11-12" }, { date_from: [], date_to: "2026-11-11" }, { date_from: "2026-11-11", date_to: "2026-02-30" }]) assert.equal((await download(query)).status, 400);

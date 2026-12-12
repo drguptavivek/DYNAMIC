@@ -10,6 +10,7 @@ import { QuestionnaireDashboard } from "../modules/questionnaires/QuestionnaireD
 import { HouseholdModule } from "../modules/households/HouseholdModule.js";
 import { getFormResponseById, getTask } from "../modules/tasks/taskRepository.js";
 import { confirmBhqDownstreamStart } from "../modules/questionnaires/bhqDownstreamEditGuard.js";
+import { getTaskOpenBlockReason } from "../modules/worklist/taskOpenPolicy.js";
 import { getBhqEditWindowEligibility, normalizeEditableFormCode } from "../modules/questionnaires/bhqEditWindow.js";
 import {
   buildWqVisitorCorrectionDraftId,
@@ -82,17 +83,27 @@ export function QuestionnaireRouteScreen({ correctionResponseId, draftId, formCo
     return () => { active = false; };
   }, [correctionKey]);
   const correctionContext = correctionAccess?.key === correctionKey ? correctionAccess?.context : null;
-  const downstreamGuardKey = isEntryRoute && !normalizedCorrectionResponseId && hasValidTaskContext
+  const downstreamGuardKey = isEntryRoute && !normalizedCorrectionResponseId && hasValidTaskContext && form
     ? `${taskContext.id}:${taskContext.household_id}:${app.user?.user_id || app.user?.id || app.user?.username || ""}`
     : null;
   const [downstreamAccess, setDownstreamAccess] = useState(null);
   useEffect(() => {
     if (!downstreamGuardKey || app.clockGuard?.status === "blocked") return;
     let active = true;
-    const freshTask = getTask(taskContext.id) || taskContext;
-    confirmBhqDownstreamStart({ task: { ...freshTask, task_type: normalizedFormCode }, user: app.user, locale: app.locale })
-      .then((allowed) => { if (active) setDownstreamAccess({ key: downstreamGuardKey, allowed }); })
-      .catch((error) => { if (active) setDownstreamAccess({ key: downstreamGuardKey, allowed: false, error: error.message }); });
+    async function checkDownstream() {
+      const freshTask = getTask(taskContext.id) || taskContext;
+      const reason = !form ? "This form is not available on this device."
+        : normalizeEditableFormCode(freshTask.task_type) !== normalizeEditableFormCode(normalizedFormCode)
+          ? "This task belongs to a different form."
+          : getTaskOpenBlockReason(freshTask);
+      if (reason) {
+        if (active) setDownstreamAccess({ key: downstreamGuardKey, allowed: false, error: reason });
+        return;
+      }
+      const allowed = await confirmBhqDownstreamStart({ task: freshTask, user: app.user, locale: app.locale });
+      if (active) setDownstreamAccess({ key: downstreamGuardKey, allowed });
+    }
+    checkDownstream().catch((error) => { if (active) setDownstreamAccess({ key: downstreamGuardKey, allowed: false, error: error.message }); });
     return () => { active = false; };
   }, [downstreamGuardKey, app.clockGuard?.status]);
 

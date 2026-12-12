@@ -1,3 +1,4 @@
+import { householdReopenEvidence } from "./householdReopenEvidence";
 import { getHhqDwellingExclusion } from "../../../../shared/householdDwellingOutcome.cjs";
 import { eligibleWomanIdentified, promoteFormSubmission } from "@dynamic/event-core";
 import { and, eq, inArray, ne, sql } from "drizzle-orm";
@@ -179,6 +180,15 @@ export async function promoteHhq(response: FormResponseRow, answers: FormAnswers
         eq(schema.formResponses.household_id, household.household_id),
       ),
     );
+  const [currentHousehold] = await getDb().select().from(schema.households).where(eq(schema.households.household_id, household.household_id)).limit(1);
+  const reopen = currentHousehold ? await householdReopenEvidence(currentHousehold) : null;
+  if (reopen && currentHousehold?.baseline_enrollment_status === "pending") {
+    const currentTask = await getTaskForResponse(response);
+    if (!currentTask || currentTask.household_id !== household.household_id || currentTask.site_id !== response.site_id || currentTask.locality_code !== response.locality_code ||
+      !(currentTask.task_id === reopen.task_id && currentTask.task_key === reopen.task_key || currentTask.generation_source === "hhq_revisit")) {
+      throw new Error("The reopened household must be filled through its authorized new BHQ task");
+    }
+  }
   const primaryResponse = priorResponses.find(
     (candidate) =>
       candidate.form_response_id !== response.form_response_id &&

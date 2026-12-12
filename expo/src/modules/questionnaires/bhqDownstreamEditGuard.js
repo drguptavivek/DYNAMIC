@@ -10,8 +10,34 @@ export function createBhqDownstreamEditGuard({ listResponses, getResponse, getEl
   const sameScope = (response, task) => String(response.household_id) === String(task.household_id)
     && (!task.site_id || !response.site_id || String(response.site_id) === String(task.site_id))
     && (!task.locality_code || !response.locality_code || String(response.locality_code).padStart(2, "0") === String(task.locality_code).padStart(2, "0"));
+  function identities(value) {
+    let answers = value.answers_json || {};
+    if (typeof answers === "string") { try { answers = JSON.parse(answers); } catch { answers = {}; } }
+    const formCode = code(value.form_code || value.task_type);
+    const prefix = formCode === "WQ" ? "wq" : formCode.toLowerCase();
+    const childForm = ["BAF", "SBF", "NFF", "CDF"].includes(formCode);
+    const womanForm = !childForm && !["HHQ", "HRF"].includes(formCode);
+    const present = values => values.filter(item => typeof item === "string" && item !== "");
+    return {
+      woman: present([value.woman_id, womanForm ? value.household_member_id : null,
+        answers?.[`${prefix}_woman_hh_member_id`], answers?.[`${prefix}_woman_id`],
+        formCode === "WQ" ? answers?.wq_enter_structure_id_woman : null,
+        womanForm && (["woman", "person", "household_member"].includes(value.subject_type) || ["WQ", "PSF"].includes(formCode)) ? value.subject_id : null]),
+      pregnancy: present([value.pregnancy_id, answers?.[`${prefix}_pregnancy_id`],
+        value.subject_type === "pregnancy" ? value.subject_id : null]),
+      child: present([value.child_id, childForm ? answers?.[`${prefix}_child_id`] : null,
+        childForm ? answers?.[`${prefix}_birth_id`] : null,
+        value.subject_type === "child" ? value.subject_id : null]),
+    };
+  }
+  function sameParticipant(response, task) {
+    const source = identities(response), target = identities(task);
+    return Object.keys(source).every(kind => new Set(source[kind]).size <= 1 && new Set(target[kind]).size <= 1 &&
+      (!source[kind].length || !target[kind].length || source[kind][0] === target[kind][0]));
+  }
   const related = (row, task) => {
     if (row.task_id && String(row.task_id) === String(task.id || task.task_id || "")) return false;
+    if (!sameParticipant(row, task)) return false;
     if (task.source_form_response_id && String(row.id) === String(task.source_form_response_id)) return true;
     // Repeated visits can share the original enrollment source but still advance the same participant's pathway.
     if (["HRF", "PFF", "NFF", "PSF"].includes(code(task.task_type)) && code(row.form_code) === code(task.task_type)) {

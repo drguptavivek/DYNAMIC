@@ -12,6 +12,7 @@ import * as syncService from "../sync/syncService.js";
 import { createDirectPefTask, getDirectPefEligibility } from "../pregnancy/directPef.js";
 import { BaselineHouseholdForm } from "./BaselineHouseholdForm.js";
 import { confirmBhqDownstreamStart } from "../questionnaires/bhqDownstreamEditGuard.js";
+import { getTaskOpenBlockReason } from "../worklist/taskOpenPolicy.js";
 import {
   formatSite,
   getHouseholdCacheInfo,
@@ -216,6 +217,11 @@ export function HouseholdModule({
       const eligibility = await getDirectPefEligibility({ member, householdId: member?.household_id || selectedHousehold?.household_id });
       if (!eligibility.eligible) {
         setSaveMessage("Direct PEF is not available for this woman yet.");
+        return;
+      }
+      const existingTaskBlockReason = eligibility.existingTask ? getTaskOpenBlockReason(eligibility.existingTask) : null;
+      if (existingTaskBlockReason) {
+        setSaveMessage(existingTaskBlockReason);
         return;
       }
       if (!await confirmBhqDownstreamStart({

@@ -1,4 +1,5 @@
 /** Resolves PEF source-response data without owning storage or workflow state. */
+import { getLocalCalendarDate } from "./localDate.js";
 
 const PEF_SOURCE_FORM_CODES = new Set(["WQ", "BWQ", "PSF"]);
 export const PEF_ON_SPOT_UPT_RESULT_FIELD = "pef_on_spot_upt_result";
@@ -52,6 +53,17 @@ const PEF_BIOMARKER_FIELDS = [
   PEF_BLOOD_PRESSURE_FIELD,
 ];
 const PEF_REQUIRED_BIOMARKER_SITE_IDS = new Set([3, 4]);
+
+/** FIELD entry date is the first interview day, not the pregnancy/LMP date. */
+export function applyPefEnrollmentDate(model, { today = new Date(), initialize = false } = {}) {
+  const question = model?.getQuestionByName?.("pef_enrollment_date");
+  if (!question) return;
+  // Called once while constructing a new interview, before saved-draft restoration.
+  if (initialize) {
+    model.setValue("pef_enrollment_date", getLocalCalendarDate(today));
+  }
+  question.readOnly = true;
+}
 
 function validPositiveNumber(value) {
   const numericValue = Number(value);

@@ -71,6 +71,14 @@ export default function HouseholdsPage() {
   const [loading, setLoading] = useState(false);
   const [listLoading, setListLoading] = useState(false);
   const [error, setError] = useState("");
+  const [refreshVersion, setRefreshVersion] = useState(0);
+  const [reopenHousehold, setReopenHousehold] = useState<Household | null>(null);
+  const [reopenReason, setReopenReason] = useState("");
+  const [reopenConfirmed, setReopenConfirmed] = useState(false);
+  const [reopenPreview, setReopenPreview] = useState<{ preview_token: string; warnings: string[]; can_reopen: boolean; message: string; assigned_workers: number } | null>(null);
+  const [reopenBusy, setReopenBusy] = useState(false);
+  const [reopenError, setReopenError] = useState("");
+  const canReopen = !!user && ["central_admin", "site_data_manager", "site_research_scientist"].includes(user.role);
 
   useEffect(() => {
     let cancelled = false;
@@ -124,7 +132,19 @@ export default function HouseholdsPage() {
     }
     void loadHouseholds();
     return () => { cancelled = true; };
-  }, [page, siteFilter, localityFilter, cohortFilter, search, user?.user_id, user?.role, user?.site_id]);
+  }, [page, siteFilter, localityFilter, cohortFilter, search, user?.user_id, user?.role, user?.site_id, refreshVersion]);
+
+  async function submitReopen(save: boolean) {
+    if (!reopenHousehold) return;
+    setReopenBusy(true); setReopenError("");
+    try {
+      const path = `/households/${encodeURIComponent(reopenHousehold.household_id)}/reopen-${save ? "apply" : "preview"}`;
+      const body = { reason: reopenReason, ...(save ? { preview_token: reopenPreview?.preview_token, confirmed: reopenConfirmed } : {}) };
+      if (save) { await api.post(path, body); setReopenHousehold(null); setRefreshVersion(value => value + 1); }
+      else setReopenPreview(await api.post(path, body));
+    } catch (err) { setReopenError(err instanceof Error ? err.message : "Could not reopen this household"); }
+    finally { setReopenBusy(false); }
+  }
 
   async function handleViewHousehold(household: Household) {
     setSelectedHousehold(household);
@@ -271,6 +291,9 @@ export default function HouseholdsPage() {
                       >
                         View
                       </button>
+                      {canReopen && household.cohort_status === "excluded" && <button className={styles.actionBtn} onClick={() => {
+                        setReopenHousehold(household); setReopenReason(""); setReopenPreview(null); setReopenConfirmed(false); setReopenError("");
+                      }}>Reopen BHQ</button>}
                     </td>
                   </tr>
                 ))}
@@ -280,6 +303,27 @@ export default function HouseholdsPage() {
         </div>
       )}
 
+      {reopenHousehold && <div className={styles.modal} role="dialog" aria-modal="true" aria-labelledby="household-reopen-title">
+        <div className={styles.modalContent}>
+          <div className={styles.modalHeader}><h2 id="household-reopen-title">Reopen BHQ: {reopenHousehold.household_id}</h2></div>
+          <div className={styles.modalBody}>
+            <p>Use this only to correct an accidental household exclusion. The original forms and previous work will remain in the history.</p>
+            <label htmlFor="household-reopen-reason">Reason and verification details</label>
+            <textarea id="household-reopen-reason" maxLength={1000} value={reopenReason} disabled={reopenBusy} style={{ width: "100%", minHeight: 90 }} onChange={event => { setReopenReason(event.target.value); setReopenPreview(null); setReopenConfirmed(false); }} />
+            {reopenError && <p role="alert" className={styles.error}>{reopenError}</p>}
+            {reopenPreview && <div>
+              <p>{reopenPreview.message}</p>
+              <p>{reopenPreview.assigned_workers} existing worker allocation(s) will be preserved. An unassigned household can be allocated after reopening.</p>
+              {reopenPreview.warnings.map(warning => <p key={warning} role="alert" className={styles.error}>{warning}</p>)}
+              {reopenPreview.can_reopen && <label><input type="checkbox" checked={reopenConfirmed} disabled={reopenBusy} onChange={event => setReopenConfirmed(event.target.checked)} /> I verified this exclusion was a mistake and approve a new BHQ interview.</label>}
+            </div>}
+          </div>
+          <div className={styles.modalFooter}>
+            <button className={styles.secondaryBtn} disabled={reopenBusy} onClick={() => setReopenHousehold(null)}>Cancel</button>
+            {reopenPreview?.can_reopen ? <button className={styles.actionBtn} disabled={reopenBusy || !reopenConfirmed} onClick={() => void submitReopen(true)}>Confirm reopen BHQ</button> : <button className={styles.actionBtn} disabled={reopenBusy || !reopenReason.trim()} onClick={() => void submitReopen(false)}>Preview reopening</button>}
+          </div>
+        </div>
+      </div>}
       {selectedHousehold && (
         <HouseholdDetailModal
           household={selectedHousehold}

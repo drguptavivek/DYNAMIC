@@ -11,8 +11,19 @@ import { getBhqFormCorrectionContext, previewBhqFormCorrection, applyBhqFormCorr
 import {listBhqDraftCorrections,getBhqDraftCorrectionContext,previewBhqDraftCorrection,applyBhqDraftCorrection} from "../services/bhqDraftCorrection";
 import { listMemberFilledForms, getClinicalFormCorrectionContext, previewClinicalFormCorrection, applyClinicalFormCorrection, readClinicalCorrectionImage, ClinicalFormCorrectionError } from "../services/clinicalFormCorrection";
 import { DashboardImageError } from "../lib/dashboardAttachmentImage";
+import { previewHouseholdReopen, applyHouseholdReopen, HouseholdReopenError } from "../services/householdReopen";
 
 const router = Router();
+for (const action of ["preview", "apply"] as const) {
+  router.post(`/households/:id/reopen-${action}`, requireRole("central_admin", "site_data_manager", "site_research_scientist"), async (req: Request, res: Response) => {
+    res.setHeader("Cache-Control", "no-store");
+    try { sendSuccess(res, await (action === "preview" ? previewHouseholdReopen : applyHouseholdReopen)(req.params.id, req.user!.sub, req.body)); }
+    catch (error) {
+      if (error instanceof HouseholdReopenError) { sendError(res, error.status, error.code, error.message); return; }
+      console.error("Household reopening failed", error); sendError(res, 500, "REOPEN_ERROR", "Could not review or reopen household enrollment");
+    }
+  });
+}
 router.get("/members/:id/drafts/:draftId/correction-review", requireRole("central_admin", "site_data_manager", "site_research_scientist"), async (req: Request, res: Response) => {
   res.setHeader("Cache-Control", "no-store");
   try { sendSuccess(res, await getMemberCorrectionDraftReview(req.params.id, req.params.draftId, req.user!.sub)); }

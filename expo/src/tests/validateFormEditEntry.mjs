@@ -5,6 +5,7 @@ import { parseSync } from "@babel/core";
 import { normalizeFormResponse } from "../modules/questionnaires/formSubmissionHistory.js";
 import { canCorrectExcludedWqResponse, buildWqVisitorCorrectionDraftId, getWqVisitorCorrectionDraftId } from "../modules/questionnaires/wqVisitorExclusion.js";
 import { NATIVE_FORM_TEXT, formatNativeFormText } from "../lib/nativeFormText.js";
+import { getTaskOpenBlockReason } from "../modules/worklist/taskOpenPolicy.js";
 import { createRequire } from "node:module";
 const { flattenFormText, applyFormTextTranslations } = createRequire(import.meta.url)("../../../shared/formTranslation.cjs");
 const normalizeEditableFormCode = value => ({ BHQ: "HHQ", BWQ: "WQ" })[value] || value;
@@ -103,3 +104,71 @@ console.log("All-form completed edit entry: 12 forms, exact identities, locked v
   assert.match(householdScreen, /source_form_response_id: eligibility\.existingTask\?\.source_form_response_id \|\| eligibility\.wqResponse\?\.id/);
 }
 console.log("Direct PEF creation retains BWQ source provenance before opening the next form.");
+
+// A rejected target must never consume the source form's remaining edit window.
+const checkDownstream = find(route, "checkDownstream");
+const providerSource = fs.readFileSync(new URL("../shell/FieldAppProvider.js", import.meta.url), "utf8");
+const openFormFromTask = find(providerSource, "openFormFromTask");
+const openTask = { id: "next-task", task_type: "PEF", status: "open", lifecycle_status: "open",
+  household_id: "2-39-0002-01", subject_type: "woman", subject_id: "woman-1" };
+for (const taskChanges of [null, { status: "completed" }, { status: "closed" },
+  { lifecycle_status: "planned", window_start: "9999-01-01" },
+  { form_availability: "disabled" }, { task_type: "VA", va_json_available: true }]) {
+  const task = { ...openTask, ...taskChanges };
+  const supported = codes.includes(task.task_type);
+  let routeWarnings = 0, providerWarnings = 0, routeAccess;
+  const alerts = [];
+  const routeContext = { form: supported ? {} : null, taskContext: openTask, getTask: () => task,
+    normalizedFormCode: task.task_type, normalizeEditableFormCode, getTaskOpenBlockReason,
+    active: true, downstreamGuardKey: "key", app: { user: { user_id: "worker" }, locale: "default" },
+    setDownstreamAccess: value => { routeAccess = value; },
+    confirmBhqDownstreamStart: async () => { routeWarnings++; return false; } };
+  await vm.runInNewContext(`(${checkDownstream})`, routeContext)();
+  await vm.runInNewContext(`(${openFormFromTask})`, {
+    refreshClockGuard: async () => ({ status: "ok" }), getTask: () => task,
+    getTaskOpenBlockReason, normalizeEditableFormCode,
+    getRuntimeFormByCode: code => codes.includes(code) ? {} : null,
+    Alert: { alert: (_title, message) => alerts.push(message) }, user: { user_id: "worker" }, locale: "default",
+    confirmBhqDownstreamStart: async () => { providerWarnings++; return false; },
+  })(task);
+  const expectedWarnings = taskChanges === null ? 1 : 0;
+  assert.equal(routeWarnings, expectedWarnings, `Route warning count for ${JSON.stringify(taskChanges)}`);
+  assert.equal(providerWarnings, expectedWarnings, `Provider warning count for ${JSON.stringify(taskChanges)}`);
+  assert.equal(routeAccess.allowed, false);
+  assert.equal(alerts.length, taskChanges === null ? 0 : 1);
+}
+let mismatchWarnings = 0, mismatchAccess;
+await vm.runInNewContext(`(${checkDownstream})`, {
+  form: {}, taskContext: openTask, getTask: () => ({ ...openTask, task_type: "WQ" }),
+  normalizedFormCode: "PEF", normalizeEditableFormCode, getTaskOpenBlockReason,
+  active: true, downstreamGuardKey: "key", app: { user: { user_id: "worker" }, locale: "default" },
+  setDownstreamAccess: value => { mismatchAccess = value; },
+  confirmBhqDownstreamStart: async () => { mismatchWarnings++; return true; },
+})();
+assert.equal(mismatchWarnings, 0, "A route cannot rewrite a different task's form type before locking its parent");
+assert.match(mismatchAccess.error, /different form/);
+assert.match(route, /hasValidTaskContext && form/);
+console.log("Downstream entry checks reject closed, planned, disabled, unsupported and mismatched tasks before ending parent editing.");
+
+const householdSource = fs.readFileSync(new URL("../modules/households/HouseholdModule.js", import.meta.url), "utf8");
+const handleDirectPef = find(householdSource, "handleDirectPef");
+for (const existingTask of [null, openTask, { ...openTask, status: "closed" },
+  { ...openTask, lifecycle_status: "planned", window_start: "9999-01-01" },
+  { ...openTask, form_availability: "disabled" }]) {
+  let warnings = 0, created = 0, opened = 0;
+  const messages = [];
+  await vm.runInNewContext(`(${handleDirectPef})`, {
+    getDirectPefEligibility: async () => ({ eligible: true, existingTask, wqResponse: { id: "bwq-source" } }),
+    selectedHousehold: { household_id: openTask.household_id }, user: { user_id: "worker" }, locale: "default",
+    getTaskOpenBlockReason, setSaveMessage: value => messages.push(value),
+    confirmBhqDownstreamStart: async () => { warnings++; return true; },
+    createDirectPefTask: async () => { created++; return { task: existingTask || openTask }; },
+    onOpenTask: async () => { opened++; }, console,
+  })({ individual_id: "woman-1", household_id: openTask.household_id });
+  const allowed = !existingTask || existingTask === openTask;
+  assert.equal(warnings, allowed ? 1 : 0);
+  assert.equal(created, allowed ? 1 : 0);
+  assert.equal(opened, allowed ? 1 : 0);
+  assert.equal(messages.length, allowed ? 0 : 1);
+}
+console.log("Direct PEF checks an existing task before locking parents; new task creation without a status remains available.");

@@ -12,14 +12,18 @@ const CLOCK_TOLERANCE_MS = 2000;
 // Keep existing grants and permanent BHQ locks readable after expanding to other forms.
 const KEY_PREFIX = "dynamic_bhq_edit_window_v1_";
 
-// A new process cannot prove offline elapsed time across a reboot; close early.
+// Process-relative clocks cannot prove elapsed time after a runtime restart.
 const processSession = `${Date.now()}-${Math.random()}`;
 
 export function createBhqEditWindowStore({
   get = getDeviceValue,
   set = setDeviceValue,
   now = Date.now,
-  monotonic = () => globalThis.performance?.now?.() ?? NaN,
+  // RN's nativePerformanceNow is system-boot-relative, unlike browser performance.now.
+  clockScope = typeof globalThis.nativePerformanceNow === "function" ? "device_boot" : "process",
+  monotonic = clockScope === "device_boot"
+    ? () => globalThis.nativePerformanceNow?.() ?? NaN
+    : () => globalThis.performance?.now?.() ?? NaN,
   session = processSession,
   trustedMark = loadTrustedClockMark,
   observe = recordObservedTime,
@@ -48,6 +52,12 @@ export function createBhqEditWindowStore({
     Number.isFinite(record.submittedAt) && Number.isFinite(record.expiresAt) &&
     record.expiresAt === record.submittedAt + BHQ_EDIT_WINDOW_MS &&
     Number.isFinite(record.lastWall) && Number.isFinite(record.lastMono) &&
+    (record.clockScope === undefined
+      ? record.elapsedMs === undefined && record.initialWall === undefined && record.initialMono === undefined
+      : ["process", "device_boot"].includes(record.clockScope) &&
+        Number.isFinite(record.elapsedMs) && record.elapsedMs >= 0 && record.elapsedMs <= FORM_EDIT_WINDOW_MS &&
+        Number.isFinite(record.initialWall) && Number.isFinite(record.initialMono) &&
+        record.initialWall <= record.lastWall && record.initialMono <= record.lastMono) &&
     typeof record.session === "string";
 
   async function assess(response, { userId = response?.user_id } = {}) {
@@ -65,19 +75,28 @@ export function createBhqEditWindowStore({
       }
       if (!supportsFormEditWindow(response.form_code)) return denied("unsupported_form");
       if (response.sync_status !== "pending") return close(id, record, "already_uploaded");
-      if (record.session !== session) return close(id, record, "clock_continuity_lost");
+      const nativeContinuity = record.clockScope === "device_boot" && clockScope === "device_boot";
+      if ((record.session !== session && !nativeContinuity) ||
+        (record.clockScope && record.clockScope !== clockScope)) return close(id, record, "clock_continuity_lost");
       const wall = now();
       const mono = monotonic();
       const trusted = await trustedMark();
+      const initialWall = record.initialWall ?? record.lastWall;
+      const initialMono = record.initialMono ?? record.lastMono;
+      const previousElapsed = record.elapsedMs ?? Math.max(0, record.lastWall - record.submittedAt);
+      const elapsedMs = Math.max(0, wall - record.submittedAt, previousElapsed + mono - record.lastMono,
+        mono - initialMono + Math.max(0, initialWall - record.submittedAt));
       if (!Number.isFinite(wall) || !Number.isFinite(mono) ||
         wall < record.lastWall || mono < record.lastMono ||
         (Number.isFinite(trusted) && wall + CLOCK_TOLERANCE_MS < trusted) ||
-        Math.abs((wall - record.lastWall) - (mono - record.lastMono)) > CLOCK_TOLERANCE_MS) {
+        wall - record.submittedAt + CLOCK_TOLERANCE_MS < elapsedMs) {
         return close(id, record, "clock_changed");
       }
-      const remainingMs = Math.max(0, record.expiresAt - wall);
+      // Sleep/forward wall movement can shorten this deadline; observed elapsed time never decreases.
+      const remainingMs = Math.max(0, FORM_EDIT_WINDOW_MS - elapsedMs);
       if (!remainingMs) return close(id, record, "expired");
-      await set(keyFor(id), JSON.stringify({ ...record, lastWall: wall, lastMono: mono }));
+      await set(keyFor(id), JSON.stringify({ ...record, initialWall, initialMono, elapsedMs,
+        clockScope, session, lastWall: wall, lastMono: mono }));
       await observe(wall);
       return { eligible: true, remainingMs, expiresAt: record.expiresAt, reason: null };
     } catch {
@@ -97,7 +116,7 @@ export function createBhqEditWindowStore({
         const mono = monotonic();
         const submittedAt = Date.parse(response.submitted_at);
         const trusted = await trustedMark();
-        if (!userId || !supportsFormEditWindow(response.form_code) ||
+        if (!userId || !["process", "device_boot"].includes(clockScope) || !supportsFormEditWindow(response.form_code) ||
           response.sync_status !== "pending" || !Number.isFinite(submittedAt) ||
           !Number.isFinite(wall) || !Number.isFinite(mono) ||
           wall - submittedAt < -CLOCK_TOLERANCE_MS || wall - submittedAt >= FORM_EDIT_WINDOW_MS ||
@@ -106,9 +125,10 @@ export function createBhqEditWindowStore({
         }
         await set(keyFor(id), JSON.stringify({ version: 1, responseId: String(id), userId: String(userId),
           submittedAt, expiresAt: submittedAt + BHQ_EDIT_WINDOW_MS,
-          lastWall: wall, lastMono: mono, session, closed: false }));
+          initialWall: wall, initialMono: mono, elapsedMs: Math.max(0, wall - submittedAt),
+          clockScope, lastWall: wall, lastMono: mono, session, closed: false }));
         await observe(wall);
-        return { eligible: true, remainingMs: BHQ_EDIT_WINDOW_MS - (wall - submittedAt),
+        return { eligible: true, remainingMs: BHQ_EDIT_WINDOW_MS - Math.max(0, wall - submittedAt),
           expiresAt: submittedAt + BHQ_EDIT_WINDOW_MS, reason: null };
       } catch { return denied("storage_unavailable"); }
     }),

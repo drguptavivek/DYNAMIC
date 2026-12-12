@@ -41,6 +41,7 @@ function fixture(prior: Row[] = []) {
     "@dynamic/event-core": { promoteFormSubmission() { throw new Error("Terminal response must not generate workflow"); } },
     "drizzle-orm": { eq, and, inArray, ne: (key: string, value: unknown) => (row: Row) => row[key] !== value },
     "crypto": { randomUUID: () => "event-id" }, "../db": { schema }, "../lib/dbContext": { getDb: () => db },
+    "./householdReopenEvidence": { householdReopenEvidence: async () => null },
     "./hhqPromotion": { buildHhqHouseholdPromotionValues, buildHhqMemberPromotionValues },
     "./taskWriter": { checkGeneratedTaskKey() {}, writeTasksFromDescriptors() { taskWrites++; } },
     "../../../../shared/householdDwellingOutcome.cjs": require("../../../../shared/householdDwellingOutcome.cjs"),

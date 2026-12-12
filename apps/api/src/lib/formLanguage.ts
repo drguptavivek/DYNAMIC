@@ -357,14 +357,15 @@ export async function getRequestedEffectiveFormsWithJson(
   siteId?: number,
 ): Promise<FormWithJson[]> {
   const forms = await Promise.all(
-    codes.map(async (code) => {
-      const metadata = await getEffectiveFormMetadata(code, siteId);
+    [...new Set(codes.map(normalizeFormCode))].map(async (code) => {
+      const metadata = getLatestFormMetadata(code);
       const json = await getEffectiveFormJson(code, siteId);
 
       if (!metadata || !json) return null;
 
       return {
         ...metadata,
+        checksum: checksumJson(json),
         json,
       };
     }),

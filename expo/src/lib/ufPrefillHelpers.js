@@ -39,6 +39,62 @@ const husbandName = value => {
 };
 const recordedAt = response => Date.parse(response?.submitted_at || response?.created_at || "");
 
+const womanNameForms = new Set(["WQ", "BWQ", "PSF", "PEF", "PFF", "POF"]);
+function womanSourceMatches(response, context, pregnancyId = "") {
+  const code = String(response?.form_code || "").toUpperCase();
+  if (!womanNameForms.has(code) || !inScope(response, context)) return false;
+  const answers = sourceAnswers(response);
+  const prefix = code === "BWQ" ? "wq" : code.toLowerCase();
+  const womanIds = present([response.woman_id,
+    !response.subject_type || ["woman", "person", "household_member"].includes(response.subject_type) ? response.subject_id : null,
+    answers[`${prefix}_woman_hh_member_id`], answers[`${prefix}_woman_id`],
+    prefix === "wq" ? answers.wq_enter_structure_id_woman : null]);
+  if (!womanIds.length || womanIds.some(id => id !== context.woman_id)) return false;
+  if (answers[`${prefix}_household_id`] && answers[`${prefix}_household_id`] !== context.household_id) return false;
+  const pregnancies = present([response.pregnancy_id, answers[`${prefix}_pregnancy_id`],
+    response.subject_type === "pregnancy" ? response.subject_id : null]);
+  if (pregnancies.some(id => id !== pregnancies[0])) return false;
+  return !pregnancyId || !pregnancies.some(id => id !== pregnancyId);
+}
+
+function womanRecordedName(response) {
+  const code = String(response?.form_code || "").toUpperCase();
+  const answers = sourceAnswers(response);
+  return husbandName(["WQ", "BWQ"].includes(code) ? answers.wq_husband_partner_name : answers[`${code.toLowerCase()}_husband_name`]);
+}
+
+/** PSF/PEF use verified recorded spouse answers, never a guessed roster relationship. */
+export function resolveWomanHusbandName(responses = [], context = {}, source = null) {
+  if (!context.household_id || !text(context.woman_id).startsWith(`${context.household_id}-`)) return "";
+  const linkedId = context.source_form_response_id || context.sourceFormResponseId || context.source_response_id;
+  const linked = linkedId && responses.find(response =>
+    [response?.id, response?.form_response_id, response?.submission_id].includes(linkedId));
+  if (linkedId && (!linked || (source && ![source.id, source.form_response_id, source.submission_id].includes(linkedId)))) return "";
+  const origin = linked || source;
+  if (origin && !womanSourceMatches(origin, context, context.pregnancy_id)) return "";
+  const originAnswers = sourceAnswers(origin);
+  const originCode = String(origin?.form_code || "").toLowerCase();
+  const pregnancyId = context.pregnancy_id || originAnswers[`${originCode}_pregnancy_id`] || origin?.pregnancy_id ||
+    (origin?.subject_type === "pregnancy" ? origin.subject_id : "");
+  const contextTime = Date.parse(context.created_at || context.as_of || "");
+  if (origin && Number.isFinite(contextTime) && Number.isFinite(recordedAt(origin)) && recordedAt(origin) > contextTime) return "";
+  if (origin) {
+    const name = womanRecordedName(origin);
+    if (name) return name;
+  }
+  const cutoff = origin ? recordedAt(origin) : contextTime;
+  if (!Number.isFinite(cutoff)) return "";
+  const previous = responses.filter(response => womanSourceMatches(response, context, pregnancyId) &&
+    Number.isFinite(recordedAt(response)) && recordedAt(response) <= cutoff &&
+    ((origin && pregnancyId) || ["WQ", "BWQ", "PSF"].includes(String(response.form_code || "").toUpperCase())))
+    .sort((left, right) => recordedAt(right) - recordedAt(left));
+  for (const response of previous) {
+    const name = womanRecordedName(response);
+    if (name) return name;
+  }
+  return "";
+}
+
 function previousHusbandName(responses, source, task) {
   const cutoff = recordedAt(source);
   if (!Number.isFinite(cutoff)) return "";

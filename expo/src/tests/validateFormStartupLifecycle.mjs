@@ -15,6 +15,10 @@ import * as nativeModel from "../components/forms/nativeSurveyModel.js";
 import * as householdIds from "../modules/households/householdIds.js";
 import * as nativeFormText from "../lib/nativeFormText.js";
 import dwellingOutcome from "../../../shared/householdDwellingOutcome.cjs";
+import * as questionnaireLanguage from "../lib/questionnaireLanguageField.js";
+import * as languages from "../components/forms/questionnaireLanguages.js";
+import * as draftLanguage from "../lib/formLanguage.js";
+import * as draftPersistence from "../modules/households/hhqDraftPersistence.js";
 
 // Load the real prefill helpers without importing native task storage in Node.
 const prefillContext = { exports: {}, require: (id) => id.endsWith("/householdGpsRepository.js") ? { getSavedHouseholdGps: () => null } : {} };
@@ -27,6 +31,7 @@ const slots = [];
 let cursor = 0;
 const models = [];
 const timings = [];
+const savedDrafts = [];
 const sameDeps = (left, right) => left && right && left.length === right.length && left.every((value, index) => Object.is(value, right[index]));
 const react = {
   createElement: (type, props, ...children) => ({ type, props: { ...props, children } }),
@@ -50,8 +55,18 @@ const imports = {
   "../../../../shared/householdDwellingOutcome.cjs": dwellingOutcome,
   "react-native": { useWindowDimensions: () => ({ width: 400 }), StyleSheet: { create: (styles) => styles }, View: "View", Text: "Text", ScrollView: "ScrollView", Pressable: "Pressable" },
   "../../components/forms/NativeSurveyRenderer.js": { NativeSurveyRenderer: "NativeSurveyRenderer" },
+  "../../components/forms/RendererLanguageSwitcher.js": { RendererLanguageSwitcher: "RendererLanguageSwitcher" },
+  "../../components/forms/questionnaireLanguages.js": languages,
+  "../../lib/questionnaireLanguageField.js": questionnaireLanguage,
+  "../../lib/formLanguage.js": draftLanguage,
+  "./hhqDraftPersistence.js": draftPersistence,
+  "../questionnaires/questionnaireDraftRepository.js": { saveQuestionnaireDraft: async (draft) => {
+    savedDrafts.push(structuredClone(draft));
+    return { draft_id: "language-draft", updated_at: "2026-12-12T10:00:00Z" };
+  } },
   "../../components/forms/nativeSurveyModel.js": nativeModel,
   "../../components/forms/renderers/DisplayRenderer.js": { DisplayRenderer: "DisplayRenderer" },
+  "../../components/forms/renderers/PreviewRenderer.js": { PreviewRenderer: "PreviewRenderer" },
   "../questionnaires/surveyNavigation.js": navigation,
   "../questionnaires/householdMemberSummary.js": memberSummary,
   "./householdIds.js": householdIds,
@@ -122,6 +137,52 @@ function assertContextRefreshRetainsInterview(liveModel) {
   }
 }
 assertContextRefreshRetainsInterview(liveModel);
+// The fixed-header language control changes the live model, never its interview identity.
+const languageStateSlot = slots.find((slot) => slot?.value === "loading");
+languageStateSlot.value = "locked";
+const languageNodes = (node) => !node || typeof node !== "object" ? [] :
+  [node, ...(node.props?.children || []).flat(Infinity).flatMap(languageNodes)];
+const languageControl = () => languageNodes(render()).find((node) => node.type === "RendererLanguageSwitcher");
+props.onLocaleChange = (nextLocale) => { props.locale = nextLocale; };
+const firstPage = liveModel.currentPage;
+const beforeLanguage = JSON.stringify(liveModel.data);
+const beforeLanguageModels = models.length;
+languageControl().props.onChange("invalid");
+render();
+assert.equal(JSON.stringify(liveModel.data), beforeLanguage, "Unsupported locale must not change answers");
+languageControl().props.onChange("hi");
+render();
+assert.equal(languageControl().props.iconOnly, true);
+assert.equal(models.length, beforeLanguageModels, "Changing parent locale must reuse the live interview model");
+assert.equal(liveModel.locale, "hi");
+assert.equal(liveModel.currentPage, firstPage);
+assert.equal(liveModel.getValue("hhq_language_questionnaire"), 1);
+assert.equal(liveModel.getValue("hhq_household_head_name"), "Live household head");
+assert.equal(liveModel.getValue("hhq_contact_mobile_numbers")[0].mobile_number, "9876543210");
+assert.equal(liveModel.getValue("hhq_gps_latitude"), 28.4);
+const currentRenderer = () => languageNodes(render()).find((node) => node.type === "NativeSurveyRenderer");
+assert.equal(currentRenderer().props.locale, "hi", "Native labels must use the switched locale");
+await currentRenderer().props.onSaveDraft({ silent: true });
+assert.equal(savedDrafts.length, 0, "Language changes must preserve the Section 1 deferred-draft rule");
+await currentRenderer().props.onSaveDraft({ manual: true, silent: true });
+assert.equal(savedDrafts.at(-1).completionState.locale, "hi");
+assert.equal(savedDrafts.at(-1).payload.hhq_language_questionnaire, 1);
+languageControl().props.onChange("ta");
+languageControl().props.onChange("kn");
+render();
+await currentRenderer().props.onSaveDraft({ silent: true });
+assert.equal(savedDrafts.at(-1).completionState.locale, "kn", "Rapid language changes save the latest locale");
+assert.equal(savedDrafts.at(-1).payload.hhq_language_questionnaire, 2);
+assert.equal(draftLanguage.getDraftFormLocale({ completion_state: { locale: savedDrafts.at(-1).completionState.locale }, json_payload: savedDrafts.at(-1).payload }, liveModel), "kn");
+const savesBeforeNoop = savedDrafts.length;
+const answersBeforeNoop = JSON.stringify(liveModel.data);
+languageControl().props.onChange("kn");
+render();
+assert.equal(JSON.stringify(liveModel.data), answersBeforeNoop);
+assert.equal(savedDrafts.length, savesBeforeNoop, "Selecting the current language is a no-op");
+languageControl().props.onChange("default");
+render();
+assert.equal(models.length, beforeLanguageModels);
 // Restore an available, consenting household draft; only that branch exposes the roster.
 draftSlot.value = { key, loading: false, draft: { draft_id: "saved", json_payload: { hhq_competent_respondent_available: 1, hhq_consent_study_provide_pis_explain_study_adult_member: 1, hhq_household_head_name: "Saved head", hhq_household_members: [{ member_name: "Saved member", member_age_years: 30, member_sex: 2 }] } } };
 render();
@@ -137,7 +198,7 @@ render();
 assert.equal(models.length, 2, "restored draft rerenders retain the same model and answers");
 
 // Exercise the summary and checklist handlers in the same mobile component harness.
-slots.find((slot) => slot?.value === "loading").value = "locked";
+languageStateSlot.value = "locked";
 const rosterModel = models[1];
 rosterModel.setValue("hhq_household_members", Array.from({ length: 20 }, (_, index) => ({
   member_name: `Member ${index + 1}`, member_age_years: 30, member_sex: 2,
@@ -170,6 +231,15 @@ const openSummary = () => {
   return summary;
 };
 let summary = openSummary();
+const summaryPage = rosterModel.currentPage;
+const summaryRoster = JSON.stringify(rosterModel.getValue("hhq_household_members"));
+languageControl().props.onChange("hi");
+render();
+assert.ok(findNode(render(), "DisplayRenderer"), "Language icon remains available without leaving the roster summary");
+assert.equal(rosterModel.currentPage, summaryPage);
+assert.equal(JSON.stringify(rosterModel.getValue("hhq_household_members")), summaryRoster);
+languageControl().props.onChange("default");
+render();
 await button(summary, "Yes, add member").props.onPress();
 assert.equal(rosterModel.currentPage.name, "page_02_household_schedule");
 assert.ok(rosterModel.getQuestionByName("hhq_household_members").dynamicAddRequestToken);
@@ -200,6 +270,20 @@ assert.equal(rosterModel.currentPage.name, "page_03_household_characteristics");
 assert.ok(findNode(render(), "NativeSurveyRenderer"));
 assert.ok(findNode(render(), "NativeSurveyRenderer").props.validationFocusRequest === null,
   "Confirmed roster must not replay the corrected Section 2 error when the renderer remounts");
+
+const previewViewSlot = slots.find((slot) => slot?.value === "form");
+previewViewSlot.value = "preview";
+const pageBeforePreviewLanguage = rosterModel.currentPage;
+languageControl().props.onChange("hi");
+render();
+assert.ok(findNode(render(), "PreviewRenderer"), "The header icon stays available in preview without leaving it");
+assert.equal(findNode(render(), "PreviewRenderer").props.locale, "hi", "Preview titles use the selected language");
+assert.equal(previewViewSlot.value, "preview");
+assert.equal(rosterModel.currentPage, pageBeforePreviewLanguage);
+assert.equal(rosterModel.locale, "hi");
+languageControl().props.onChange("default");
+render();
+previewViewSlot.value = "form";
 
 // Saved target-language text must reach the custom BHQ roster host, not just SurveyJS questions.
 const translatedHostKeys = [
@@ -325,5 +409,23 @@ for (const changeInterview of [
   assert.notEqual(models.at(-1), previousModel);
   assert.equal(models.at(-1).getValue(consentField), undefined, "Consent must not leak into another interview");
 }
+// Post-submit edit language selection changes the pending model without creating a draft.
+props.correctionContext = { responseId: "submitted-bhq", kind: "post_submit", answers: {
+  hhq_competent_respondent_available: 1, [consentField]: 1,
+  hhq_household_head_name: "Correction head", hhq_language_questionnaire: 7,
+} };
+render();
+const correctionKey = slots.find((slot) => typeof slot?.value === "string" && slot.value.includes('"formCode":"HHQ"')).value;
+draftSlot.value = { key: correctionKey, loading: false, draft: null };
+render();
+const correctionModel = models.at(-1);
+const savedBeforeCorrection = savedDrafts.length;
+languageControl().props.onChange("ta");
+render();
+assert.equal(correctionModel.getValue("hhq_language_questionnaire"), 4);
+assert.equal(correctionModel.getValue("hhq_household_head_name"), "Correction head");
+assert.equal(currentRenderer().props.onSaveDraft, undefined, "Correction mode must not expose draft saving");
+await languageNodes(render()).find((node) => node.type === "Pressable" && node.props.accessibilityLabel === "Close questionnaire").props.onPress();
+assert.equal(savedDrafts.length, savedBeforeCorrection, "Changing language or leaving a correction must not create a draft");
 models.forEach((model) => model.dispose());
 console.log(`HHQ startup lifecycle passed: 3 initial model builds reduced to 1; host model construction ${timings.map((time) => time.toFixed(1)).join(", ")} ms. No hidden household query during interview.`);

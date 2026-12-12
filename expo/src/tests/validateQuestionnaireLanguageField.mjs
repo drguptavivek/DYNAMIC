@@ -127,12 +127,12 @@ assert.equal(generic.getValue("some_other_language_field"), 3);
 
 assert.equal(applyQuestionnaireLanguageFromLocale(null, "hi"), false);
 
-// Both interview hosts must gate inputs and expose no in-form locale control.
+// Both interview hosts require initial selection and retain an explicit in-form switch.
 for (const relative of ["modules/households/BaselineHouseholdForm.js", "modules/questionnaires/QuestionnaireDashboard.js"]) {
   const source = fs.readFileSync(path.join(here, "..", relative), "utf8");
   assert.ok(source.includes('<FormLanguageSelection'), `${relative} requires language before interview`);
-  assert.ok(!source.includes("RendererLanguageSwitcher"), `${relative} cannot switch during the interview`);
-  assert.ok(source.includes('locale: formLocaleRef.current'), `${relative} records locked language with every draft save`);
+  assert.ok(source.includes("RendererLanguageSwitcher"), `${relative} exposes the language icon during the interview`);
+  assert.ok(source.includes('locale: formLocaleRef.current'), `${relative} records the selected language with every draft save`);
 }
 assert.equal(getDraftFormLocale({ completion_state: { locale: "invalid" } }, generic, "mr"), "mr");
 delete globalThis.window;

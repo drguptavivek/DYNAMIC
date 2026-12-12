@@ -458,7 +458,7 @@ router.get("/:id", requireDataAccess("can_access_raw_crfs"), async (req: Request
     const result = {
       ...response,
       answers_json: answers,
-      ...(["HHQ", "WQ", "PEF", "PFF"].includes(response.form_code) ? { effective_answers_json: await getEffectiveFormAnswers(response) } : {}),
+      ...(["HHQ", "WQ", "HRF", "PEF", "PFF", "UF", "PSF", "POF", "BAF", "SBF", "NFF", "CDF"].includes(response.form_code) ? { effective_answers_json: await getEffectiveFormAnswers(response) } : {}),
       prefill_snapshot_json: prefillSnapshot,
       task: taskSummary,
     };

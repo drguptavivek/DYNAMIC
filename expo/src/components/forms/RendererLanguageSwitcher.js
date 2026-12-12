@@ -61,13 +61,14 @@ export function RendererLanguageSwitcher({ iconOnly = false, locale, onChange })
     onChange(code);
   }
 
-  if (!compact) {
+  if (!compact && !iconOnly) {
     return <LanguageToggle locale={locale} onChange={onChange} />;
   }
 
   return (
     <>
       <Pressable
+        accessibilityRole="button"
         accessibilityHint="Opens the questionnaire language menu"
         accessibilityLabel={`Language: ${activeLanguage.label}`}
         onPress={openMenu}

@@ -21,15 +21,15 @@ function textOrNull(value: unknown): string | null {
   return String(value);
 }
 
-export async function promotePregnancySurveillance(
+export function buildPregnancySurveillanceRecord(
   response: FormResponseRow,
   answers: FormAnswers,
-): Promise<void> {
+  now = new Date(),
+) {
   const conflict = getPsfAnswerConflict(answers);
   if (conflict) throw new Error(conflict);
   const tracking = calculatePsfTrackingDisposition(answers);
-  const now = new Date();
-  const values = {
+  return {
     form_response_id: response.form_response_id,
     woman_id: textOrNull(response.subject_id ?? answers.psf_woman_id),
     household_id: textOrNull(response.household_id ?? answers.psf_household_id),
@@ -53,6 +53,11 @@ export async function promotePregnancySurveillance(
     created_at: response.created_at ?? now,
     updated_at: now,
   };
+}
+
+export async function promotePregnancySurveillance(response: FormResponseRow, answers: FormAnswers): Promise<void> {
+  const now = new Date();
+  const values = buildPregnancySurveillanceRecord(response, answers, now);
   const {
     form_response_id: _formResponseId,
     created_at: _createdAt,

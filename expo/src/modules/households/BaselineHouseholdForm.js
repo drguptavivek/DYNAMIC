@@ -12,6 +12,8 @@ import MaterialCommunityIcons from "@expo/vector-icons/MaterialCommunityIcons";
 
 import { NativeSurveyRenderer } from "../../components/forms/NativeSurveyRenderer.js";
 import { FormLanguageSelection } from "../../components/forms/FormLanguageSelection.js";
+import { RendererLanguageSwitcher } from "../../components/forms/RendererLanguageSwitcher.js";
+import { QUESTIONNAIRE_LANGUAGES } from "../../components/forms/questionnaireLanguages.js";
 import { getDraftFormLocale } from "../../lib/formLanguage.js";
 import { SectionNavigator } from "../../components/forms/SectionNavigator.js";
 import { DisplayRenderer } from "../../components/forms/renderers/DisplayRenderer.js";
@@ -899,6 +901,20 @@ export function BaselineHouseholdForm({
     }
   }
 
+  function changeFormLocale(selectedLocale) {
+    if (!QUESTIONNAIRE_LANGUAGES.some((language) => language.code === selectedLocale) ||
+        selectedLocale === formLocaleRef.current) return;
+    formLocaleRef.current = selectedLocale;
+    model.locale = selectedLocale;
+    applyQuestionnaireLanguageFromLocale(model, selectedLocale);
+    answerSnapshotRef.current = mergeModelDataIntoDraftSnapshot(answerSnapshotRef.current, model.data || {}, model);
+    setRenderAnswerData(cloneSurveyData(answerSnapshotRef.current));
+    dirtyRef.current = true;
+    setPreviewSignature("");
+    setFormLocale(selectedLocale);
+    onLocaleChange?.(selectedLocale);
+  }
+
   if (languageState === "select") {
     return <FormLanguageSelection initialLocale={initialLocale} onClose={onClose} onStart={(selectedLocale) => {
       formLocaleRef.current = selectedLocale;
@@ -937,6 +953,7 @@ export function BaselineHouseholdForm({
         <Text numberOfLines={1} style={[styles.title, compact && styles.titleCompact]}>
           {model?.title || "Baseline Household Questionnaire"}
         </Text>
+        <RendererLanguageSwitcher iconOnly locale={locale} onChange={changeFormLocale} />
         <Pressable accessibilityLabel="Close questionnaire" onPress={closeForm} style={styles.headerIconButton}>
           <MaterialCommunityIcons color="#d92d20" name="close-circle" size={25} />
         </Pressable>
@@ -950,6 +967,7 @@ export function BaselineHouseholdForm({
       <View style={styles.body}>
         {view === "form" ? (
           <NativeSurveyRenderer
+            locale={locale}
             validationFocusRequest={validationFocusRequest}
             answerData={rendererAnswerData}
             model={model}
@@ -1070,7 +1088,7 @@ export function BaselineHouseholdForm({
                     <Text style={styles.reviewHouseholdValue}>{previewHouseholdId}</Text>
                   </View>
                 ) : null}
-                <PreviewRenderer model={model} />
+                <PreviewRenderer locale={locale} model={model} />
                 <View style={styles.footerActions}>
                   <Pressable onPress={closePreview} style={styles.secondaryButton}>
                     <Text style={styles.secondaryButtonText}>Edit form</Text>

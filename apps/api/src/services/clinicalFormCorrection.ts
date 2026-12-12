@@ -9,6 +9,8 @@ import { previewMemberWorkflowCorrection, applyMemberWorkflowCorrection } from "
 import { readDashboardAttachmentImage } from "../lib/dashboardAttachmentImage";
 import { planClinicalCorrectionWorkflow } from "./clinicalCorrectionWorkflow";
 import { writeTasksFromDescriptors } from "./taskWriter";
+import { buildPregnancySurveillanceRecord } from "./pregnancySurveillancePromotion";
+import { belongsToCorrectionMember, correctionPregnancy } from "./clinicalCorrectionLineage";
 import { draftWithdrawalsSchema, planCorrectionDraftWithdrawals, archiveCorrectionDrafts } from "./correctionDraftWithdrawal";
 
 export class ClinicalFormCorrectionError extends Error {
@@ -18,7 +20,7 @@ const inputSchema = z.object({ form_response_id: z.string().min(1).max(200), ans
   reason: z.string().trim().min(1).max(1000), draft_withdrawals: draftWithdrawalsSchema, preview_token: z.string().regex(/^[a-f0-9]{64}$/).optional() }).strict();
 const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
 const today = () => new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
-const supported = ["WQ", "PEF", "PFF"];
+
 type Row = Record<string, any>;
 function parse(body: unknown) {
   const result = inputSchema.safeParse(body);
@@ -48,32 +50,28 @@ async function loadContext(memberId: string, actorId: string) {
   if (actor.role !== "central_admin" && (actor.site_id !== household.site_id || !areas.some(area => area.site_id === household.site_id && area.locality_code === household.locality_code && area.role === actor.role && (!area.active_from || area.active_from <= today()) && (!area.active_to || area.active_to >= today())))) throw new ClinicalFormCorrectionError(403, "OUT_OF_SCOPE", "Questionnaire is outside the user's assigned site and villages");
   const [woman] = await database.select().from(schema.eligibleWomen).where(eq(schema.eligibleWomen.household_member_id, memberId)).for("update");
   const personIds = [...new Set([memberId, woman?.woman_id || memberId])];
-  const pregnancies = await database.select().from(schema.pregnancies).where(and(eq(schema.pregnancies.household_id, household.household_id), or(eq(schema.pregnancies.household_member_id, memberId), inArray(schema.pregnancies.woman_id, personIds)))).for("update");
-  const subjectIds = [...personIds, ...pregnancies.map(pregnancy => pregnancy.pregnancy_id)];
+  const householdPregnancies = await database.select().from(schema.pregnancies).where(eq(schema.pregnancies.household_id, household.household_id)).for("update");
+  const pregnancies = householdPregnancies.filter(row => row.household_member_id === memberId || personIds.includes(row.woman_id));
+  const members = await database.select().from(schema.householdMembers).where(eq(schema.householdMembers.household_id, household.household_id)).for("update");
+  const women = await database.select().from(schema.eligibleWomen).where(eq(schema.eligibleWomen.household_id, household.household_id)).for("update");
+  const children = await database.select().from(schema.children).where(eq(schema.children.household_id, household.household_id)).for("update");
+  const ownChildren = children.filter(child => child.site_id === household.site_id && personIds.includes(child.woman_id) && pregnancies.some(pregnancy => pregnancy.pregnancy_id === child.pregnancy_id));
+  const outcomes = pregnancies.length ? await database.select().from(schema.pregnancyOutcomes).where(inArray(schema.pregnancyOutcomes.pregnancy_id, pregnancies.map(row => row.pregnancy_id))).for("update") : [];
   const tasks = await database.select().from(schema.followUpTasks).where(eq(schema.followUpTasks.household_id, household.household_id)).for("update");
-  const ownTasks = tasks.filter(task => subjectIds.includes(task.subject_id || "") || personIds.includes(task.woman_id || "") || pregnancies.some(pregnancy => pregnancy.pregnancy_id === task.pregnancy_id));
   const responses = await database.select().from(schema.formResponses).where(eq(schema.formResponses.household_id, household.household_id)).for("share");
-  const forms = responses.filter(response => supported.includes(response.form_code) && (response.response_status ?? "primary") === "primary" && response.site_id === household.site_id && response.locality_code === household.locality_code &&
-    (!response.subject_id || subjectIds.includes(response.subject_id)) &&
-    (subjectIds.includes(response.subject_id || "") || ownTasks.some(task => task.task_id === response.task_id)) &&
-    (() => {
-      const answers = response.answers_json as Row | null;
-      const pregnancyId = answers?.[response.form_code === "PEF" ? "pef_pregnancy_id" : "pff_pregnancy_id"];
-      return (!pregnancyId || pregnancies.some(pregnancy => pregnancy.pregnancy_id === pregnancyId)) &&
-        (!answers?.pef_woman_hh_member_id || personIds.includes(answers.pef_woman_hh_member_id));
-    })());
+  const forms = responses.filter(response => belongsToCorrectionMember(response, { household, personIds, pregnancies, children: ownChildren, tasks }));
   const drafts = await database.select().from(schema.questionnaireDrafts).where(eq(schema.questionnaireDrafts.household_id, household.household_id)).for("update");
   const events = forms.length ? await database.select().from(schema.domainEvents).where(and(eq(schema.domainEvents.household_id, household.household_id), inArray(schema.domainEvents.form_response_id, forms.map(form => form.form_response_id)))) : [];
   const corrections = await database.select().from(schema.adminCorrectionEvents).where(or(
     and(eq(schema.adminCorrectionEvents.subject_type, "member"), eq(schema.adminCorrectionEvents.subject_id, memberId)),
     forms.length ? and(eq(schema.adminCorrectionEvents.subject_type, "form_response"), inArray(schema.adminCorrectionEvents.subject_id, forms.map(form => form.form_response_id))) : undefined,
   ));
-  return { actor, household, member, woman, pregnancies, tasks, responses, forms, drafts, corrections, areas, events };
+  return { actor, household, member, woman, members, women, pregnancies, householdPregnancies, children: ownChildren, outcomes, tasks, responses, forms, drafts, corrections, areas, events };
 }
 type Context = Awaited<ReturnType<typeof loadContext>>;
 function sourceForm(context: Context, responseId: string) {
   const source = context.forms.find(form => form.form_response_id === responseId);
-  if (!source) throw new ClinicalFormCorrectionError(404, "FORM_NOT_FOUND", "No accepted BWQ, PEF or PFF belongs to this member and household");
+  if (!source) throw new ClinicalFormCorrectionError(404, "FORM_NOT_FOUND", "No accepted questionnaire belongs to this member and household");
   return source;
 }
 export async function listMemberFilledForms(memberId: string, actorId: string) {
@@ -113,12 +111,7 @@ async function plan(context: Context, responseId: string, input: ReturnType<type
   const changedKeys = Object.keys({ ...before, ...answers }).filter(key => !same(before[key], answers[key]));
   const labels = questionLabels(definition);
   const changes = changedKeys.map(field => ({ field, label: labels.get(field) || field, old_value: before[field] ?? null, new_value: answers[field] ?? null }));
-  const pregnancyIds = [source.subject_id, context.tasks.find(task => task.task_id === source.task_id)?.pregnancy_id,
-    before.pef_pregnancy_id, before.pff_pregnancy_id,
-    ...context.events.filter(event => event.form_response_id === source.form_response_id && event.subject_type === "pregnancy" && event.apply_status === "applied").map(event => event.subject_id)];
-  const matchedPregnancies = context.pregnancies.filter(pregnancy => pregnancyIds.includes(pregnancy.pregnancy_id));
-  const pregnancy = matchedPregnancies.length === 1 ? matchedPregnancies[0]
-    : source.form_code === "WQ" && context.pregnancies.length === 1 ? context.pregnancies[0] : undefined;
+  const pregnancy = correctionPregnancy(source, before, context.pregnancies, context.children, context.tasks, context.events);
   const effective = await getEffectiveFormAnswersForResponses(context.responses);
   const schedule = planClinicalCorrectionWorkflow({ ...context, drafts: [], source, before, after: answers, pregnancy,
     effectiveResponses: context.responses.map(response => ({ ...response, answers_json: effective.get(response.form_response_id) ?? response.answers_json })), today: today() });
@@ -176,6 +169,24 @@ export async function applyClinicalFormCorrection(memberId: string, responseId: 
     }
     if (preview.pregnancy && Object.keys(preview.schedule.pregnancyPatch).length) await getDb().update(schema.pregnancies).set({ ...preview.schedule.pregnancyPatch, updated_at: now }).where(eq(schema.pregnancies.pregnancy_id, preview.pregnancy.pregnancy_id));
     if (context.woman && Object.keys(preview.schedule.womanPatch).length) await getDb().update(schema.eligibleWomen).set({ ...preview.schedule.womanPatch, updated_at: now }).where(eq(schema.eligibleWomen.woman_id, context.woman.woman_id));
+    for (const child of preview.schedule.newChildren || []) await getDb().insert(schema.children).values({ ...child, child_id: child.child_id, birth_id: randomUUID(),
+      pregnancy_id: child.pregnancy_id, woman_id: child.woman_id, household_id: context.household.household_id, site_id: context.household.site_id,
+      birth_rank: child.birth_rank, created_at: now, updated_at: now });
+    for (const item of preview.schedule.childPatches || []) await getDb().update(schema.children).set({ ...item.patch, updated_at: now }).where(eq(schema.children.child_id, item.child_id));
+    if (preview.schedule.outcomePatch) await getDb().update(schema.pregnancyOutcomes).set(preview.schedule.outcomePatch.patch).where(eq(schema.pregnancyOutcomes.pregnancy_outcome_id, preview.schedule.outcomePatch.pregnancy_outcome_id));
+    for (const item of preview.schedule.memberPatches || []) await getDb().update(schema.householdMembers).set({ ...item.patch, updated_at: now }).where(eq(schema.householdMembers.household_member_id, item.member.household_member_id));
+    for (const item of preview.schedule.womanPatches || []) {
+      const existing = context.women.find(woman => woman.woman_id === item.womanId);
+      if (existing) await getDb().update(schema.eligibleWomen).set({ ...item.patch, updated_at: now }).where(eq(schema.eligibleWomen.woman_id, item.womanId));
+      else if (item.patch.current_eligibility_status === "eligible") await getDb().insert(schema.eligibleWomen).values({ woman_id: item.womanId, household_member_id: item.womanId,
+        household_id: context.household.household_id, site_id: context.household.site_id, locality_code: context.household.locality_code,
+        ...item.patch, wq_status: "pending", sync_status: "synced", created_at: now, updated_at: now });
+    }
+    if (source.form_code === "PSF") {
+      const values = buildPregnancySurveillanceRecord(source, preview.answers, now);
+      const { form_response_id, created_at, ...patch } = values;
+      await getDb().insert(schema.pregnancySurveillanceRecords).values(values).onConflictDoUpdate({ target: schema.pregnancySurveillanceRecords.form_response_id, set: patch });
+    }
     for (const task of preview.schedule.withdrawn) await getDb().update(schema.followUpTasks).set({ status: "superseded", closed_at: now, closed_reason: "clinical_form_correction", superseded_by_event_id: eventId, updated_at: now }).where(eq(schema.followUpTasks.task_id, task.task_id));
     for (const item of [...preview.schedule.restored, ...preview.schedule.taskUpdates]) {
       const { descriptor, task } = item;
@@ -190,9 +201,14 @@ export async function applyClinicalFormCorrection(memberId: string, responseId: 
       await getDb().insert(schema.adminCorrections).values({ id, entity_type: "form_response", entity_id: responseId, field, ...values, reason: input.reason, corrected_by: actorId, corrected_at: correctedAt });
       await getDb().insert(schema.adminCorrectionEvents).values({ correction_event_id: id, site_id: source.site_id, subject_type: "form_response", subject_id: responseId, field_name: field, ...values, reason_code: "clinical_form_correction", reason_text: input.reason, source_reference: `form_responses:${responseId}`, corrected_by_user_id: actorId, corrected_at: correctedAt, created_at: now });
     }
-    for (const [subjectType, previous, patch] of [["pregnancy", preview.pregnancy, preview.schedule.pregnancyPatch], ["eligible_woman", context.woman, preview.schedule.womanPatch]] as const) {
-      if (!previous) continue;
-      const subjectId = subjectType === "pregnancy" ? (previous as Row).pregnancy_id : (previous as Row).woman_id;
+    const typedChanges: { subjectType: string; subjectId: string; previous: Row; patch: Row }[] = [];
+    if (preview.pregnancy) typedChanges.push({ subjectType: "pregnancy", subjectId: preview.pregnancy.pregnancy_id, previous: preview.pregnancy, patch: preview.schedule.pregnancyPatch });
+    if (context.woman) typedChanges.push({ subjectType: "eligible_woman", subjectId: context.woman.woman_id, previous: context.woman, patch: preview.schedule.womanPatch });
+    for (const item of preview.schedule.childPatches || []) typedChanges.push({ subjectType: "child", subjectId: item.child_id, previous: context.children.find(child => child.child_id === item.child_id) || {}, patch: item.patch });
+    if (preview.schedule.outcomePatch) typedChanges.push({ subjectType: "pregnancy_outcome", subjectId: preview.schedule.outcomePatch.pregnancy_outcome_id, previous: context.outcomes.find(row => row.pregnancy_outcome_id === preview.schedule.outcomePatch!.pregnancy_outcome_id) || {}, patch: preview.schedule.outcomePatch.patch });
+    for (const item of preview.schedule.memberPatches || []) typedChanges.push({ subjectType: "member", subjectId: item.member.household_member_id, previous: item.member, patch: item.patch });
+    for (const item of preview.schedule.womanPatches || []) typedChanges.push({ subjectType: "eligible_woman", subjectId: item.womanId, previous: context.women.find(woman => woman.woman_id === item.womanId) || {}, patch: item.patch });
+    for (const { subjectType, subjectId, previous, patch } of typedChanges) {
       for (const [field, value] of Object.entries(patch)) {
         if (same((previous as Row)[field], value)) continue;
         const id = randomUUID(); ids.push(id);

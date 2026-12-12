@@ -1,3 +1,4 @@
+import { householdReopenEvidence } from "./householdReopenEvidence";
 import { getHhqDwellingExclusion } from "../../../../shared/householdDwellingOutcome.cjs";
 import {
   promoteFormSubmission,
@@ -24,8 +25,8 @@ export interface ProjectionReplayResult {
 
 type DomainEventRow = typeof schema.domainEvents.$inferSelect;
 type PregnancyRow = typeof schema.pregnancies.$inferSelect;
-type PregnancyPatch = Partial<Pick<PregnancyRow, "enrollment_date" | "pregnancy_status" | "detected_date" | "outcome_recorded_date">>;
-const pregnancyCorrectionFields = ["enrollment_date", "pregnancy_status", "detected_date", "outcome_recorded_date"];
+type PregnancyPatch = Partial<Pick<PregnancyRow, "enrollment_date" | "pregnancy_status" | "detected_date" | "outcome_recorded_date" | "edd_date">>;
+const pregnancyCorrectionFields = ["enrollment_date", "pregnancy_status", "detected_date", "outcome_recorded_date", "edd_date"];
 
 /** Replay typed correction evidence, never mutable response contents or an arbitrary audit field. */
 async function pregnancyCorrectionPatch(pregnancy: PregnancyRow, events: DomainEventRow[]): Promise<PregnancyPatch> {
@@ -47,14 +48,14 @@ async function pregnancyCorrectionPatch(pregnancy: PregnancyRow, events: DomainE
     if (!acceptedSources.has(responseId)) {
       const [source] = await getDb().select().from(schema.formResponses).where(eq(schema.formResponses.form_response_id, responseId)).limit(1);
       let accepted = false;
-      if (source && ["WQ", "PEF", "PFF"].includes(source.form_code) && (source.response_status ?? "primary") === "primary" &&
+      if (source && ["WQ", "PSF", "PEF", "PFF", "POF", "UF"].includes(source.form_code) && (source.response_status ?? "primary") === "primary" &&
         source.site_id === pregnancy.site_id && source.locality_code === pregnancy.locality_code && source.household_id === pregnancy.household_id) {
         const answers = source.answers_json as Record<string, unknown> | null;
-        const explicitId = answers?.[source.form_code === "PEF" ? "pef_pregnancy_id" : source.form_code === "PFF" ? "pff_pregnancy_id" : "wq_pregnancy_id"];
+        const explicitId = answers?.[`${source.form_code.toLowerCase()}_pregnancy_id`];
         const personMatches = source.subject_id !== null && [pregnancy.woman_id, pregnancy.household_member_id].includes(source.subject_id);
         const appliedEvent = events.some(event => event.form_response_id === responseId && (event.apply_status ?? "applied") === "applied");
         accepted = source.subject_type === "pregnancy" && source.subject_id === pregnancy.pregnancy_id ||
-          personMatches && (explicitId === pregnancy.pregnancy_id || appliedEvent || source.form_code === "WQ" &&
+          personMatches && (explicitId === pregnancy.pregnancy_id || appliedEvent || ["WQ", "PSF"].includes(source.form_code) &&
             buildDetectedPregnancyId(pregnancy.woman_id, responseId) === pregnancy.pregnancy_id);
         if (!accepted && source.task_id && (personMatches || source.subject_id === pregnancy.pregnancy_id)) {
           const [task] = await getDb().select().from(schema.followUpTasks).where(eq(schema.followUpTasks.task_id, source.task_id)).limit(1);
@@ -66,8 +67,9 @@ async function pregnancyCorrectionPatch(pregnancy: PregnancyRow, events: DomainE
       acceptedSources.set(responseId, accepted ? source!.form_code : null);
     }
     const sourceForm = acceptedSources.get(responseId);
-    const permittedFields: Record<string, string[]> = { WQ: ["detected_date", "pregnancy_status"],
-      PEF: ["enrollment_date", "pregnancy_status"], PFF: ["outcome_recorded_date", "pregnancy_status"] };
+    const permittedFields: Record<string, string[]> = { WQ: ["detected_date", "pregnancy_status"], PSF: ["detected_date", "pregnancy_status"],
+      PEF: ["enrollment_date", "pregnancy_status"], PFF: ["outcome_recorded_date", "pregnancy_status"],
+      POF: ["outcome_recorded_date", "pregnancy_status"], UF: ["edd_date"] };
     if (!sourceForm || !permittedFields[sourceForm]?.includes(correction.field_name)) continue;
     let value: unknown;
     try { value = correction.new_value === null ? null : JSON.parse(correction.new_value); } catch { continue; }
@@ -76,10 +78,10 @@ async function pregnancyCorrectionPatch(pregnancy: PregnancyRow, events: DomainE
         patch.pregnancy_status = value as string;
         correctionTimes.set(correction.field_name, new Date(correction.corrected_at).getTime());
       }
-    } else if (["enrollment_date", "detected_date", "outcome_recorded_date"].includes(correction.field_name)) {
+    } else if (["enrollment_date", "detected_date", "outcome_recorded_date", "edd_date"].includes(correction.field_name)) {
       if (value === null || typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value) &&
         Number.isFinite(Date.parse(value)) && new Date(value).toISOString().slice(0, 10) === value) {
-        patch[correction.field_name as "enrollment_date" | "detected_date" | "outcome_recorded_date"] = value as string | null;
+        patch[correction.field_name as "enrollment_date" | "detected_date" | "outcome_recorded_date" | "edd_date"] = value as string | null;
         correctionTimes.set(correction.field_name, new Date(correction.corrected_at).getTime());
       }
     }
@@ -112,6 +114,35 @@ async function pregnancyCorrectionPatch(pregnancy: PregnancyRow, events: DomainE
     if (typeof outcome === "string" && /^\d{4}-\d{2}-\d{2}$/.test(outcome) && Number.isFinite(Date.parse(outcome)) &&
       new Date(outcome).toISOString().slice(0, 10) === outcome && acceptedAt(event) > (correctionTimes.get("outcome_recorded_date") ?? firstCorrection)) patch.outcome_recorded_date = outcome;
   }
+  // UF normally updates EDD without emitting a pregnancy domain event. A later
+  // accepted scan must therefore supersede an older EDD correction explicitly.
+  const eddCorrectionTime = correctionTimes.get("edd_date");
+  if (eddCorrectionTime !== undefined) {
+    const scans = await getDb().select().from(schema.formResponses).where(and(
+      eq(schema.formResponses.form_code, "UF"), eq(schema.formResponses.site_id, pregnancy.site_id),
+      eq(schema.formResponses.locality_code, pregnancy.locality_code), eq(schema.formResponses.household_id, pregnancy.household_id),
+    ));
+    const scanAcceptedAt = (source: typeof schema.formResponses.$inferSelect) => source.created_at == null ? NaN : new Date(source.created_at).getTime();
+    const orderedScans = [...scans].sort((a, b) => scanAcceptedAt(a) - scanAcceptedAt(b) || a.form_response_id.localeCompare(b.form_response_id));
+    for (const source of orderedScans) {
+      const acceptedTime = scanAcceptedAt(source);
+      if ((source.response_status ?? "primary") !== "primary" || !Number.isFinite(acceptedTime) || acceptedTime <= eddCorrectionTime) continue;
+      const answers = await getEffectiveFormAnswers(source);
+      const explicit = answers.uf_pregnancy_id;
+      if (explicit && explicit !== pregnancy.pregnancy_id) continue;
+      let matches = source.subject_type === "pregnancy" && source.subject_id === pregnancy.pregnancy_id;
+      const personMatches = source.subject_id !== null && [pregnancy.woman_id, pregnancy.household_member_id].includes(source.subject_id);
+      if (personMatches && explicit === pregnancy.pregnancy_id) matches = true;
+      if (!matches && personMatches && source.task_id) {
+        const [task] = await getDb().select().from(schema.followUpTasks).where(eq(schema.followUpTasks.task_id, source.task_id)).limit(1);
+        matches = !!task && task.site_id === pregnancy.site_id && task.locality_code === pregnancy.locality_code && task.household_id === pregnancy.household_id &&
+          (task.pregnancy_id === pregnancy.pregnancy_id || task.subject_type === "pregnancy" && task.subject_id === pregnancy.pregnancy_id);
+      }
+      const edd = Object.prototype.hasOwnProperty.call(answers, "uf_edd_by_ultrasound") ? answers.uf_edd_by_ultrasound : answers.uf_edd;
+      if (matches && typeof edd === "string" && /^\d{4}-\d{2}-\d{2}$/.test(edd) &&
+        Number.isFinite(Date.parse(edd)) && new Date(edd).toISOString().slice(0, 10) === edd) patch.edd_date = edd;
+    }
+  }
   return patch;
 }
 
@@ -130,6 +161,8 @@ export async function rebuildHhqHouseholdProjection(householdId: string): Promis
     return { rebuilt: 0, skipped: 1 };
   }
 
+  const [household] = await getDb().select().from(schema.households).where(eq(schema.households.household_id, householdId)).limit(1);
+  const reopen = household ? await householdReopenEvidence(household) : null;
   const envelopes: DomainEventEnvelope[] = [];
   const exclusionsByResponse = new Map<string, ReturnType<typeof getHhqDwellingExclusion>>();
   const refusalByResponse = new Map<string, FormAnswers>();
@@ -147,6 +180,7 @@ export async function rebuildHhqHouseholdProjection(householdId: string): Promis
       continue;
     }
 
+    if (reopen?.source_response_ids.includes(response.form_response_id) && response.response_status === "superseded_revisit") continue;
     const effectiveAnswers = await getEffectiveBhqAnswers(response);
     exclusionsByResponse.set(response.form_response_id, getHhqDwellingExclusion(effectiveAnswers));
     if (Number(effectiveAnswers.hhq_consent_study_provide_pis_explain_study_adult_member) === 2 || Number(effectiveAnswers.hhq_result_interview) === 6) {

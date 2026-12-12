@@ -32,6 +32,7 @@ function fixture() {
     "@dynamic/event-core": { promoteFormSubmission: () => ({ event: {} }), reducePregnancyProjectionEvents: () => projection,
       reduceHouseholdProjectionEvents: () => ({ household_id: "house", site_id: 2, locality_code: "11", enrollment_status: "enrolled", source_response_id: "pef" }) },
     "./taskWriter": { isWomanTerminated: async () => terminated },
+    "./householdReopenEvidence": { householdReopenEvidence: async () => null },
     "./effectiveFormAnswers": { getEffectiveFormAnswers: async (source: Row) => source.answers_json },
     "./effectiveBhqAnswers": { getEffectiveBhqAnswers: async (source: Row) => source.answers_json },
     "./promotionEventBridge": { toHhqProjectionEvent: () => ({}) },
@@ -174,4 +175,65 @@ test("member-subject legacy PEF needs exact pregnancy event or scoped linked tas
   f.rows.followUpTasks = [{ task_id: "task", pregnancy_id: "preg", site_id: 2, locality_code: "11", household_id: "house" }];
   f.correction("enrollment_date", "2026-04-01", { corrected_at: new Date("2026-04-01") }); await f.rebuild();
   assert.equal(f.rows.pregnancies[0].enrollment_date, "2026-04-01");
+});
+
+for (const form of ["PSF", "POF", "UF"]) test(`${form} typed pregnancy corrections replay only their permitted projection fields`, async () => {
+  const f = fixture(); f.projection(null); f.rows.domainEvents = [];
+  f.rows.formResponses[0].form_code = form;
+  const field = form === "PSF" ? "detected_date" : form === "POF" ? "outcome_recorded_date" : "edd_date";
+  f.correction(field, "2026-05-01");
+  f.correction("enrollment_date", "2026-06-01");
+  if (form !== "UF") f.correction("pregnancy_status", form === "POF" ? "closed" : "active");
+  else f.correction("pregnancy_status", "closed");
+  const originalAnswers = JSON.stringify(f.rows.formResponses[0].answers_json);
+  await f.rebuild(); await f.rebuild();
+  assert.equal(f.rows.pregnancies[0][field], "2026-05-01");
+  assert.equal(f.rows.pregnancies[0].enrollment_date, "2026-01-01");
+  assert.equal(f.rows.pregnancies[0].pregnancy_status, form === "POF" ? "closed" : "active");
+  assert.equal(JSON.stringify(f.rows.formResponses[0].answers_json), originalAnswers);
+});
+
+test("PSF correction-created pregnancy accepts exact deterministic woman/source lineage without enrollment event", async () => {
+  const f = fixture(); f.projection(null); f.rows.domainEvents = [];
+  Object.assign(f.rows.pregnancies[0], { pregnancy_id: "woman:pef" });
+  Object.assign(f.rows.formResponses[0], { form_code: "PSF", subject_type: "woman", subject_id: "woman" });
+  f.correction("detected_date", "2026-05-01", { subject_id: "woman:pef" });
+  f.correction("pregnancy_status", "active", { subject_id: "woman:pef" });
+  await f.rebuild("woman:pef"); assert.equal(f.rows.pregnancies[0].detected_date, "2026-05-01");
+});
+
+for (const form of ["PSF", "POF", "UF"]) test(`${form} explicit wrong pregnancy cannot bypass direct subject or linked-task lineage`, async () => {
+  const f = fixture(); f.projection(null); f.rows.domainEvents = [];
+  Object.assign(f.rows.formResponses[0], { form_code: form, answers_json: { [`${form.toLowerCase()}_pregnancy_id`]: "another" } });
+  f.correction(form === "UF" ? "edd_date" : form === "PSF" ? "detected_date" : "outcome_recorded_date", "2026-05-01");
+  await f.rebuild(); assert.equal(f.writes(), 0);
+});
+
+test("UF EDD corrections reject malformed dates and support an audited null clear", async () => {
+  const f = fixture(); f.projection(null); f.rows.domainEvents = [];
+  f.rows.formResponses[0].form_code = "UF";
+  f.rows.pregnancies[0].edd_date = "2026-08-01";
+  f.correction("edd_date", "2026-02-30"); await f.rebuild(); assert.equal(f.writes(), 0);
+  f.correction("edd_date", null); await f.rebuild(); assert.equal(f.rows.pregnancies[0].edd_date, null);
+});
+
+test("a later accepted same-pregnancy ultrasound supersedes historical EDD correction without a domain event", async () => {
+  const f = fixture(); f.projection(null); f.rows.domainEvents = [];
+  Object.assign(f.rows.formResponses[0], { form_code: "UF", created_at: new Date("2026-01-01") });
+  f.correction("edd_date", "2026-08-01");
+  f.rows.formResponses.push({ ...f.rows.formResponses[0], form_response_id: "later-uf", created_at: new Date("2026-03-01"), answers_json: { uf_edd_by_ultrasound: "2026-09-01", uf_edd: "2026-10-01" } });
+  f.rows.formResponses.push({ ...f.rows.formResponses[0], form_response_id: "other-uf", created_at: new Date("2026-04-01"), answers_json: { uf_pregnancy_id: "other", uf_edd_by_ultrasound: "2026-12-01" } });
+  await f.rebuild(); assert.equal(f.rows.pregnancies[0].edd_date, "2026-09-01");
+  f.correction("edd_date", "2026-09-02", { corrected_at: new Date("2026-05-01"), source_reference: "form_responses:later-uf" });
+  await f.rebuild(); assert.equal(f.rows.pregnancies[0].edd_date, "2026-09-02");
+});
+
+test("UF replay supports legacy EDD only when the current questionnaire field is absent", async () => {
+  const f = fixture(); f.projection(null); f.rows.domainEvents = [];
+  Object.assign(f.rows.formResponses[0], { form_code: "UF", created_at: new Date("2026-01-01") });
+  f.correction("edd_date", "2026-08-01");
+  const later = { ...f.rows.formResponses[0], form_response_id: "later-uf", created_at: new Date("2026-03-01"), answers_json: { uf_edd: "2026-09-01" } as Row };
+  f.rows.formResponses.push(later); await f.rebuild(); assert.equal(f.rows.pregnancies[0].edd_date, "2026-09-01");
+  later.answers_json.uf_edd_by_ultrasound = ""; await f.rebuild();
+  assert.equal(f.rows.pregnancies[0].edd_date, "2026-08-01", "an explicitly empty current answer never restores a stale legacy EDD");
 });

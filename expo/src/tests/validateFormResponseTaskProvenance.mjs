@@ -57,6 +57,28 @@ function exercise() {
   assert.equal(getFormResponseById(response.id).task_key, task.task_key,
     "a pulled server response without a task key must retain the original finalized key");
 
+  // Portal corrections arrive under the original response identity. They must
+  // refresh prior-answer prefill without creating a second submitted form or
+  // altering another member's work.
+  const untouchedResponse = getFormResponseById(response.id);
+  for (const code of ["HHQ", "WQ", "HRF", "PEF", "UF", "PFF", "POF", "BAF", "SBF", "NFF", "CDF", "PSF"]) {
+    const id = `corrected-${code}`;
+    saveFormResponse({ id, form_code: code, form_version: "test",
+      household_id: "household", subject_id: "corrected-person",
+      answers_json: { answer: "mistake", preserved: "recorded" }, sync_status: "synced" });
+    const original = getFormResponseById(id);
+    assert.equal(saveSyncedFormResponsesBatch([{ ...original, sync_status: "synced",
+      answers_json: { answer: "verified", preserved: "recorded" }, updated_at: "2026-12-13T10:00:00.000Z" }]), 1);
+    const corrected = getFormResponseById(id);
+    assert.deepEqual(corrected.answers_json, { answer: "verified", preserved: "recorded" }, `${code} receives corrected prior answers`);
+    assert.equal(corrected.id, id);
+    assert.equal(corrected.subject_id, original.subject_id);
+    assert.equal(corrected.submitted_at, original.submitted_at);
+    assert.equal(corrected.sync_status, "synced");
+  }
+  assert.deepEqual(getFormResponseById(response.id), untouchedResponse,
+    "correction refresh leaves unrelated finalized evidence unchanged");
+
   db.runSync("INSERT INTO domain_events_outbox (id, event_type, payload, created_at, sync_status) VALUES (?, ?, ?, ?, ?)",
     ["event-legacy", "woman_baseline_recorded", JSON.stringify({ form_response_id: "legacy-response",
       task_key: task.task_key }), "2026-10-08", "upload_error"]);

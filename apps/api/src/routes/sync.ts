@@ -229,13 +229,10 @@ const buildLocationConditions = (
   siteId: number | undefined,
   localityCodes: string[],
 ) => {
-  if (localityCodes.length > 0) {
-    return [inArray(table.locality_code, localityCodes)];
-  }
-  if (siteId !== undefined) {
-    return [eq(table.site_id, siteId)];
-  }
-  return [];
+  return [
+    ...(siteId !== undefined ? [eq(table.site_id, siteId)] : []),
+    ...(localityCodes.length > 0 ? [inArray(table.locality_code, localityCodes)] : []),
+  ];
 };
 
 const toExpoTaskStatus = (status: string | null): string => {
@@ -282,7 +279,7 @@ const mapFormResponseForExpo = (response: typeof schema.formResponses.$inferSele
     subject_type: response.subject_type,
     subject_id: response.subject_id,
     answers_json: stripHouseholdGpsMetadata(response.answers_json),
-    submitted_at: response.created_offline_at ?? response.synced_at ?? response.created_at,
+    submitted_at: response.created_offline_at ?? response.created_at ?? response.synced_at,
     sync_status: syncStatus,
     sync_error:
       syncStatus === "upload_error"
@@ -895,8 +892,9 @@ router.get(
     // Query finalized form response summaries so a freshly logged-in device can
     // show Uploaded Forms and Upload Errors after Sync Now.
     const formResponseConditions: any[] = [
-      gt(schema.formResponses.created_at, formResponseSinceDate),
+      or(gt(schema.formResponses.created_at, formResponseSinceDate), gt(schema.formResponses.synced_at, formResponseSinceDate)),
       lte(schema.formResponses.created_at, syncCursorDate),
+      or(sql`${schema.formResponses.synced_at} is null`, lte(schema.formResponses.synced_at, syncCursorDate)),
       ...buildLocationConditions(schema.formResponses, siteId, localityCodes),
     ];
     await appendAreaScopeCondition(req.user!, schema.formResponses, formResponseConditions);

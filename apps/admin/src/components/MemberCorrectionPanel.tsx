@@ -4,7 +4,8 @@ import styles from "../pages/HouseholdMemberCorrection.module.css";
 import BhqFormCorrection from "./BhqFormCorrection";
 import CorrectionDraftReview, { type AffectedDraft, type DraftWithdrawal } from "./CorrectionDraftReview";
 
-type FilledForm = { form_response_id: string; form_code: "WQ" | "PEF" | "PFF"; form_version: string; submitted_at: string };
+type FilledForm = { form_response_id: string; form_code: string; form_version: string; submitted_at: string };
+const editableForms = ["WQ", "HRF", "PEF", "PFF", "UF", "PSF", "POF", "BAF", "SBF", "NFF", "CDF"];
 interface CorrectionField {
   key: string;
   label: string;
@@ -73,7 +74,7 @@ export default function MemberCorrectionPanel({ member, onCancel, onSaved, onBus
     let cancelled = false;
     setFilledForms([]); setFormsError(""); setSelectedForm(""); setEditingForm(null);
     api.get<FilledForm[]>(`${path}/filled-forms`).then(result => {
-      if (!cancelled) setFilledForms(result.filter(form => ["WQ", "PEF", "PFF"].includes(form.form_code)));
+      if (!cancelled) setFilledForms(result.filter(form => editableForms.includes(form.form_code)));
     }).catch(error => { if (!cancelled) setFormsError(error instanceof Error ? error.message : "Could not load submitted forms."); });
     return () => { cancelled = true; };
   }, [path, revision]);
@@ -117,7 +118,7 @@ export default function MemberCorrectionPanel({ member, onCancel, onSaved, onBus
     <p><strong>{member.name || member.household_member_id}</strong> · Member {member.household_member_id} · Household {member.household_id}</p>
     <p>Leave fields unchanged unless an entry was a verified mistake. Original submissions and completed work are preserved. A pregnancy correction applies to the saved BWQ interview; a newly detected pregnancy follows the usual field workflow.</p>
     <div className={styles.actions}><button type="button" disabled={busy || editBhq} onClick={() => setEditBhq(true)}>Edit filled BHQ</button>
-      <label>Other submitted questionnaires<select aria-label="Submitted questionnaire to edit" disabled={busy || editBhq || !!editingForm} value={selectedForm} onChange={event => setSelectedForm(event.target.value)}><option value="">Select BWQ, PEF or PFF</option>{filledForms.map(form => <option key={form.form_response_id} value={form.form_response_id}>{formLabel(form.form_code)} - {new Date(form.submitted_at).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" })} IST - Version {form.form_version} - {form.form_response_id}</option>)}</select></label>
+      <label>Other submitted questionnaires<select aria-label="Submitted questionnaire to edit" disabled={busy || editBhq || !!editingForm} value={selectedForm} onChange={event => setSelectedForm(event.target.value)}><option value="">Select a submitted questionnaire</option>{filledForms.map(form => <option key={form.form_response_id} value={form.form_response_id}>{formLabel(form.form_code)} - {new Date(form.submitted_at).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" })} IST - Version {form.form_version} - {form.form_response_id}</option>)}</select></label>
       <button type="button" disabled={busy || editBhq || !!editingForm || !filledForms.some(form => form.form_response_id === selectedForm)} onClick={() => setEditingForm(filledForms.find(form => form.form_response_id === selectedForm) || null)}>Edit selected form</button>
     </div>{formsError && <p role="alert">{formsError}</p>}
     {loading ? <p role="status">Loading current details…</p> : context && <form onSubmit={requestPreview}>

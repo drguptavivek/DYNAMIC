@@ -2,9 +2,10 @@ import { getFormDisplayCode } from "../../lib/formDisplayCodes.js";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useFocusEffect } from "expo-router";
 import { useFieldApp } from "../../shell/FieldAppProvider.js";
-import { BHQ_EDIT_WINDOW_MS, getBhqEditWindowEligibility } from "./bhqEditWindow.js";
+import { BHQ_EDIT_WINDOW_MS, getBhqEditWindowEligibility, lockBhqEditWindow } from "./bhqEditWindow.js";
 import {
   ActivityIndicator,
+  AppState,
   FlatList,
   Pressable,
   RefreshControl,
@@ -84,6 +85,7 @@ function InlineFilter({ label, value, options, onChange, compact, formatOption =
 }
 
 function FormCard({ response, nowMs, onEditExcludedWq, bhqWindow, onEditBhq }) {
+  const editExpiresAt = Math.min(bhqWindow?.expiresAt ?? Infinity, bhqWindow?.displayExpiresAt ?? Infinity);
   const hasUploadError = response.sync_status === "upload_error" || Boolean(response.sync_error);
   const canEditExcludedWq = bhqWindow?.reason === "missing_record" && canCorrectExcludedWqResponse(response, nowMs);
   const hasCorrectionDraft = Boolean(getWqVisitorCorrectionDraftId(response));
@@ -127,10 +129,10 @@ function FormCard({ response, nowMs, onEditExcludedWq, bhqWindow, onEditBhq }) {
           <Text style={styles.detailValue}>{response.locality_code || "-"}</Text>
         </View>
       </View>
-      {bhqWindow?.eligible && bhqWindow.expiresAt > nowMs ? (
+      {bhqWindow?.eligible && Number.isFinite(editExpiresAt) && editExpiresAt > nowMs ? (
         <Pressable onPress={() => onEditBhq?.(response)} style={styles.editButton}>
           <Text style={styles.editButtonText}>
-            {`Edit ${getFormDisplayCode(response.form_code)} once (${Math.ceil((bhqWindow.expiresAt - nowMs) / 1000)}s remaining)`}
+            {`Edit ${getFormDisplayCode(response.form_code)} once (${Math.ceil((editExpiresAt - nowMs) / 1000)}s remaining)`}
           </Text>
         </Pressable>
       ) : null}
@@ -193,6 +195,7 @@ export function FormSubmissionListScreen({ mode }) {
   const [refreshing, setRefreshing] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const loadRequestRef = useRef(0);
+  const expiredEditWindowsRef = useRef(new Set());
   const {
     input: search,
     setInput: setSearch,
@@ -216,14 +219,38 @@ export function FormSubmissionListScreen({ mode }) {
   useFocusEffect(useCallback(() => {
     const openedAt = Date.now();
     const monotonicAt = globalThis.performance?.now?.();
-    setNowMs(openedAt);
+    setNowMs(previous => Math.max(previous, openedAt));
     if (!hasLiveCorrection && !Object.values(bhqWindows).some(window => window.eligible)) return undefined;
     const interval = setInterval(() => {
       const elapsed = Number.isFinite(monotonicAt) ? globalThis.performance.now() - monotonicAt : 0;
-      setNowMs(Math.max(Date.now(), openedAt + elapsed));
+      setNowMs(previous => Math.max(previous, Date.now(), openedAt + elapsed));
     }, 1000);
     return () => clearInterval(interval);
   }, [hasLiveCorrection, bhqWindows]));
+
+  useEffect(() => {
+    const expired = Object.entries(bhqWindows).filter(([, window]) => {
+      const expiresAt = Math.min(window.expiresAt, window.displayExpiresAt ?? Infinity);
+      return window.eligible && Number.isFinite(expiresAt) && nowMs >= expiresAt;
+    });
+    if (!expired.length) return;
+    // Once displayed as expired, a clock correction or refresh cannot restore Edit.
+    setBhqWindows(current => ({ ...current, ...Object.fromEntries(expired.map(([id, window]) =>
+      [id, { ...window, eligible: false, remainingMs: 0, reason: "expired" }])) }));
+    for (const [id] of expired) {
+      if (expiredEditWindowsRef.current.has(id)) continue;
+      expiredEditWindowsRef.current.add(id);
+      lockBhqEditWindow(id, "expired").then(result => {
+        if (result.reason === "storage_unavailable") {
+          expiredEditWindowsRef.current.delete(id);
+          console.error("Could not persist the expired editing period.");
+        }
+      }).catch(error => {
+        expiredEditWindowsRef.current.delete(id);
+        console.error("Could not close the expired editing period:", error);
+      });
+    }
+  }, [bhqWindows, nowMs]);
 
   const { siteOptions, formOptions, localityOptions } = useMemo(
     () => ({
@@ -274,12 +301,16 @@ export function FormSubmissionListScreen({ mode }) {
     if (!uploaded && !uploadErrors) {
       for (const response of rows) {
         if (Date.now() - Date.parse(response.submitted_at) >= BHQ_EDIT_WINDOW_MS) continue;
-        windows[response.id] = await getBhqEditWindowEligibility(response, { userId });
+        const checkedAt = Date.now();
+        const window = await getBhqEditWindowEligibility(response, { userId });
+        windows[response.id] = window.eligible && Number.isFinite(window.remainingMs)
+          ? { ...window, displayExpiresAt: Math.min(window.expiresAt, checkedAt + window.remainingMs) }
+          : window;
       }
     }
     if (requestId === loadRequestRef.current) {
       setBhqWindows(windows);
-      setNowMs(Date.now());
+      setNowMs(previous => Math.max(previous, Date.now()));
       setResponses(rows);
     }
   }, [syncStatus, uploaded, uploadErrors, userId]);
@@ -330,9 +361,14 @@ export function FormSubmissionListScreen({ mode }) {
         .finally(() => {
           if (active) setLoading(false);
         });
+      const subscription = AppState.addEventListener("change", state => {
+        if (state === "active") loadResponses().catch(error =>
+          console.error("Error refreshing editing periods after resume:", error));
+      });
       return () => {
         active = false;
         loadRequestRef.current += 1;
+        subscription.remove();
       };
     }, [loadResponses]),
   );

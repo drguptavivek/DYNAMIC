@@ -1,9 +1,13 @@
 import { ConditionRunner } from "survey-core";
 import { getPreparedFormJson } from "../lib/formCatalog";
+import { calculatePsfTrackingDisposition, getPsfAnswerConflict } from "../../../../shared/pregnancySurveillanceRules.cjs";
+// @ts-expect-error Shared pure JavaScript behavior is covered by HRF correction tests.
+import { calculateHrfPregnancyTrackingEligibilityValue } from "../../../../expo/src/lib/householdRoundsSurveyBehaviors.js";
 
 type Answers = Record<string, any>;
 type Question = Record<string, any>;
-type Code = "WQ" | "PEF" | "PFF";
+export const submittedClinicalCorrectionCodes = ["WQ", "HRF", "PEF", "PFF", "UF", "PSF", "POF", "BAF", "SBF", "NFF", "CDF"] as const;
+type Code = typeof submittedClinicalCorrectionCodes[number];
 const copy = <T>(value: T): T => JSON.parse(JSON.stringify(value));
 const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
 const empty = (value: unknown) => value === null || value === undefined || value === "" || Array.isArray(value) && value.length === 0;
@@ -13,23 +17,32 @@ const sourceFields: Record<Code, string[]> = {
   WQ: ["wq_enter_structure_id_woman", "wq_household_head_name", "wq_village_study_site", "wq_name_woman", "wq_age_last_birthday", "wq_01_respondent_s_backgr_in_what_month_and_year_were_you_born"],
   PEF: ["pef_woman_hh_member_id", "pef_pregnancy_id"],
   PFF: ["pff_pregnancy_id", "pff_last_contact_date"],
+  HRF: ["hrf_household_id", "hrf_household_head_id"],
+  UF: ["uf_pregnancy_id"],
+  PSF: ["psf_household_id", "psf_woman_line_number", "psf_woman_id"],
+  POF: ["pof_woman_hh_member_id", "pof_woman_permanent_id", "pof_pregnancy_id"],
+  BAF: ["baf_woman_hh_member_id", "baf_woman_permanent_id", "baf_pregnancy_id", "baf_birth_id", "baf_birth_rank"],
+  SBF: ["sbf_woman_hh_member_id", "sbf_woman_permanent_id", "sbf_pregnancy_id", "sbf_birth_id"],
+  NFF: ["nff_woman_hh_member_id", "nff_woman_permanent_id", "nff_pregnancy_id", "nff_birth_id", "nff_child_id"],
+  CDF: ["cdf_woman_hh_member_id", "cdf_woman_permanent_id", "cdf_pregnancy_id", "cdf_birth_id", "cdf_child_id"],
 };
+const identity = (q: Question) => /(?:_id|_line_number|_line_no|_registry_uid)$/.test(q.name || "");
 function children(q: Question): Question[] { return [...(q.pages || []), ...(q.elements || []), ...(q.templateElements || [])]; }
 function flatten(q: Question): Question[] { return [q, ...children(q).flatMap(flatten)]; }
 function topLevel(q: Question): Question[] { return [...(q.pages || []), ...(q.elements || [])].flatMap((child: Question)=>[child,...topLevel(child)]); }
 function attachment(q: Question) { return q.type === "file" || /(?:image|ultrasound_reports|upload)/.test(q.renderAs || "") || /(?:_image|_attachment)$/.test(q.name || ""); }
 export function clinicalCorrectionLockedFields(code: string): string[] {
   const definition = getClinicalCorrectionDefinition(code);
-  return [...new Set([...sourceFields[code as Code], ...flatten(definition).filter(q => q.readOnly || q.type === "expression" || attachment(q)).map(q => q.name).filter(Boolean)])];
+  return [...new Set([...sourceFields[code as Code], ...flatten(definition).filter(q => q.readOnly || q.type === "expression" || identity(q) || attachment(q)).map(q => q.name).filter(Boolean)])];
 }
 export function getClinicalCorrectionDefinition(code: string): Question {
-  if (!["WQ", "PEF", "PFF"].includes(code)) throw new Error("Only BWQ, PEF and PFF corrections are supported");
+  if (!(submittedClinicalCorrectionCodes as readonly string[]).includes(code)) throw new Error("A supported submitted questionnaire is required");
   const definition = getPreparedFormJson(code);
   if (!definition) throw new Error(`${code} definition is unavailable`);
   const result = copy(definition);
   for (const q of flatten(result)) {
     if (q.name === "wq_language_questionnaire") { q.visible = true; q.readOnly = false; delete q.visibleIf; }
-    if (sourceFields[code as Code].includes(q.name) || attachment(q)) q.readOnly = true;
+    if (sourceFields[code as Code].includes(q.name) || identity(q) || attachment(q)) q.readOnly = true;
   }
   return result;
 }
@@ -96,7 +109,7 @@ function check(q: Question, value: any, answers: Answers, row?: Answers) {
   }
 }
 export function validateClinicalCorrectionAnswers(code: string, definition: Question, before: Answers, submitted: Answers): Answers {
-  if (!["WQ","PEF","PFF"].includes(code) || !submitted || typeof submitted !== "object" || Array.isArray(submitted)) throw new Error("Provide supported corrected form answers");
+  if (!(submittedClinicalCorrectionCodes as readonly string[]).includes(code) || !submitted || typeof submitted !== "object" || Array.isArray(submitted)) throw new Error("Provide supported corrected form answers");
   if (JSON.stringify(submitted).length > 500000) throw new Error("The corrected form exceeds the permitted size");
   const next = copy(submitted), locked = new Set(clinicalCorrectionLockedFields(code));
   function walk(container: Question, old: Answers, current: Answers, oldVisible: boolean, newVisible: boolean, row?: Answers, oldRow?: Answers) {
@@ -114,6 +127,7 @@ export function validateClinicalCorrectionAnswers(code: string, definition: Ques
         if (!Array.isArray(rows) || !Array.isArray(oldRows) || rows.length !== oldRows.length || rows.length > 200) invalid(q,"keep the existing repeated rows and their order");
         for (let index=0;index<rows.length;index++) {
           if (!rows[index] || typeof rows[index] !== "object" || Array.isArray(rows[index])) invalid(q,"invalid repeated row");
+          for (const key of Object.keys({ ...oldRows[index], ...rows[index] })) if (/(?:_id|_line_number|_line_no|_registry_uid)$|^pregnancy_.*(?:group|birth)_index$/.test(key) && !same(oldRows[index][key], rows[index][key])) invalid(q,"repeated participant identity is read-only");
           walk({elements:q.templateElements || []},oldRows[index],rows[index],previouslyVisible,visible,rows[index],oldRows[index]);
         }
       } else if (changed || visible && !previouslyVisible && (q.isRequired || q.requiredIf)) {
@@ -126,6 +140,24 @@ export function validateClinicalCorrectionAnswers(code: string, definition: Ques
   const rootNames = new Set(topLevel(definition).map(q=>q.name));
   for (const key of Object.keys({...before,...next})) if (!same(before[key],next[key]) && !rootNames.has(key)) throw new Error(`${key}: unsupported or read-only saved value`);
   walk(definition,before,next,true,true);
+  if (code === "HRF" && Array.isArray(next.hrf_new_women)) {
+    for (const [index, row] of next.hrf_new_women.entries()) {
+      if (["hrf_new_woman_age_years", "hrf_new_woman_current_marital_status"].some(key => !same(before.hrf_new_women?.[index]?.[key], row[key]))) {
+        row.hrf_new_woman_pregnancy_tracking_eligible = calculateHrfPregnancyTrackingEligibilityValue(row);
+      }
+    }
+  }
+  if (code === "PSF") {
+    const conflict = getPsfAnswerConflict(next);
+    if (conflict) throw new Error(conflict);
+    const driverFields = ["psf_same_address_status", "psf_current_marital_status", "psf_sterilization_status", "psf_sterilization_reconfirmation", "psf_hysterectomy_status", "psf_pregnant_now", "psf_last_menstrual_period"];
+    if (driverFields.some(key => !same(before[key], next[key]))) {
+      const tracking = calculatePsfTrackingDisposition(next);
+      next.psf_tracking_disposition = tracking.disposition;
+      next.psf_stop_reason = tracking.stopReason ?? null;
+      next.psf_pregnancy_detected = empty(next.psf_pregnant_now) ? null : Number(next.psf_pregnant_now) === 1 ? 1 : 2;
+    }
+  }
   const lmpName = "wq_02_reproduction_when_did_your_last_menstrual_period_start", lmp = next[lmpName];
   if (code === "WQ" && Number(next.wq_pregnant) === 1 && (!same(before[lmpName],lmp) || !same(before.wq_pregnant,next.wq_pregnant) || !same(before.wq_interview_date,next.wq_interview_date)) && lmp && typeof lmp === "object") {
     validateTiming({name:lmpName,title:"Last menstrual period"},lmp);

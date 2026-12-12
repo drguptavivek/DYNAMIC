@@ -1,13 +1,63 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { clinicalCorrectionLockedFields, getClinicalCorrectionDefinition, planClinicalProjectionCorrection, validateClinicalCorrectionAnswers } from "./clinicalFormCorrectionValidation";
+import { clinicalCorrectionLockedFields, getClinicalCorrectionDefinition, planClinicalProjectionCorrection, submittedClinicalCorrectionCodes, validateClinicalCorrectionAnswers } from "./clinicalFormCorrectionValidation";
 const clone=<T>(value:T):T=>JSON.parse(JSON.stringify(value));
 const validate=(code:string,before:Record<string,any>,patch:Record<string,any>)=>validateClinicalCorrectionAnswers(code,getClinicalCorrectionDefinition(code),before,{...clone(before),...patch});
-test("all three clinical definitions allow normal answer corrections without mutating original evidence",()=>{
-  for(const [code,key] of [["WQ","wq_husband_partner_mobile_holder_name"],["PEF","pef_current_address"],["PFF","pff_current_address"]]) {
+test("all eleven non-BHQ definitions allow normal answer corrections without mutating original evidence",()=>{
+  const cases = [["WQ","wq_husband_partner_mobile_holder_name"],["PEF","pef_current_address"],["PFF","pff_current_address"],
+    ["HRF","hrf_household_head_name"],["UF","uf_ultrasound_facility"],["PSF","psf_new_address"],["POF","pof_husband_name"],
+    ["BAF","baf_yes_describe_free_answer"],["SBF","sbf_abnormalities_other_specify"],["NFF","nff_specify_free_answer_end_telephonic_interview_person_visits"],["CDF","cdf_underlying_cause_death_indicated_certificate_free_answer_write"]];
+  assert.deepEqual(new Set(cases.map(([code])=>code)),new Set(submittedClinicalCorrectionCodes));
+  for(const [code,key] of cases) {
     const before={[key]:"Recorded"}; assert.equal(validate(code,before,{[key]:"Verified"})[key],"Verified"); assert.equal(before[key],"Recorded");
   }
-  assert.throws(()=>getClinicalCorrectionDefinition("UF"),/Only BWQ/);
+  assert.throws(()=>getClinicalCorrectionDefinition("unknown"),/supported submitted/);
+});
+
+test("new questionnaire identities and HRF roster membership remain protected",()=>{
+  for(const [code,key] of [["HRF","hrf_household_id"],["UF","uf_pregnancy_id"],["PSF","psf_woman_id"],["POF","pof_pregnancy_id"],["BAF","baf_birth_rank"],["SBF","sbf_birth_id"],["NFF","nff_birth_id"],["CDF","cdf_birth_id"]]) {
+    assert.ok(clinicalCorrectionLockedFields(code).includes(key),key);
+    assert.throws(()=>validate(code,{[key]:"original"},{[key]:"other"}),/read-only/);
+  }
+  const definition=getClinicalCorrectionDefinition("HRF");
+  const walk=(q:any):any[]=>[q,...[...(q.pages||[]),...(q.elements||[])].flatMap(walk)];
+  const roster=walk(definition).find(q=>q.type==="paneldynamic");assert.ok(roster);
+  const before={[roster.name]:[{hrf_new_woman_line_number:"02",hrf_new_woman_name:"Recorded"}]};
+  const corrected=validate("HRF",before,{[roster.name]:[{...before[roster.name][0],hrf_new_woman_name:"Verified"}]});
+  assert.equal(corrected[roster.name][0].hrf_new_woman_name,"Verified");
+  assert.throws(()=>validate("HRF",before,{[roster.name]:[]}),/existing repeated rows/);
+  assert.throws(()=>validate("HRF",before,{[roster.name]:[{...before[roster.name][0],hrf_new_woman_line_number:"03"}]}),/read-only/);
+});
+
+test("UF measurement precision, choice codes, nested numeric answers and calendar dates are validated",()=>{
+  for(const key of ["uf_measurement_crown_rump_length_mm","uf_measurement_bi_parietal_diameter_mm","uf_measurement_nuchal_translucency_mm"]){
+    assert.equal(validate("UF",{},{[key]:"16.25"})[key],"16.25");
+    assert.throws(()=>validate("UF",{},{[key]:"16.251"}),/format/);
+  }
+  assert.throws(()=>validate("UF",{},{uf_organ_status_abdomen:4}),/listed option/);
+  assert.throws(()=>validate("UF",{},{uf_ultrasound_date:"2026-02-30"}),/valid date/);
+  assert.throws(()=>validate("UF",{},{uf_gestational_age_indicated_ultrasound_report:{weeks:"wrong",days:2}}),/number/);
+  assert.deepEqual(validate("UF",{},{uf_gestational_age_indicated_ultrasound_report:{weeks:12,days:2}}).uf_gestational_age_indicated_ultrasound_report,{weeks:12,days:2});
+});
+
+test("HRF corrections derive recorded eligibility using the same canonical rule as the form",()=>{
+  const row={hrf_new_woman_line_number:"02",hrf_new_woman_age_years:"17",hrf_new_woman_current_marital_status:1,hrf_new_woman_pregnancy_tracking_eligible:2};
+  const before={hrf_new_women:[row]};
+  let corrected=validate("HRF",before,{hrf_new_women:[{...row,hrf_new_woman_age_years:"20"}]});
+  assert.equal(corrected.hrf_new_women[0].hrf_new_woman_pregnancy_tracking_eligible,1);
+  corrected=validate("HRF",before,{hrf_new_women:[{...row,hrf_new_woman_age_years:"45"}]});
+  assert.equal(corrected.hrf_new_women[0].hrf_new_woman_pregnancy_tracking_eligible,2);
+  assert.throws(()=>validate("HRF",before,{hrf_new_women:[{...row,hrf_new_woman_pregnancy_tracking_eligible:1}]}),/read-only/);
+  assert.equal(row.hrf_new_woman_pregnancy_tracking_eligible,2);
+});
+
+test("PSF conflicts are blocked and tracking fields are derived only after verified driver changes",()=>{
+  const before={psf_pregnant_now:2,psf_last_menstrual_period:994,psf_tracking_disposition:"stopped",psf_stop_reason:"menopause"};
+  assert.throws(()=>validate("PSF",before,{psf_pregnant_now:1}),/Conflict/);
+  const corrected=validate("PSF",before,{psf_last_menstrual_period:{mode:"relative",unit:"months",value:2}});
+  assert.equal(corrected.psf_tracking_disposition,"active");assert.equal(corrected.psf_stop_reason,null);assert.equal(corrected.psf_pregnancy_detected,2);
+  assert.throws(()=>validate("PSF",before,{psf_tracking_disposition:"active"}),/read-only/);
+  assert.throws(()=>validate("PSF",before,{psf_last_menstrual_period:{mode:"date",year:2026,month:2,day:30}}),/valid date/);
 });
 test("identity, source demographics, calculated answers and attachments cannot be replaced or fabricated",()=>{
   for(const [code,key] of [["WQ","wq_enter_structure_id_woman"],["WQ","wq_age_last_birthday"],["PEF","pef_pregnancy_id"],["PFF","pff_pregnancy_id"],["PFF","pff_anc_card_image"],["PEF","pef_ultrasound_reports"]]) {

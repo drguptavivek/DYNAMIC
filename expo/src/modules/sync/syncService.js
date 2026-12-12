@@ -1,3 +1,4 @@
+import { selectProtocolFormRefreshCodes, validateProtocolFormRefresh } from "./protocolFormRefresh.js";
 import { saveAssignedHouseholdIds } from "./householdAssignmentScope.js";
 import { recordServerTime } from "./trustedClock.js";
 import { lockBhqEditWindow } from "../questionnaires/bhqEditWindow.js";
@@ -21,7 +22,6 @@ import {
   countOpenPulledTasks,
   getEventFormResponseId,
   partitionDomainEventsForResponses,
-  selectChangedFormCodes,
   selectNextPullCursor,
   summarizeClockStatus,
 } from "./syncWorkflow.js";
@@ -428,7 +428,9 @@ function setCachedFormVersions(formVersions) {
 
 function cacheProtocolForms(forms) {
   for (const form of forms) {
-    setMeta(`form_json_${String(form.form_code).toUpperCase()}`, JSON.stringify(form.json));
+    const code = String(form.form_code).toUpperCase();
+    setMeta(`form_json_${code}`, JSON.stringify(form.json));
+    setMeta(`form_json_checksum_${code}`, form.checksum);
   }
   // Bump the generation so getCachedProtocolForm's stamp check below no
   // longer matches, forcing a fresh SQLite read for whatever codes changed
@@ -510,7 +512,8 @@ export async function refreshProtocolForms(formVersions = []) {
     return { formsUpdated: 0 };
   }
 
-  const changedCodes = selectChangedFormCodes(formVersions, getCachedFormVersions());
+  const changedCodes = selectProtocolFormRefreshCodes(formVersions, getCachedFormVersions(),
+    code => getMeta(`form_json_${code}`), code => getMeta(`form_json_checksum_${code}`));
   if (changedCodes.length === 0) {
     return { formsUpdated: 0 };
   }
@@ -534,11 +537,11 @@ export async function refreshProtocolForms(formVersions = []) {
   }
 
   const result = unwrapApiData(await response.json());
-  const forms = Array.isArray(result.forms) ? result.forms : [];
-  cacheProtocolForms(forms);
-  setCachedFormVersions(formVersions);
+  const refresh = validateProtocolFormRefresh(changedCodes, formVersions, result.forms);
+  cacheProtocolForms(refresh.forms);
+  setCachedFormVersions(refresh.formVersions);
 
-  return { formsUpdated: forms.length };
+  return { formsUpdated: refresh.forms.length };
 }
 
 export async function pullSync(options = {}) {
@@ -573,6 +576,7 @@ export async function pullSync(options = {}) {
 
   try {
     let nextPageToken = null;
+    const reopenedBaselineTasks = new Map();
     let pulledTasks = 0;
     let pulledOpenTasks = 0;
     let pulledHouseholds = 0;
@@ -687,6 +691,13 @@ export async function pullSync(options = {}) {
         pulledMembers += householdMembers.length;
       }
 
+      // Apply reviewed source classifications before task guards inspect prior exclusions.
+      if (formResponses.length > 0) {
+        await forEachChunk(formResponses, CHUNK_SIZE, async (chunk) => {
+          pulledFormResponses += taskRepository.saveSyncedFormResponsesBatch(chunk);
+        });
+      }
+
       if (tasks.length > 0) {
         for (const task of tasks) {
           const householdId = String(task?.household_id || "");
@@ -695,7 +706,12 @@ export async function pullSync(options = {}) {
             authoritativeTaskKeysByHousehold.get(householdId).add(taskKey);
           }
         }
-        await forEachChunk(tasks, CHUNK_SIZE, async (chunk) => {
+        const readyTasks = tasks.filter(task => {
+          if (task.generation_source !== "admin_household_reopen") return true;
+          reopenedBaselineTasks.set(task.id || task.task_id, task);
+          return false;
+        });
+        await forEachChunk(readyTasks, CHUNK_SIZE, async (chunk) => {
           reconcilePulledTasks(chunk);
         });
         pulledTasks += tasks.length;
@@ -716,11 +732,7 @@ export async function pullSync(options = {}) {
         pulledPregnancies += pregnancies.length;
       }
 
-      if (formResponses.length > 0) {
-        await forEachChunk(formResponses, CHUNK_SIZE, async (chunk) => {
-          pulledFormResponses += taskRepository.saveSyncedFormResponsesBatch(chunk);
-        });
-      }
+
 
       const formRefresh = await refreshProtocolForms(formVersions);
       formsUpdated += formRefresh.formsUpdated;
@@ -749,6 +761,13 @@ export async function pullSync(options = {}) {
         });
       }
     } while (nextPageToken);
+
+    // A source reclassification can arrive on a later page than its new BHQ task.
+    if (reopenedBaselineTasks.size > 0) {
+      await forEachChunk([...reopenedBaselineTasks.values()], CHUNK_SIZE, async (chunk) => {
+        reconcilePulledTasks(chunk);
+      });
+    }
 
     // Commit assignment visibility only after every pull page succeeds.
     if (lastData && Object.prototype.hasOwnProperty.call(lastData, "assigned_household_ids")) {

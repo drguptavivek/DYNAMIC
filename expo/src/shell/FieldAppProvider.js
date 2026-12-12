@@ -19,6 +19,9 @@ import {
 import * as syncService from "../modules/sync/syncService.js";
 import { initTaskDb } from "../modules/tasks/taskSchema.js";
 import { getTask } from "../modules/tasks/taskRepository.js";
+import { getTaskOpenBlockReason } from "../modules/worklist/taskOpenPolicy.js";
+import { getRuntimeFormByCode } from "../data/runtimeFormCatalog.js";
+import { normalizeEditableFormCode } from "../modules/questionnaires/bhqEditWindow.js";
 import { confirmBhqDownstreamStart } from "../modules/questionnaires/bhqDownstreamEditGuard.js";
 import { getRouteForTaskForm } from "../navigation/appNavigation.js";
 import { setNavigationHandler } from "../navigation/routes.js";
@@ -309,6 +312,12 @@ export function FieldAppProvider({ children }) {
       return;
     }
     const latestTask = getTask(task.id || task.task_id || task.task_key) || task;
+    const blockReason = getTaskOpenBlockReason(latestTask) ||
+      (!getRuntimeFormByCode(normalizeEditableFormCode(latestTask.task_type)) ? "This form is not available on this device." : null);
+    if (blockReason) {
+      Alert.alert("Cannot open form", blockReason);
+      return;
+    }
     try {
       if (!await confirmBhqDownstreamStart({ task: latestTask, user, locale })) return;
     } catch (error) {

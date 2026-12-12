@@ -573,7 +573,7 @@ async function promoteWq(
 async function promoteUf(pregnancyId: string, answers: FormAnswers): Promise<void> {
   try {
     // Ultrasound may refine EDD
-    const eddDate = answers.uf_edd;
+    const eddDate = Object.prototype.hasOwnProperty.call(answers, "uf_edd_by_ultrasound") ? answers.uf_edd_by_ultrasound : answers.uf_edd;
     if (eddDate) {
       await getDb()
         .update(schema.pregnancies)
@@ -1033,7 +1033,7 @@ async function promoteNff(
   answers: FormAnswers,
 ): Promise<void> {
   try {
-    const vitalStatus = answers.nff_vital_status === "dead" ? 2 : Number(answers.nff_child_vital_status);
+    const vitalStatus = Object.hasOwn(answers, "nff_child_vital_status") ? Number(answers.nff_child_vital_status) : answers.nff_vital_status === "dead" ? 2 : undefined;
 
     // Get child record
     const children = await getDb()

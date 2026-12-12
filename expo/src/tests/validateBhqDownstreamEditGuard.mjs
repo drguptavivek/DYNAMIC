@@ -138,3 +138,41 @@ for (const targetCode of ["WQ", "PEF"]) {
   assert.deepEqual(keys, Object.keys(savedTranslations), "Existing saved BHQ downstream translations retain their original keys");
 }
 console.log("Saved BHQ-to-BWQ/PEF warning translations remain compatible.");
+
+for (const [sourceCode, targetCode, sourceExtra, targetExtra] of [
+  ["WQ", "PEF", { subject_type: "woman", subject_id: "woman-a" }, { subject_type: "woman", subject_id: "woman-b" }],
+  ["PEF", "PFF", { subject_type: "pregnancy", subject_id: "pregnancy-a", woman_id: "woman-a" },
+    { subject_type: "pregnancy", subject_id: "pregnancy-b", woman_id: "woman-a" }],
+  ["BAF", "NFF", { subject_type: "child", subject_id: "child-a", woman_id: "woman-a" },
+    { subject_type: "child", subject_id: "child-b", woman_id: "woman-a" }],
+]) {
+  const linked = { ...response, id: `wrong-${sourceCode}`, task_id: "source-task", form_code: sourceCode, ...sourceExtra };
+  const target = { id: "next-task", household_id: response.household_id, task_type: targetCode,
+    source_form_response_id: linked.id, ...targetExtra };
+  const locked = [], prompts = [];
+  const guard = createGuard({ listResponses: () => [linked], getResponse: () => linked,
+    getEligibility: async () => ({ eligible: true }), lock: async id => { locked.push(id); return {}; },
+    alert: (...args) => { prompts.push(args); args[2][1].onPress(); }, text: (_code, _key, fallback) => fallback });
+  assert.equal(await guard({ task: target, user: { user_id: "worker" } }), true);
+  assert.deepEqual(locked, [], "A conflicting source link must not end another participant's editing window");
+  assert.deepEqual(prompts, []);
+}
+
+for (const [sourceCode, targetCode, sourceExtra, targetExtra] of [
+  ["HHQ", "WQ", { subject_type: "household", subject_id: response.household_id },
+    { subject_type: "woman", subject_id: "woman-a", woman_id: "woman-a" }],
+  ["PEF", "POF", { subject_type: "pregnancy", subject_id: "pregnancy-a", woman_id: "woman-a" },
+    { subject_type: "woman", subject_id: "woman-a", woman_id: "woman-a", pregnancy_id: "pregnancy-a" }],
+  ["PEF", "BAF", { subject_type: "pregnancy", subject_id: "pregnancy-a", woman_id: "woman-a" },
+    { subject_type: "child", subject_id: "child-a", woman_id: "woman-a", pregnancy_id: "pregnancy-a", child_id: "child-a" }],
+]) {
+  const linked = { ...response, id: `valid-${sourceCode}`, task_id: "source-task", form_code: sourceCode, ...sourceExtra };
+  const locks = [];
+  const guard = createGuard({ listResponses: () => [linked], getResponse: () => linked,
+    getEligibility: async () => ({ eligible: true }), lock: async id => { locks.push(id); return {}; },
+    alert: (_title, _message, buttons) => buttons[1].onPress(), text: (_code, _key, fallback) => fallback });
+  assert.equal(await guard({ task: { id: "next-task", household_id: response.household_id, task_type: targetCode,
+    source_form_response_id: linked.id, ...targetExtra }, user: { user_id: "worker" } }), true);
+  assert.deepEqual(locks, [linked.id], "Typed identities retain valid household-to-woman and pregnancy-to-child pathways");
+}
+console.log("Downstream parent matching rejects conflicting woman, pregnancy and child identities while retaining legitimate subject transitions.");

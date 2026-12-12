@@ -11,6 +11,8 @@ import { NativeSurveyRenderer } from "../../components/forms/NativeSurveyRendere
 import { findFirstNativeValidationQuestion } from "../../components/forms/nativeValidationFocus.js";
 import { hasNativeValidationProblem, validateNativeQuestionTree } from "../../components/forms/nativeSurveyModel.js";
 import { FormLanguageSelection } from "../../components/forms/FormLanguageSelection.js";
+import { RendererLanguageSwitcher } from "../../components/forms/RendererLanguageSwitcher.js";
+import { QUESTIONNAIRE_LANGUAGES } from "../../components/forms/questionnaireLanguages.js";
 import { getDraftFormLocale } from "../../lib/formLanguage.js";
 import { PreviewRenderer } from "../../components/forms/renderers/PreviewRenderer.js";
 import { getRuntimeFormByCode } from "../../data/runtimeFormCatalog";
@@ -60,6 +62,7 @@ import {
   PEF_ON_SPOT_UPT_RESULT_FIELD,
   PEF_OUTCOME_PAGE_NAME,
   applyPefBiomarkerSiteRequirements,
+  applyPefEnrollmentDate,
   applyPefOnSpotUptSiteVisibility,
   applyPefPregnancyId,
   shouldRecalculatePefPregnancyId,
@@ -585,6 +588,25 @@ export function QuestionnaireDashboard({
     setMemberSummaryConfirmed(false);
   }
 
+  function handleFormLanguageChange(nextLocale) {
+    const selectedLocale = String(nextLocale || "").trim().toLowerCase();
+    if (!showForm || !survey || languageState !== "locked" ||
+        !QUESTIONNAIRE_LANGUAGES.some(language => language.code === selectedLocale) ||
+        formLocaleRef.current === selectedLocale) return;
+    // Keep the live model, answers and section; normal draft saving retains this locale.
+    const rosterConfirmed = memberSummaryConfirmedRef.current;
+    formLocaleRef.current = selectedLocale;
+    survey.locale = selectedLocale;
+    applyQuestionnaireLanguageFromLocale(survey, selectedLocale);
+    setActiveLocale(selectedLocale);
+    markDirty();
+    updateSurveyStatus(survey);
+    // A translated language answer is not a change to the confirmed roster.
+    memberSummaryConfirmedRef.current = rosterConfirmed;
+    setMemberSummaryConfirmed(rosterConfirmed);
+    onLocaleChange?.(selectedLocale);
+  }
+
   async function saveDraftFromModel(model, { silent = false, manual = false } = {}) {
     if (isPostSubmitCorrection) return { skipped: true };
     if (!model || !draftContext || !formLocaleRef.current) return null;
@@ -770,6 +792,7 @@ export function QuestionnaireDashboard({
 
     if (isPregnancyEnrollmentForm(form)) {
       pefSearchPromptedRef.current = false;
+      applyPefEnrollmentDate(model, { initialize: !isPostSubmitCorrection });
       applyPefOnSpotUptSiteVisibility(model, { taskContext, prefillData, user });
       applyPefBiomarkerSiteRequirements(model, { taskContext, prefillData, user });
       applyPefPregnancyId(model);
@@ -1589,6 +1612,7 @@ export function QuestionnaireDashboard({
               <Text numberOfLines={1} style={[styles.formWindowTitle, styles.formWindowTitleCompact]}>
                 {survey?.title || form.title?.default || form.title}
               </Text>
+              <RendererLanguageSwitcher iconOnly locale={activeLocale} onChange={handleFormLanguageChange} />
               <Pressable
                 accessibilityLabel="Close questionnaire"
                 onPress={() => handleCloseForm(survey)}
@@ -1611,6 +1635,7 @@ export function QuestionnaireDashboard({
               </View>
             </View>
             <View style={[styles.formWindowActions, compact && styles.formWindowActionsCompact]}>
+              <RendererLanguageSwitcher iconOnly locale={activeLocale} onChange={handleFormLanguageChange} />
               {!isPostSubmitCorrection && <Pressable
                 onPress={() => saveDraftFromModel(survey, { manual: true })}
                 style={[styles.secondaryButton, compact && styles.compactHeaderButtonHidden]}

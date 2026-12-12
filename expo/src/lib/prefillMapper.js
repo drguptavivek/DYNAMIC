@@ -5,12 +5,11 @@
 
 import { getFormResponseById, getLocalPregnancyWomanId, listFormResponses } from "../modules/tasks/taskRepository.js";
 import { getHouseholdMemberSync } from "./householdSync.js";
-import { buildUfIdentityPrefill, findUfSourceResponse, resolvePregnancyHusbandName } from "./ufPrefillHelpers.js";
+import { buildUfIdentityPrefill, findUfSourceResponse, resolvePregnancyHusbandName, resolveWomanHusbandName } from "./ufPrefillHelpers.js";
 import { getSavedHouseholdGps } from "../modules/households/householdGpsRepository.js";
 import {
   buildPefSourcePrefill,
   findPefSourceResponse,
-  resolvePefHusbandName,
 } from "./pefPrefillHelpers.js";
 import {
   buildPffLinkedSourcePrefill,
@@ -174,11 +173,21 @@ export function buildPefPrefill(member, household, task = null) {
     };
   }
 
+  const sameWoman = (!task?.household_id || task.household_id === household.household_id) &&
+    (!member.household_id || member.household_id === household.household_id) &&
+    (task?.site_id == null || household.site_id == null || String(task.site_id) === String(household.site_id)) &&
+    (member.site_id == null || household.site_id == null || String(member.site_id) === String(household.site_id)) &&
+    [task?.woman_id, task?.household_member_id,
+      ["person", "woman", "household_member"].includes(task?.subject_type) ? task.subject_id : null].every(id => !id || id === member.individual_id);
+
   const prefill = {
     pef_pregnancy_information_source: source === "psf" ? 2 : 1,
     pef_woman_hh_member_id: member.individual_id,
     pef_woman_name: member.member_name,
-    pef_husband_name: resolvePefHusbandName(member, sourceAnswers),
+    pef_husband_name: sameWoman ? resolveWomanHusbandName(sourceResponses, {
+      ...task, household_id: household.household_id, site_id: task?.site_id ?? household.site_id,
+      woman_id: member.individual_id, as_of: new Date().toISOString(),
+    }, sourceResponse) : "",
     pef_household_head_name: household.household_head_name || household.head_name || "",
     pef_current_address: household.address || sourceAnswers.psf_current_address || "",
   };
@@ -188,8 +197,9 @@ export function buildPefPrefill(member, household, task = null) {
 
   const readOnlyFields = [
     "pef_woman_hh_member_id", "pef_woman_name",
-    "pef_husband_name", "pef_household_head_name", "pef_current_address",
+    "pef_household_head_name", "pef_current_address",
   ];
+  if (prefill.pef_husband_name) readOnlyFields.push("pef_husband_name");
   readOnlyFields.push(...sourcePrefill.readOnlyFields);
 
   return { prefill, readOnlyFields, pefSource: source || "wq" };
@@ -274,18 +284,30 @@ export function buildUfPrefill(member, household, task = {}, today = new Date())
 }
 
 /** Build prefill for Pregnancy Surveillance Form without applying task flow. */
-export function buildPsfPrefill(member, household, today = new Date()) {
+export function buildPsfPrefill(member, household, today = new Date(), task = null) {
   if (!member || !household) {
     return { prefill: { psf_interview_date: formatLocalIsoDate(today) }, readOnlyFields: [] };
   }
 
+  const womanId = member.individual_id || member.household_member_id || "";
+  const context = { ...task, household_id: household.household_id, site_id: task?.site_id ?? household.site_id,
+    woman_id: womanId, as_of: today.toISOString() };
+  const sameWoman = (!task?.household_id || task.household_id === household.household_id) &&
+    (!member.household_id || member.household_id === household.household_id) &&
+    (task?.site_id == null || household.site_id == null || String(task.site_id) === String(household.site_id)) &&
+    (member.site_id == null || household.site_id == null || String(member.site_id) === String(household.site_id)) &&
+    [task?.woman_id, task?.household_member_id,
+      ["person", "woman", "household_member"].includes(task?.subject_type) ? task.subject_id : null].every(id => !id || id === womanId);
+  const responses = task && sameWoman ? listFormResponses({ household_id: household.household_id }) : [];
+  const linkedId = task?.source_form_response_id || task?.sourceFormResponseId || task?.source_response_id;
+  const linked = linkedId && sameWoman ? getFormResponseById(linkedId) : null;
   const prefill = {
     psf_household_id: household.household_id,
     psf_woman_line_number: String(member.line_number ?? member.member_number ?? "").padStart(2, "0"),
     psf_woman_id: member.individual_id || member.household_member_id || "",
     psf_interview_date: formatLocalIsoDate(today),
     psf_woman_name: member.member_name || member.name || "",
-    psf_husband_name: member.husband_name || "",
+    psf_husband_name: sameWoman ? resolveWomanHusbandName(linked ? [linked, ...responses] : responses, context) : "",
     psf_current_address: household.address || "",
   };
 
@@ -296,7 +318,7 @@ export function buildPsfPrefill(member, household, today = new Date()) {
       "psf_woman_line_number",
       "psf_woman_id",
       "psf_woman_name",
-      "psf_husband_name",
+      ...(prefill.psf_husband_name ? ["psf_husband_name"] : []),
       "psf_current_address",
     ],
   };
@@ -417,7 +439,7 @@ export function buildPrefillForTask(task, household, member) {
     case "UF":
       return buildUfPrefill(member, household, task);
     case "PSF":
-      return buildPsfPrefill(member, household);
+      return buildPsfPrefill(member, household, new Date(), task);
     case "POF":
       return buildPofPrefill(member, household);
     case "BAF":

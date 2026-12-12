@@ -1,7 +1,11 @@
 export function applyReadOnlyFields(model, readOnlyFields) {
-  if (!model || !Array.isArray(readOnlyFields) || readOnlyFields.length === 0) {
+  if (!model || !Array.isArray(readOnlyFields)) {
     return;
   }
+
+  // Older PSF definitions lock this even when no recorded spouse name exists.
+  const psfHusband = model.getQuestionByName?.("psf_husband_name");
+  if (psfHusband) psfHusband.readOnly = readOnlyFields.includes("psf_husband_name");
 
   for (const fieldName of readOnlyFields) {
     const question =

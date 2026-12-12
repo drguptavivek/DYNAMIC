@@ -51,12 +51,24 @@ test("clinical batch fetch queries corrections once and keeps unsupported forms 
   let reads = 0;
   const fake = { select: () => ({ from: () => ({ where: async () => { reads++; return [correction("wq_name", "Corrected")]; } }) }) } as unknown as typeof db;
   await runWithDb(fake, async () => {
-    const map = await getEffectiveFormAnswersForResponses([source, { ...source, form_code: "PEF", form_response_id: "pef-1" }, { ...source, form_code: "UF", form_response_id: "uf-1" }]);
+    const map = await getEffectiveFormAnswersForResponses([source, { ...source, form_code: "PEF", form_response_id: "pef-1" }, { ...source, form_code: "unknown", form_response_id: "unknown-1" }]);
     assert.equal(reads, 1);
     assert.equal(map.get("bwq-1")?.wq_name, "Corrected");
     assert.equal(map.get("pef-1")?.wq_name, "Original");
-    assert.equal(map.has("uf-1"), false);
+    assert.equal(map.has("unknown-1"), false);
     assert.equal((await getEffectiveFormAnswersForResponses([])).size, 0);
     assert.equal(reads, 1);
   });
+});
+
+test("every non-BHQ form resolves only its own audited answer corrections including the bare BAF field",()=>{
+  for(const code of ["WQ","HRF","PEF","PFF","UF","PSF","POF","BAF","SBF","NFF","CDF"]){
+    const key=`${code.toLowerCase()}_answer`,record={...source,form_code:code,form_response_id:`${code}-response`,answers_json:{[key]:"original"}};
+    const patch={...correction(key,"verified"),subject_id:record.form_response_id,source_reference:`form_responses:${record.form_response_id}`};
+    assert.equal(applyFormAnswerCorrections(record,[patch])[key],"verified",code);
+    assert.equal(applyFormAnswerCorrections(record,[{...patch,source_reference:"form_responses:another"}])[key],"original");
+    assert.equal(record.answers_json[key],"original");
+  }
+  const record={...source,form_code:"BAF",answers_json:{baf:5}};
+  assert.equal(applyFormAnswerCorrections(record,[correction("baf",6)]).baf,6);
 });

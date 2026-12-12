@@ -6,7 +6,9 @@ import { applyBhqAnswerCorrections, getEffectiveBhqAnswersForResponses, type Bhq
 export type FormAnswerSource = BhqAnswerSource;
 type Correction = Pick<typeof schema.adminCorrectionEvents.$inferSelect,
   "correction_event_id" | "subject_type" | "subject_id" | "field_name" | "new_value" | "reason_code" | "source_reference" | "corrected_at">;
-const prefixes: Record<string, string> = { WQ: "wq_", PEF: "pef_", PFF: "pff_" };
+const prefixes: Record<string, string> = Object.fromEntries(
+  ["WQ", "HRF", "PEF", "PFF", "UF", "PSF", "POF", "BAF", "SBF", "NFF", "CDF"].map(code => [code, `${code.toLowerCase()}_`]),
+);
 
 /** Effective administrative values; the finalized response remains immutable. */
 export function applyFormAnswerCorrections(source: FormAnswerSource, corrections: readonly Correction[]): Record<string, any> {
@@ -18,7 +20,7 @@ export function applyFormAnswerCorrections(source: FormAnswerSource, corrections
   for (const correction of ordered) {
     if (correction.source_reference !== reference) continue;
     if (correction.subject_type === "form_response" && correction.subject_id === source.form_response_id &&
-      correction.reason_code === "clinical_form_correction" && correction.field_name.startsWith(prefix) && /^[a-z][a-z0-9_]*$/.test(correction.field_name)) {
+      correction.reason_code === "clinical_form_correction" && (correction.field_name.startsWith(prefix) || source.form_code === "BAF" && correction.field_name === "baf") && /^[a-z][a-z0-9_]*$/.test(correction.field_name)) {
       answers[correction.field_name] = correction.new_value === null ? null : JSON.parse(correction.new_value);
     } else if (source.form_code === "WQ" && correction.subject_type === "member" &&
       correction.reason_code === "member_workflow_correction" && correction.field_name === "wq_pregnant" && correction.new_value !== null) {

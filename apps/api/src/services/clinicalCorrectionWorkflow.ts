@@ -1,16 +1,19 @@
 import { generatePregnancySurveillanceTaskDescriptors, promoteFormSubmission } from "@dynamic/event-core";
 import { buildDetectedPregnancyId } from "@dynamic/shared-domain";
+import { planHrfCorrectionWorkflow } from "./hrfCorrectionWorkflow";
+import { planOutcomeChildCorrectionWorkflow } from "./outcomeChildCorrectionWorkflow";
+import { planPsfUfCorrectionWorkflow } from "./psfUfCorrectionWorkflow";
 import type { TaskDescriptor } from "@dynamic/shared-workflow";
 
 type Row = Record<string, any>;
 export type ClinicalWorkflowInput = {
   source: Row; before: Row; after: Row; pregnancy?: Row; woman?: Row; household: Row; member: Row;
-  tasks: Row[]; responses: Row[]; drafts: Row[]; effectiveResponses?: Row[]; pregnancies?: Row[]; today?: string;
+  members?: Row[]; women?: Row[]; householdPregnancies?: Row[]; children?: Row[]; outcomes?: Row[]; tasks: Row[]; responses: Row[]; drafts: Row[]; effectiveResponses?: Row[]; pregnancies?: Row[]; today?: string;
 };
 export type ClinicalWorkflowPlan = {
   descriptors: TaskDescriptor[]; withdrawn: Row[]; restored: { task: Row; descriptor: TaskDescriptor }[];
   taskUpdates: { task: Row; descriptor: TaskDescriptor }[];
-  pregnancyPatch: Row; womanPatch: Row; newPregnancy?: Row; warnings: string[]; handledFields: string[];
+  pregnancyPatch: Row; womanPatch: Row; newPregnancy?: Row; childPatches?: { child_id: string; patch: Row }[]; newChildren?: Row[]; outcomePatch?: { pregnancy_outcome_id: string; patch: Row }; memberPatches?: { member: Row; patch: Row }[]; womanPatches?: { womanId: string; patch: Row }[]; warnings: string[]; handledFields: string[];
 };
 const open = new Set(["open", "planned", "pending", "due", "urgent", "overdue", "in_progress", "disabled"]);
 const completed = new Set(["completed", "completed_on_time", "completed_late"]);
@@ -20,13 +23,21 @@ const primary = (response: Row) => (response.response_status ?? "primary") === "
 const form = (task: Row) => task.form_code || task.task_type;
 const date = (value: unknown) => typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value) && Number.isFinite(Date.parse(value)) && new Date(value).toISOString().slice(0,10) === value ? value : undefined;
 const submitted = (response: Row) => new Date(response.created_offline_at ?? response.synced_at ?? response.created_at ?? 0).getTime();
-const occurrence = (task: Row) => `${form(task)}|${task.protocol_visit_label || task.task_key?.split("|")[4] || task.task_id}`;
+const occurrence = (task: Row) => `${form(task)}|${task.subject_id || task.child_id || task.woman_id || ""}|${task.protocol_visit_label || task.task_key?.split("|")[4] || task.task_id}`;
 const protectedTask = (task: Row, responses: Row[]) => !!task.completed_at || completed.has(task.status) || responses.some(response => primary(response) && response.task_id === task.task_id);
 const taskForPregnancy = (task: Row, pregnancyId: string) => task.pregnancy_id === pregnancyId || task.subject_type === "pregnancy" && task.subject_id === pregnancyId;
 
 /** Reconcile accepted evidence without replaying submission side effects or reopening completed visits. */
 export function planClinicalCorrectionWorkflow(input: ClinicalWorkflowInput): ClinicalWorkflowPlan {
+  if (input.source.form_code === "HRF") return planHrfCorrectionWorkflow({ ...input, members: input.members || [], pregnancies: input.householdPregnancies || input.pregnancies });
+  if (["PSF", "UF"].includes(input.source.form_code)) return planPsfUfCorrectionWorkflow(input);
   const result: ClinicalWorkflowPlan = { descriptors: [], withdrawn: [], restored: [], taskUpdates: [], pregnancyPatch: {}, womanPatch: {}, warnings: [], handledFields: [] };
+  if (["POF", "BAF", "SBF", "NFF", "CDF"].includes(input.source.form_code)) {
+    const extra = planOutcomeChildCorrectionWorkflow(input);
+    Object.assign(result, { handledFields: extra.handledFields, warnings: extra.warnings, pregnancyPatch: extra.pregnancyPatch, womanPatch: extra.womanPatch,
+      childPatches: extra.childPatches, newChildren: extra.newChildren, outcomePatch: extra.outcomePatch });
+    return reconcileClinicalTasks(result, input, extra.managed, extra.desired, new Set(extra.normalRestoreReasons));
+  }
   const { source, before, after, household, member } = input;
   const changes = Object.keys({ ...before, ...after }).filter(key => !same(before[key], after[key]));
   const fields: Record<string, string[]> = { WQ: ["wq_interview_date", "wq_pregnant"], PEF: ["pef_enrollment_date", "pef_on_spot_upt_result", "pef_any_time_during_pregnancy_ultrasound"], PFF: ["pff_visit_date", "pff_pregnancy_status", "pff_vital_migration_status_woman"] };
@@ -149,6 +160,12 @@ export function planClinicalCorrectionWorkflow(input: ClinicalWorkflowInput): Cl
       } else warn("Choose a known PFF pregnancy status before recalculating tasks.");
     }
   }
+  return reconcileClinicalTasks(result, input, managed, desired, normalRestores);
+}
+
+function reconcileClinicalTasks(result: ClinicalWorkflowPlan, input: ClinicalWorkflowInput, managed: Row[], desired: TaskDescriptor[], normalRestores: Set<string>) {
+  const ownResponses = (input.effectiveResponses || input.responses).filter(primary);
+  const warn = (message: string) => { if (!result.warnings.includes(message)) result.warnings.push(message); };
   const uniqueManaged = [...new Map(managed.map(task => [task.task_id, task])).values()];
   const desiredByKey = new Map(desired.map(task => [task.task_key, task]));
   const allowedRestore = (task: Row) => task.closed_reason === correctionClosure || normalRestores.has(task.closed_reason);
