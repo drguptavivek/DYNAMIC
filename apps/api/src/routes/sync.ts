@@ -1,4 +1,4 @@
-import { ownedEnrolledPefs, buildPregnantWomen, assertContextualUufAllowed, assertUploadedUufReferences } from "../services/contextualUuf";
+import { ownedEnrolledPefs, buildPregnantWomen, assertContextualUufAllowed, assertUploadedUufReferences, assertLegacyUfContext,assertLegacyUfUploadReferences,hasUnresolvedTaskReference } from "../services/contextualUuf";
 import { pefContextSourceSql, buildPefUltrasoundContext } from "../services/pffUltrasoundContext";
 import { resumableLegacyUufDraftCondition, unusedLegacyUufCondition } from "../services/legacyUufRetirement";
 import { DashboardImageError, readDashboardAttachmentImage } from "../lib/dashboardAttachmentImage";
@@ -12,6 +12,7 @@ import { JwtPayload, optionalAuth, requireAuth } from "../middleware/auth";
 import { sendError, sendSuccess } from "../lib/errors";
 import { processFormResponse } from "../services/eventProcessor";
 import { resolveTaskWomanId, isWomanTerminated, withGeneratedTaskKeys } from "../services/taskWriter";
+import { isWomanPsfAgeEligible } from "../services/psfAgeEligibility";
 import { getEffectiveFormVersionManifest } from "../lib/formLanguage";
 import { buildSyncClockMetadata } from "../lib/syncClock";
 import { appendAreaScopeCondition, canAccessLocation, getCurrentFieldWorkerHouseholdAssignments } from "../lib/areaScope";
@@ -466,7 +467,7 @@ router.post(
               .from(schema.followUpTasks)
               .where(eq(schema.followUpTasks.task_id, String(draft.task_id)))
               .limit(1);
-            if (String(draft.form_code).toUpperCase() === "UF" && (!task || task.task_type !== "UF" || task.subject_id !== draft.subject_id || (draft.household_id && task.household_id !== draft.household_id))) throw new Error("UUF draft task identity mismatch");
+            if (String(draft.form_code).toUpperCase() === "UF" && task && (task.task_type !== "UF" || task.subject_id !== draft.subject_id || (draft.household_id && task.household_id !== draft.household_id))) throw new Error("UUF draft task identity mismatch");
             if (task) {
               // Task scope is authoritative. A task draft can be saved before
               // the form payload contains household_id, and the same
@@ -475,8 +476,9 @@ router.post(
             }
           }
           if (String(draft.form_code).toUpperCase() === "UF") {
-            if (draft.subject_type !== "pregnancy" || !draft.subject_id || (draft.json_payload?.uf_pregnancy_id && draft.json_payload.uf_pregnancy_id !== draft.subject_id)) throw new Error("UUF draft pregnancy identity mismatch");
-            await assertContextualUufAllowed(req.user!, draft.subject_id, scopeSource.household_id, undefined, draft.submitted_form_response_id);
+            if (draft.subject_type !== "pregnancy" || !draft.subject_id) throw new Error("UUF draft pregnancy identity mismatch");
+            if(draft.task_id){const context=await assertLegacyUfContext(req.user!,draft.subject_id,scopeSource.household_id,draft.task_key);if(draft.json_payload?.uf_pregnancy_id&&![draft.subject_id,context.answers_json?.pef_pregnancy_id].includes(draft.json_payload.uf_pregnancy_id))throw new Error("Legacy UF draft pregnancy mismatch");}
+            else {if(draft.json_payload?.uf_pregnancy_id&&draft.json_payload.uf_pregnancy_id!==draft.subject_id)throw new Error("UUF draft pregnancy identity mismatch");await assertContextualUufAllowed(req.user!, draft.subject_id, scopeSource.household_id, undefined, draft.submitted_form_response_id);}
           }
           const scope = resolveRecordScope(scopeSource);
           if (!(await canAccessLocation(req.user!, scope.site_id, scope.locality_code, scope.household_id))) {
@@ -1156,13 +1158,14 @@ router.post(
         let legacyTask:typeof schema.followUpTasks.$inferSelect | undefined;
         if (legacyId || legacyKey) {
           [legacyTask]=await db.select().from(schema.followUpTasks).where(legacyId ? eq(schema.followUpTasks.task_id,legacyId) : eq(schema.followUpTasks.task_key,legacyKey)).limit(1);
-          if (!legacyTask || legacyTask.task_type!=="UF" || legacyTask.household_id!==householdId || legacyTask.site_id!==scope.site_id || legacyTask.locality_code!==scope.locality_code || (legacyTask.woman_id && legacyTask.woman_id!==womanId) || (legacyKey && legacyTask.task_key!==legacyKey)) throw new Error("Legacy UUF upload task identity mismatch");
+          if (legacyTask && (legacyTask.task_type!=="UF" || legacyTask.household_id!==householdId || legacyTask.site_id!==scope.site_id || legacyTask.locality_code!==scope.locality_code || (legacyTask.woman_id && legacyTask.woman_id!==womanId) || (legacyKey && legacyTask.task_key!==legacyKey))) throw new Error("Legacy UUF upload task identity mismatch");
           const [knownResponse]=await db.select().from(schema.formResponses).where(eq(schema.formResponses.form_response_id,responseId)).limit(1);
-          if (knownResponse && (knownResponse.task_id!==legacyTask.task_id || knownResponse.submitted_by_user_id!==req.user!.sub)) throw new Error("Legacy UUF response provenance mismatch");
+          if (knownResponse && (knownResponse.task_id!==(legacyTask?.task_id || null) || knownResponse.submitted_by_user_id!==req.user!.sub)) throw new Error("Legacy UUF response provenance mismatch");
         }
         const uploadPregnancyId=String(req.body.pregnancy_id || legacyTask?.pregnancy_id || legacyTask?.subject_id || "");
         if (!uploadPregnancyId || (legacyTask && uploadPregnancyId!==(legacyTask.pregnancy_id || legacyTask.subject_id))) throw new Error("UUF upload pregnancy identity mismatch");
-        await assertContextualUufAllowed(req.user!,uploadPregnancyId,householdId,womanId,responseId,!!legacyTask);
+        if((legacyId||legacyKey)&&!legacyTask){const context=await assertLegacyUfContext(req.user!,uploadPregnancyId,householdId,legacyKey||undefined);if(context.context_woman_id!==womanId)throw new Error("Legacy UF woman mismatch");}
+        else await assertContextualUufAllowed(req.user!,uploadPregnancyId,householdId,womanId,responseId,!!legacyTask);
       }
       const sha256 = createHash("sha256").update(req.file.buffer).digest("hex");
       const [existingById] = await db.select().from(schema.formAttachments)
@@ -1435,7 +1438,7 @@ router.post(
                   .where(eq(schema.followUpTasks.task_id, task_id))
                   .limit(1);
               }
-              const canonicalTaskId = canonicalTask?.task_id || task_id || null;
+              let canonicalTaskId = canonicalTask?.task_id || task_id || null;
 
               const priorTaskResponses = canonicalTask?.task_id
                 ? await tx
@@ -1450,6 +1453,17 @@ router.post(
               const formCode = String(form_code || "").toUpperCase();
               const subjectId = data.subject_id ? String(data.subject_id) : null;
               const householdId = data.household_id ? String(data.household_id) : null;
+              let legacyOrphanUf=false;
+              if(formCode==="UF"&&!canonicalTask&&(task_id||task_key)) {
+                if(data.subject_type!=="pregnancy"||!subjectId||!householdId)throw new Error("Legacy UF pregnancy identity mismatch");
+                const legacyContext=await assertLegacyUfContext(req.user!,subjectId,householdId,task_key||undefined);
+                if(answers_json?.uf_pregnancy_id&&![subjectId,legacyContext.answers_json?.pef_pregnancy_id].includes(answers_json.uf_pregnancy_id))throw new Error("Legacy UF answer pregnancy mismatch");
+                if(answers_json?.uf_upload_only===true||Object.prototype.hasOwnProperty.call(answers_json||{},"uf_ultrasound_reports")){
+                  const uploaded=await tx.select().from(schema.formAttachments).where(eq(schema.formAttachments.form_response_id,id));
+                  assertLegacyUfUploadReferences(task_key||undefined,answers_json,uploaded,{responseId:id,householdId,womanId:legacyContext.context_woman_id,userId:req.user!.sub});
+                }
+                legacyOrphanUf=true;canonicalTaskId=null;
+              }
               const pathwayResponses = householdId && subjectId && ["WQ", "PEF", "PSF"].includes(formCode)
                 ? await tx
                     .select()
@@ -1545,7 +1559,7 @@ router.post(
                   household_id: householdId,
                   subject_id: subjectId,
                 };
-              } else if ((task_key || task_id) && !canonicalTask) {
+              } else if (hasUnresolvedTaskReference(task_id,task_key,canonicalTask,legacyOrphanUf)) {
                 if (formCode === "WQ" && householdId) {
                   await requireSyncedHouseholdBaseline(householdId);
                 }
@@ -1577,10 +1591,15 @@ router.post(
                 };
               }
 
-              if (formCode === "UF" && (task_id || task_key)) {
+              if (formCode === "UF" && (task_id || task_key) && !legacyOrphanUf) {
                 if (!canonicalTask || canonicalTask.task_type !== "UF" || canonicalTask.household_id !== householdId || canonicalTask.subject_id !== subjectId || canonicalTask.site_id !== scope.site_id || canonicalTask.locality_code !== scope.locality_code) throw new Error("UUF task identity mismatch");
               }
-              if (formCode === "UF" && !responseClassification && !canonicalTask) {
+              if(formCode==="UF"&&canonicalTask&&(answers_json?.uf_upload_only===true||Object.prototype.hasOwnProperty.call(answers_json||{},"uf_ultrasound_reports"))){
+                const context=await assertLegacyUfContext(req.user!,subjectId!,householdId!,canonicalTask.task_key);
+                const uploaded=await tx.select().from(schema.formAttachments).where(eq(schema.formAttachments.form_response_id,id));
+                assertUploadedUufReferences(answers_json,uploaded,{responseId:id,householdId:householdId!,womanId:context.context_woman_id,userId:req.user!.sub});
+              }
+              if (formCode === "UF" && !responseClassification && !canonicalTask && !legacyOrphanUf) {
                 if (data.subject_type !== "pregnancy" || !subjectId || (answers_json?.uf_pregnancy_id && answers_json.uf_pregnancy_id !== subjectId)) throw new Error("UUF pregnancy identity mismatch");
                 await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`contextual-uuf|${subjectId}`},0))`);
                 const context=await assertContextualUufAllowed(req.user!, answers_json?.uf_pregnancy_id || subjectId, householdId || "", undefined, id);
@@ -1653,7 +1672,7 @@ router.post(
               }
 
               if (Object.prototype.hasOwnProperty.call(data, "generated_task_keys")) {
-                await withGeneratedTaskKeys(data.generated_task_keys, () => processFormResponse(id));
+                await withGeneratedTaskKeys(data.generated_task_keys, () => processFormResponse(id), formCode,async key=>{const p=key.split("|");if(p[0]!==householdId)return false;await assertLegacyUfContext(req.user!,p[2],p[0],key);return true;},async key=>{const p=key.split("|");const negativePath=formCode==="WQ"||formCode==="PEF"&&Number(answers_json?.pef_on_spot_upt_result)===2||formCode==="PFF"&&Number(answers_json?.pff_pregnancy_status)===3;return negativePath&&!!maternalWomanId&&p[0]===householdId&&p[2]===maternalWomanId&&!await isWomanPsfAgeEligible(maternalWomanId);});
               } else {
                 await processFormResponse(id);
               }

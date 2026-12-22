@@ -1,4 +1,5 @@
 import { restorePregnancySurveillanceAfterNeverPregnantPff } from "./pregnancyEnrollmentPromotion";
+import { wqCompleted } from "@dynamic/event-core";
 import { runWithDb } from "../lib/dbContext";
 import { schema, db } from "../db";
 import type { TaskDescriptor } from "@dynamic/shared-workflow";
@@ -29,6 +30,28 @@ test("client task keys must exactly match the server workflow for one form", asy
       checkGeneratedTaskKey("b");
     }),
   ]);
+});
+
+test("legacy PEF obsolete UF key is ignored while PFF keys remain exact",async()=>{
+ const pff="h|pregnancy|p|PFF|PFF-M1|2026-12-23|v1",uf="h|pregnancy|p|UF|UF-pregnancy-enrolled|2026-11-23|v1";
+ await withGeneratedTaskKeys([pff,uf],async()=>checkGeneratedTaskKey(pff),"PEF");
+ await withGeneratedTaskKeys([uf],async()=>{},"PEF",async key=>key===uf);
+ await assert.rejects(withGeneratedTaskKeys([uf],async()=>{},"PEF",async()=>false),/do not match/);
+ await assert.rejects(withGeneratedTaskKeys([pff,uf],async()=>{},"PEF"),/do not match/);
+ await assert.rejects(withGeneratedTaskKeys([pff,uf.replace("pregnancy|p","pregnancy|other")],async()=>checkGeneratedTaskKey(pff),"PEF"),/do not match/);
+ await assert.rejects(withGeneratedTaskKeys([pff,uf],async()=>checkGeneratedTaskKey(pff),"PFF"),/do not match/);
+});
+
+test("old BWQ age45 mapping PSF plan can retire without weakening any other woman's keys",async()=>{
+ const input={event_id:"old-wq",site_id:1,locality_code:"01",household_id:"1-01-0001-01",woman_id:"1-01-0001-01-02",wq_pregnant:false,completed_date:"2026-01-01",recorded_at:"2026-01-01T00:00:00Z"};
+ // The old WQ adapter omitted age; the unchanged legacy generator therefore emits PSF.
+ const oldKeys=wqCompleted.planWorkflow({event:wqCompleted.buildEvent(input)}).map(t=>t.task_key);
+ assert.ok(oldKeys.length);assert.ok(oldKeys.every(k=>k.includes("|PSF|")));
+ const current=wqCompleted.planWorkflow({event:wqCompleted.buildEvent({...input,age_years:45})});assert.equal(current.length,0);
+ const allowed=async(key:string)=>{const p=key.split("|");return p[0]===input.household_id&&p[2]===input.woman_id;};
+ for(const parent of ["WQ","PEF","PFF"])await withGeneratedTaskKeys(oldKeys,async()=>{},parent,undefined,allowed);
+ await assert.rejects(withGeneratedTaskKeys(oldKeys,async()=>{},"WQ",undefined,async()=>false),/do not match/);
+ await assert.rejects(withGeneratedTaskKeys([...oldKeys,"foreign|woman|other|PSF|PSF-R1|2026-01-01|v1"],async()=>{},"WQ",undefined,allowed),/do not match/);
 });
 
 

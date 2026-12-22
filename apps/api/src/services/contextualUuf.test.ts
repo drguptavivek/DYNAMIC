@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { db } from "../db";
 import { runWithDb } from "../lib/dbContext";
 import { PgDialect } from "drizzle-orm/pg-core";
-import { pregnancyHasUltrasoundImages, buildPregnantWomen, assertUploadedUufReferences } from "./contextualUuf";
+import { pregnancyHasUltrasoundImages, buildPregnantWomen, assertUploadedUufReferences,assertLegacyUfContext,assertLegacyUfUploadReferences,hasUnresolvedTaskReference } from "./contextualUuf";
 import { createRequire } from "node:module";
 test("registry image availability uses retained accepted evidence and excludes own retry response",async()=>{
  const row={household_id:"h",site_id:1,locality_code:"01",context_woman_id:"w",context_pregnancy_id:"p",context_enrollment_date:"2026-12-19",form_response_id:"pef",submitted_by_user_id:"worker",answers_json:{pef_woman_name:"Woman"}};
@@ -28,6 +28,25 @@ test("contextual UUF requires actual uploaded image ownership and upload-only ev
  assert.throws(()=>assertUploadedUufReferences({uf_upload_only:true},[image],identity),/at least one/);
  assert.throws(()=>assertUploadedUufReferences(answers,[],identity),/not been uploaded/);
  for (const field of ["form_response_id","household_id","woman_id","uploaded_by_user_id","form_code","question_name"]) assert.throws(()=>assertUploadedUufReferences(answers,[{...image,[field]:"foreign"}],identity),/not been uploaded/);
+ assert.doesNotThrow(()=>assertLegacyUfUploadReferences("verified-historical-key",answers,[image],identity));
+ assert.throws(()=>assertLegacyUfUploadReferences(undefined,answers,[image],identity),/stable historical/);
+ assert.throws(()=>assertLegacyUfUploadReferences("verified-historical-key",answers,[],identity),/not been uploaded/);
+ assert.throws(()=>assertLegacyUfUploadReferences("verified-historical-key",answers,[{...image,woman_id:"another"}],identity),/not been uploaded/);
+ assert.equal(hasUnresolvedTaskReference("local-id","verified-historical-key",null,true),false,"verified orphan continuation must not be classified invalid_rejected");
+ assert.equal(hasUnresolvedTaskReference("local-id","foreign-key",null,false),true);
+ assert.equal(hasUnresolvedTaskReference(null,null,null,false),false);
+ assert.equal(hasUnresolvedTaskReference("known-id","known-key",{},false),false);
+});
+
+test("orphan legacy UF is admitted only through the exact owned accepted enrollment and historical key",async()=>{
+ let rows:any[]=[{context_pregnancy_id:"p",context_enrollment_date:"2026-12-01",context_woman_id:"w",household_id:"h"}];
+ const fake={select:()=>({from:()=>({innerJoin(){return this;},where:async()=>[{household_id:"h",site_id:1,locality_code:"01"}]})}),execute:async(q:any)=>{const query=new PgDialect().sqlToQuery(q);assert.ok(query.params.includes("worker"));assert.ok(query.params.includes("p"));assert.ok(query.params.includes("h"));assert.match(query.sql,/response_status/);return{rows};}};
+ const actor={sub:"worker",role:"central_admin",site_id:1} as any,key="h|pregnancy|p|UF|UF-pregnancy-enrolled|2026-12-01|v1";
+ await runWithDb(fake as unknown as typeof db,async()=>{
+  assert.equal((await assertLegacyUfContext(actor,"p","h",key)).context_woman_id,"w");
+  for(const wrong of [key.replace("|p|","|other|"),key.replace("2026-12-01","2026-11-01"),key.replace("UF-pregnancy-enrolled","PFF-M1")])await assert.rejects(assertLegacyUfContext(actor,"p","h",wrong),/key mismatch/);
+  rows=[];await assert.rejects(assertLegacyUfContext(actor,"p","h",key),/accepted PEF/);
+ });
 });
 
 test("canonical enrollment context recognizes its display-ID PEF photos without borrowing historical reports",async()=>{

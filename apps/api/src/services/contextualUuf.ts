@@ -32,6 +32,15 @@ export async function ownedEnrolledPefs(actor: JwtPayload, limit: number, offset
   conditions.push(sql`p.enrollment_date is not null and p.pregnancy_status in ('active','enrolled')`);
   return (await getDb().execute(pefContextSourceSql(conditions,limit,offset))).rows as any[];
 }
+
+export async function assertLegacyUfContext(actor: JwtPayload,pregnancyId:string,householdId:string,taskKey?:string) {
+ const conditions:any[]=[eq(schema.formResponses.submitted_by_user_id,actor.sub),eq(schema.formResponses.household_id,householdId),sql`p.pregnancy_id=${pregnancyId}`,sql`p.enrollment_date is not null`];
+ await appendAreaScopeCondition(actor,schema.formResponses,conditions);
+ const rows=(await getDb().execute(pefContextSourceSql(conditions,1000,0))).rows as any[];
+ if(!rows.length)throw new Error("Legacy UF requires your accepted PEF in the same assigned pregnancy");
+ if(taskKey){const p=taskKey.split("|");if(p.length!==7||p[0]!==householdId||p[1]!=="pregnancy"||p[2]!==pregnancyId||p[3]!=="UF"||p[4]!=="UF-pregnancy-enrolled"||!rows.some(row=>String(row.context_enrollment_date).slice(0,10)===p[5])||!p[6]||p[6].length>50)throw new Error("Legacy UF task key mismatch");}
+ return rows[0];
+}
 export async function buildPregnantWomen(rows: any[]) {
   const unique = [...new Map(rows.map(row => [row.context_pregnancy_id,row])).values()];
   return Promise.all(unique.map(async row => ({ pregnancy_id:row.context_pregnancy_id,woman_id:row.context_woman_id,
@@ -54,4 +63,13 @@ export function assertUploadedUufReferences(answers: any, attachments: any[], id
   if (!ids.size) throw new Error("Upload at least one ultrasound image before submitting UUF");
   const valid=new Set(attachments.filter(a=>a.form_response_id===identity.responseId && a.form_code==='UF' && a.question_name==='uf_ultrasound_reports' && a.household_id===identity.householdId && a.woman_id===identity.womanId && a.uploaded_by_user_id===identity.userId).map(a=>a.attachment_id));
   if ([...ids].some(id=>!valid.has(id))) throw new Error("UUF image has not been uploaded for this submission");
+}
+
+export function assertLegacyUfUploadReferences(taskKey:string|undefined,answers:any,attachments:any[],identity:{responseId:string;householdId:string;womanId:string;userId:string}){
+ if(!taskKey)throw new Error("Upload-only legacy UF requires its stable historical task key");
+ assertUploadedUufReferences(answers,attachments,identity);
+}
+
+export function hasUnresolvedTaskReference(taskId:unknown,taskKey:unknown,canonicalTask:unknown,verifiedLegacyUf:boolean):boolean{
+ return !!(taskId||taskKey)&&!canonicalTask&&!verifiedLegacyUf;
 }

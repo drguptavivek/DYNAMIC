@@ -8,7 +8,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 
 const generatedTaskKeys = new AsyncLocalStorage<{ expected: Set<string>; seen: Set<string> }>();
 
-export async function withGeneratedTaskKeys<T>(keys: unknown, work: () => Promise<T>): Promise<T> {
+export async function withGeneratedTaskKeys<T>(keys: unknown, work: () => Promise<T>, formCode?: string, allowLegacyUf?: (key:string)=>Promise<boolean>, allowRetiredPsf?: (key:string)=>Promise<boolean>): Promise<T> {
   if (!Array.isArray(keys) || keys.length > 1000 ||
       keys.some((key) => typeof key !== "string" || !key || key.length > 512) ||
       new Set(keys).size !== keys.length) {
@@ -17,7 +17,13 @@ export async function withGeneratedTaskKeys<T>(keys: unknown, work: () => Promis
   const expected = new Set<string>(keys);
   return generatedTaskKeys.run({ expected, seen: new Set() }, async () => {
     const result = await work();
+    if(formCode==="PEF")for(const key of keys){
+      const p=key.split("|");
+      if(p.length===7&&p[1]==="pregnancy"&&p[3]==="UF"&&p[4]==="UF-pregnancy-enrolled"&&/^\d{4}-\d{2}-\d{2}$/.test(p[5])&&
+        (keys.some(other=>{const q=other.split("|");return q.length===7&&q[3]==="PFF"&&q.slice(0,3).join("|")===p.slice(0,3).join("|")&&q[6]===p[6];})||await allowLegacyUf?.(key)))expected.delete(key);
+    }
     const seen = generatedTaskKeys.getStore()!.seen;
+    if(["WQ","PEF","PFF"].includes(formCode||""))for(const key of keys){const p=key.split("|");if(p.length===7&&p[1]==="woman"&&p[3]==="PSF"&&/^PSF-R[1-9]\d*$/.test(p[4])&&/^\d{4}-\d{2}-\d{2}$/.test(p[5])&&p[6]&&await allowRetiredPsf?.(key)){expected.delete(key);seen.delete(key);}}
     if (seen.size !== expected.size) throw new Error("Generated task keys do not match server workflow");
     return result;
   });

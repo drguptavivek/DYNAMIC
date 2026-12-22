@@ -2,6 +2,8 @@
 
 ## 0.2.44
 
+- Accept verified older offline pregnancy queues during the UUF transition without recreating retired tasks; require owned uploads for updated UUF submissions.
+
 - Promote the tested Pregnant Women registry and taskless UUF image uploader, including scoped scientist review and preserved legacy work.
 - Reuse PEF ultrasound images in PFF before and after Sync; keep additional reports separate and required when selected.
 - Restrict PSF surveillance and BWQ Other Health Issues to ages 18–44, hide BWQ Husband's background/Woman's work, and list completed PEF enrollments in the portal.
