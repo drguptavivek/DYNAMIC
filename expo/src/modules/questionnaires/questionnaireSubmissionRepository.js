@@ -17,7 +17,7 @@ import {
 } from "../households/householdIds.js";
 import { normalizeTaskAttemptLimits } from "../worklist/taskWorklist.js";
 import { isDeceasedWoman, terminateWomanState } from "../tasks/womanTermination.js";
-import { calculatePsfTrackingDisposition, getPsfAnswerConflict } from "../../../../shared/pregnancySurveillanceRules.cjs";
+import { isPsfAgeEligibleInState, calculatePsfTrackingDisposition, getPsfAnswerConflict } from "../../../../shared/pregnancySurveillanceRules.cjs";
 import { draftMatchesPsfStoppedTask, stopPsfTrackingState } from "../tasks/psfTrackingStop.js";
 import { getLocalCalendarDate } from "../../lib/localDate.js";
 import { buildPffPefSnapshot, parsePffTaskSnapshot } from "../../lib/pffPrefillHelpers.js";
@@ -74,6 +74,7 @@ function readWebSqliteState(storage) {
       pregnancies: [],
       domain_events_outbox: [],
       ...JSON.parse(storage.getItem(WEB_SQLITE_STORAGE_KEY) || "{}"),
+      household_members: readStorageArray(storage, MEMBER_STORAGE_KEY),
     };
   } catch {
     return {
@@ -479,6 +480,7 @@ function saveWebPefDerivedWorkflow(pregnancy, tasks) {
   if (!storage) return;
   const state = readWebSqliteState(storage);
   state.pregnancies = mergeById([pregnancy], state.pregnancies || [], "pregnancy_id");
+  tasks = tasks.filter(task => task.task_type !== "PSF" || isPsfAgeEligibleInState(state, task.woman_id || task.subject_id));
   state.follow_up_tasks = mergeById(tasks, state.follow_up_tasks || [], "task_key");
   storage.setItem(WEB_SQLITE_STORAGE_KEY, JSON.stringify(protectWebExcludedHouseholdTasks(protectWebTerminatedWomen(state))));
 }
@@ -500,6 +502,7 @@ function saveWebTasks(tasks) {
   const storage = getStorage();
   if (!storage || tasks.length === 0) return;
   const state = readWebSqliteState(storage);
+  tasks = tasks.filter(task => task.task_type !== "PSF" || isPsfAgeEligibleInState(state, task.woman_id || task.subject_id));
   state.follow_up_tasks = mergeById(tasks, state.follow_up_tasks || [], "task_key");
   storage.setItem(WEB_SQLITE_STORAGE_KEY, JSON.stringify(protectWebExcludedHouseholdTasks(protectWebTerminatedWomen(state))));
 }
@@ -576,7 +579,7 @@ async function applyLocalNegativePefState(response, taskContext, { restoreAfterE
   );
   state.follow_up_tasks = (state.follow_up_tasks || []).map((task) => {
     if (
-      task.subject_id === womanId &&
+      isPsfAgeEligibleInState(state, womanId) && task.subject_id === womanId &&
       String(task.task_type || "").toUpperCase() === "PSF" &&
       ((task.status === "cancelled" && task.closed_reason === "pregnancy_detected" &&
         (!restoreAfterEnrollment || !task.window_end || task.window_end >= (response.answers_json?.pff_visit_date || now.slice(0, 10)))) ||
@@ -1290,6 +1293,14 @@ export async function saveQuestionnaireSubmission({
   if (dwellingExclusion?.outcome === 12 && (!dwellingExclusion.reason_text || dwellingExclusion.reason_text.length > 120)) {
     throw new Error("Specify the other dwelling reason (1 to 120 characters).");
   }
+  let finalizedUufReports = null;
+  if (String(formCode || "").toUpperCase() === "UF") {
+    finalizedUufReports = finalPayload.uf_ultrasound_reports;
+    const error = validatePefUltrasoundReports(finalizedUufReports);
+    if (error) throw new Error(error);
+    finalPayload = { ...finalPayload, uf_upload_only: true,
+      uf_ultrasound_reports: sanitizePefUltrasoundReports(finalizedUufReports) };
+  }
   let finalizedUltrasoundReports = null;
   let finalizedAncCardImage = null;
   let finalizedPffFirstUltrasoundImage = null;
@@ -1326,7 +1337,9 @@ export async function saveQuestionnaireSubmission({
     delete finalPayload[PEF_ANC_CARD_IMAGE_FIELD];
   }
   if (String(formCode || "").toUpperCase() === "PFF") {
-    if (Number(finalPayload.pff_first_ultrasound_report) === 1) {
+    let hasInheritedPefImages = false;
+    try { hasInheritedPefImages = !!finalPayload.pff_pregnancy_id && require("./pffUltrasoundContext.js").getPffUltrasoundContext(finalPayload.pff_pregnancy_id).images.length > 0; } catch { /* Missing trusted context must still require a report. */ }
+    if (Number(finalPayload.pff_first_ultrasound_report) === 1 && !hasInheritedPefImages) {
       finalizedPffFirstUltrasoundImage = finalPayload[PFF_FIRST_ULTRASOUND_IMAGE_FIELD];
       const multipleReports = Array.isArray(finalizedPffFirstUltrasoundImage?.reports);
       const attachmentError = multipleReports
@@ -1395,6 +1408,13 @@ export async function saveQuestionnaireSubmission({
   }
   const submission = { ...response };
 
+  if (finalizedUufReports) {
+    const { saveFinalizedAttachments } = await import("../attachments/attachmentRepository.js");
+    await saveFinalizedAttachments({ response, questionName: "uf_ultrasound_reports",
+      value: finalizedUufReports, womanId: taskContext?.woman_id || taskContext?.household_member_id
+        || taskRepository.getLocalPregnancyWomanId?.(taskContext?.pregnancy_id || response.subject_id),
+      taskContext });
+  }
   if (finalizedUltrasoundReports) {
     const { saveFinalizedAttachments } = await import("../attachments/attachmentRepository.js");
     await saveFinalizedAttachments({

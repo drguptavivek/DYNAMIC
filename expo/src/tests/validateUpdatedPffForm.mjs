@@ -89,6 +89,19 @@ const repairedAgain = new Model(prepareQuestionnaireSurveyJson(prepareQuestionna
   .getQuestionByName("pff_first_ultrasound_report_image");
 assert.equal(getNativeRendererKind(repairedAgain), "pef-ultrasound-reports", "Repeating the Q13 repair keeps the multi-report control");
 
+const oldWithoutAdditionalUpload = structuredClone(cachedDefinition);
+for (const page of oldWithoutAdditionalUpload.pages) page.elements = page.elements.filter(question => question.name !== "pff_additional_ultrasound_reports");
+const repairedAdditionalModel = new Model(prepareQuestionnaireSurveyJson(prepareQuestionnaireSurveyJson(oldWithoutAdditionalUpload)));
+assert.equal(repairedAdditionalModel.getAllQuestions().filter(question => question.name === "pff_additional_ultrasound_reports").length, 1);
+repairedAdditionalModel.data = { pff_vital_migration_status_woman: 1, pff_pregnancy_status: 1, pff_other_ultrasound_tests_since_first: 1 };
+const additionalUpload = repairedAdditionalModel.getQuestionByName("pff_additional_ultrasound_reports");
+assert.equal(additionalUpload.isVisible, true);
+assert.equal(additionalUpload.isRequired, true);
+assert.equal(getNativeRendererKind(additionalUpload), "pef-ultrasound-reports");
+repairedAdditionalModel.setValue("pff_other_ultrasound_tests_since_first", 2);
+assert.equal(additionalUpload.isVisible, false);
+assert.equal(oldWithoutAdditionalUpload.pages.flatMap(page => page.elements).some(question => question.name === "pff_additional_ultrasound_reports"), false);
+
 const legacyFirstImage = {
   attachment_id: "legacy-first-image", local_uri: "file:///legacy.jpg",
   mime_type: "image/jpeg", original_name: "legacy.jpg", file_size: 123,
@@ -227,10 +240,10 @@ assert.equal(staleModel.getQuestionByName("pff_any_time_during_pregnancy_ultraso
 model.setValue("pff_vital_migration_status_woman", 1);
 
 model.setValue("pff_ultrasound_form_already_been_filled", 2);
-assert.equal(model.getQuestionByName("pff_any_time_during_pregnancy_ultrasound_test").isVisible, false);
-assert.equal(model.getQuestionByName("pff_first_ultrasound_report").isVisible, false);
-assert.equal(model.getQuestionByName("pff_first_ultrasound_report_image").isVisible, false);
-assert.equal(model.getQuestionByName("pff_ultrasound_facility").isVisible, false);
+assert.equal(model.getQuestionByName("pff_any_time_during_pregnancy_ultrasound_test").isVisible, true);
+assert.equal(model.getQuestionByName("pff_first_ultrasound_report").isVisible, true);
+assert.equal(model.getQuestionByName("pff_first_ultrasound_report_image").isVisible, true);
+assert.equal(model.getQuestionByName("pff_ultrasound_facility").isVisible, true);
 assert.equal(model.getQuestionByName("pff_other_ultrasound_tests_since_first").isVisible, true);
 
 model.setValue("pff_pregnancy_status", 2);
@@ -356,7 +369,7 @@ assert.equal(syncedPffPrefill.prefill.pff_pregnancy_id, linkedPef.answers_json.p
 assert.equal(syncedPffPrefill.prefill.pff_woman_name, "Sita Devi");
 assert.equal(syncedPffPrefill.prefill.pff_husband_name, "Mohan Lal");
 assert.equal(syncedPffPrefill.prefill.pff_last_contact_date, "");
-assert.equal(syncedPffPrefill.prefill.pff_ultrasound_form_already_been_filled, 1);
+assert.equal(syncedPffPrefill.prefill.pff_ultrasound_form_already_been_filled, 2);
 assert.equal(syncedPffPrefill.pefAnswers.pef_height_cm, "165.5");
 assert.ok(syncedPffPrefill.readOnlyFields.includes("pff_pregnancy_id"));
 assert.equal(buildPffLinkedSourcePrefill([], {

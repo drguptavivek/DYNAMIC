@@ -8,7 +8,9 @@ export function resolveAttachmentWomanId(response, fallbackWomanId, task = null)
   }
   const candidates = String(response?.form_code || "").toUpperCase() === "PFF"
     ? [task?.woman_id, task?.household_member_id, parsePffTaskSnapshot(task).pef_woman_hh_member_id]
-    : [answers.pef_woman_hh_member_id];
+    : String(response?.form_code || "").toUpperCase() === "UF"
+      ? [task?.woman_id, task?.household_member_id, answers.uf_woman_id, answers.uf_woman_hh_member_id]
+      : [answers.pef_woman_hh_member_id];
   return candidates.find((id) => typeof id === "string" && id.startsWith(`${response.household_id}-`))
     || fallbackWomanId || response?.subject_id;
 }
@@ -26,6 +28,10 @@ export function buildAttachmentUploadParameters({ attachment, deviceId }) {
     display_name: String(attachment.display_name),
     device_id: String(deviceId),
   };
+  if (String(attachment.form_code).toUpperCase() === "UF") {
+    if (attachment.pregnancy_id) parameters.pregnancy_id = String(attachment.pregnancy_id);
+    if (attachment.task_id) parameters.task_id = String(attachment.task_id);
+  }
   if (attachment.ultrasound_date) {
     parameters.ultrasound_date = String(attachment.ultrasound_date);
   }

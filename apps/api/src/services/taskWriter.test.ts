@@ -1,3 +1,4 @@
+import { restorePregnancySurveillanceAfterNeverPregnantPff } from "./pregnancyEnrollmentPromotion";
 import { runWithDb } from "../lib/dbContext";
 import { schema, db } from "../db";
 import type { TaskDescriptor } from "@dynamic/shared-workflow";
@@ -64,4 +65,37 @@ test("terminated woman cannot gain own tasks; household and child work remain in
   assert.deepEqual(inserted, ["child", "child-id", "household"]);
   assert.equal(womanReads, 2);
   assert.equal(householdReads, 1, "household exclusion is checked once per household in a task batch");
+});
+
+
+test("PSF writer enforces44 inclusive and45 excluded without blocking PEF", async () => {
+  for (const age of [44, 45]) {
+    const inserted: string[] = [];
+    const fakeDb = {
+      execute: async () => {},
+      select: () => ({from: (table: unknown) => ({where: () => ({
+        limit: async () => table === schema.households ? [{baseline_enrollment_status: "enrolled"}] : table === schema.householdMembers ? [{age}] : [{tracking_status: "not_pregnant"}],
+        orderBy: () => ({limit: async () => []})
+      })})}),
+      insert: () => ({values: (value: {task_key: string}) => ({onConflictDoNothing: async () => { inserted.push(value.task_key); }})})
+    };
+    const tasks = ["PSF", "PEF"].map(code => ({household_id: "1-01-0001-01", woman_id: "woman", subject_id: "woman", subject_type: "woman", task_type: code, form_code: code, task_key: code, target_date: "2026-12-19"})) as TaskDescriptor[];
+    await runWithDb(fakeDb as unknown as typeof db, () => writeTasksFromDescriptors(tasks));
+    assert.deepEqual(inserted, age === 44 ? ["PSF", "PEF"] : ["PEF"]);
+  }
+});
+
+
+test("negative PFF cannot reopen PSF for45-year-old while retaining not-pregnant projection", async () => {
+  const updated: unknown[] = [];
+  const fakeDb = {
+    select: () => ({from: (table: unknown) => ({where: () => ({
+      limit: async () => table === schema.householdMembers ? [{age: 45}] : [],
+      orderBy: () => ({limit: async () => []}),
+      then: (resolve: (value: unknown[]) => unknown) => Promise.resolve([]).then(resolve)
+    })})}),
+    update: (table: unknown) => ({set: () => ({where: async () => {updated.push(table);}})})
+  };
+  await runWithDb(fakeDb as unknown as typeof db, () => restorePregnancySurveillanceAfterNeverPregnantPff({womanId: "woman", householdId: "1-01-0001-01", detectedDate: null, visitDate: "2026-12-19", responseId: "response"}));
+  assert.deepEqual(updated, [schema.eligibleWomen]);
 });

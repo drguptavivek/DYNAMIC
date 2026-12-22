@@ -245,4 +245,20 @@ repeat.addError("Review this member");
 assert.equal(buildSurveySections(repeatModel)[0].hasErrors, true, "Repeat-container errors remain visible on the section");
 assert.equal(getSurveyValidationQuestion(repeatModel, "repeat"), repeat);
 
+const womanSectionModel = new Model({
+  pages: [
+    { name: "respondent", elements: [{ type: "text", name: "wq_age_last_birthday" }] },
+    { name: "page_03_other_health_issues", visibleIf: "{wq_age_last_birthday} >= 18 and {wq_age_last_birthday} <= 44", elements: [{ type: "text", name: "health" }] },
+    { name: "page_04_husband_background_woman_work", visible: false, elements: [{ type: "text", name: "husband" }] },
+    { name: "biomarkers", elements: [{ type: "text", name: "measurement" }] },
+  ],
+});
+for (const age of [17, 18, 44, 45]) {
+  womanSectionModel.setValue("wq_age_last_birthday", age);
+  const names = buildSurveySections(womanSectionModel).map((section) => section.name);
+  assert.equal(names.includes("page_03_other_health_issues"), age >= 18 && age <= 44);
+  assert.equal(names.includes("page_04_husband_background_woman_work"), false);
+  assert.equal(names.includes("biomarkers"), true);
+}
+
 console.log("Validated SurveyJS navigation helpers.");

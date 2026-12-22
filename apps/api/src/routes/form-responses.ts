@@ -206,14 +206,20 @@ router.get("/export", requireDataAccess("can_access_raw_crfs"), async (req: Requ
     if (typeof req.query.submitted_by_user_id === "string") conditions.push(eq(schema.formResponses.submitted_by_user_id, req.query.submitted_by_user_id.trim()));
     if (dateCondition) conditions.push(dateCondition);
     await appendAreaScopeCondition(req.user!, schema.formResponses, conditions);
-    const [responses, formJson] = await Promise.all([
+    const [responses, currentFormJson] = await Promise.all([
       db.select().from(schema.formResponses).where(and(...conditions)).orderBy(desc(schema.formResponses.created_at)),
       getEffectiveFormJson(formCode, req.user?.site_id ?? undefined),
     ]);
-    if (!formJson) {
+    if (!currentFormJson) {
       sendError(res, 404, "FORM_NOT_FOUND", `Form code ${formCode} not found`);
       return;
     }
+    // A UF export may contain both immutable clinical history and newer upload-only responses.
+    const legacyFormJson = formCode === "UF" ? await getEffectiveFormJson("UF", req.user?.site_id ?? undefined, false) : null;
+    const formJson = legacyFormJson ? { ...currentFormJson, pages: [
+      ...(Array.isArray(legacyFormJson.pages) ? legacyFormJson.pages : []),
+      ...(Array.isArray(currentFormJson.pages) ? currentFormJson.pages : []),
+    ] } : currentFormJson;
     const effectiveAnswers = await getEffectiveFormAnswersForResponses(responses);
     const submitterIds = [...new Set(
       responses
@@ -238,7 +244,7 @@ router.get("/export", requireDataAccess("can_access_raw_crfs"), async (req: Requ
       : [[], []];
     const siteLabels = new Map(sites.map((site) => [String(site.site_id), site.site_name]));
     const localityLabels = new Map(localities.map((locality) => [JSON.stringify([String(locality.site_id), locality.locality_code]), locality.locality_name]));
-    const preparedForm = valueFormat === "labels" || (exportType === "members" && privacy === "non_pis") ? getPreparedSurveyJson(formJson) : undefined;
+    const preparedForm = valueFormat === "labels" || (exportType === "members" && privacy === "non_pis") ? (formCode === "UF" ? formJson : getPreparedSurveyJson(formJson)) : undefined;
     const labelFields = valueFormat === "labels" && preparedForm
       ? new Map(collectExportFields(preparedForm).map((field) => [field.key, field]))
       : undefined;

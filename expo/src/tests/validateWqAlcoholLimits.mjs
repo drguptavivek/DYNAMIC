@@ -85,11 +85,12 @@ const compiled = await build({
   entryPoints: [fileURLToPath(new URL("../components/forms/renderers/SelectOneRenderer.js", import.meta.url))],
   bundle: true, write: false, format: "cjs", platform: "node", jsx: "automatic", loader: { ".js": "jsx" },
   plugins: [{ name: "native-picker-fixture", setup(builder) {
-    builder.onResolve({ filter: /^(react|react\/jsx-runtime|react-native)$|\/nativeSurveyModel\.js$|\/QuestionFrame\.js$/ }, args => ({ path: args.path, namespace: "fixture" }));
+    builder.onResolve({ filter: /^(react|react\/jsx-runtime|react-native)$|\/nativeSurveyModel\.js$|\/QuestionFrame\.js$|\/PffUltrasoundEvidence\.js$/ }, args => ({ path: args.path, namespace: "fixture" }));
     builder.onLoad({ filter: /.*/, namespace: "fixture" }, args => ({ contents:
       args.path === "react" ? 'export default {}; export const useCallback=f=>f,useEffect=()=>{},useMemo=f=>f(),useRef=v=>({current:v}),useState=v=>[v,()=>{}];' :
       args.path === "react/jsx-runtime" ? 'export const jsx=(type,props)=>({type,props}),jsxs=jsx;' :
       args.path === "react-native" ? 'export const View="View",Text="Text",TextInput="TextInput",TouchableOpacity="TouchableOpacity";export const StyleSheet={create:x=>x};export const Alert={alert:()=>{}};' :
+      args.path.endsWith("/PffUltrasoundEvidence.js") ? 'export const PffUltrasoundEvidence=()=>null;' :
       args.path.endsWith("/QuestionFrame.js") ? 'export const QuestionFrame="QuestionFrame",controlStyles={};' :
       'export const getNativeQuestionChoices=(...a)=>globalThis.alcoholPicker.choices(...a),getNativeQuestionValue=(...a)=>globalThis.alcoholPicker.value(...a),setNativeQuestionValue=(...a)=>globalThis.alcoholPicker.set(...a);'
     }));

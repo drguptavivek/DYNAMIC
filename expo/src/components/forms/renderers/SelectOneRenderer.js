@@ -1,3 +1,4 @@
+import { PffUltrasoundEvidence } from "./PffUltrasoundEvidence.js";
 /** Renders one localized choice as an accessible native single-select control. */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Alert, StyleSheet, Text, TextInput, TouchableOpacity, View } from "react-native";
@@ -144,6 +145,7 @@ export function SelectOneRenderer({ answerData, locale, question, onChange }) {
           </Text>
         </View>
       ) : null}
+    {["pff_ultrasound_form_already_been_filled", "pff_first_ultrasound_report"].includes(question?.name) ? <PffUltrasoundEvidence question={question} locale={locale} onChange={onChange} /> : null}
     </QuestionFrame>
   );
 }

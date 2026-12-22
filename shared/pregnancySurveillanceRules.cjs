@@ -32,4 +32,24 @@ function calculatePsfTrackingDisposition(answers = {}) {
   return { disposition: "active", stopReason: undefined };
 }
 
-module.exports = { calculatePsfTrackingDisposition, getPsfAnswerConflict, PSF_ANSWER_CONFLICT_MESSAGE };
+function isPregnancySurveillanceAgeEligible(value) {
+  const age = numberOrNull(value);
+  // Legacy records without age retain their existing pathway until age is known.
+  return age === null || (age >= 18 && age <= 44);
+}
+
+function isPsfAgeEligibleInState(state, womanId, currentAnswers) {
+  const member = (state.household_members || state.members || []).find(row => row.individual_id === womanId || row.household_member_id === womanId);
+  if (!isPregnancySurveillanceAgeEligible(member?.age_years)) return false;
+  if (currentAnswers && currentAnswers.wq_age_last_birthday != null && currentAnswers.wq_age_last_birthday !== "") return isPregnancySurveillanceAgeEligible(currentAnswers.wq_age_last_birthday);
+  const responses = [...(state.form_responses || [])].filter(row => row.form_code === "WQ" && row.subject_id === womanId &&
+    !["held", "rejected", "duplicate", "superseded"].includes(row.server_response_status))
+    .sort((a, b) => String(b.submitted_at || "").localeCompare(String(a.submitted_at || "")));
+  for (const response of responses) {
+    const answers = typeof response.answers_json === "string" ? JSON.parse(response.answers_json) : response.answers_json || {};
+    if (answers.wq_age_last_birthday != null && answers.wq_age_last_birthday !== "") return isPregnancySurveillanceAgeEligible(answers.wq_age_last_birthday);
+  }
+  return true;
+}
+
+module.exports = { isPsfAgeEligibleInState, isPregnancySurveillanceAgeEligible, calculatePsfTrackingDisposition, getPsfAnswerConflict, PSF_ANSWER_CONFLICT_MESSAGE };

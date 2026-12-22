@@ -126,7 +126,12 @@ export function buildSurveySections(model, options = {}) {
   if (!model?.pages) return [];
   const currentPageName = getCurrentPageName(model);
   const currentLogicalSectionName = getLogicalSurveySectionName(currentPageName);
-  const pageSections = model.pages.map((page, index) => {
+  const pageSections = model.pages.filter((page) => !(
+    page.isVisible === false && (
+      page.name === "page_03_other_health_issues" ||
+      page.name === "page_04_husband_background_woman_work"
+    )
+  )).map((page, index) => {
     const questions = getSectionQuestions(page);
     const answered = questions.filter((question) => hasAnswer(getQuestionValue(model, question))).length;
     const hasErrors = getPageQuestions(page).some(hasReportedValidationError);

@@ -1,5 +1,7 @@
 # Admin Corrections And Data Quality Policy
 
+Historical clinical UF submissions and drafts retain their original clinical definition for viewing, labels, validation and corrections. Upload-only UUF submissions select the new upload definition from their saved marker/report fields. Mixed exports include both field sets with the existing PII masking; selecting the new UUF definition must never hide historical scan measurements or turn an old clinical correction into an upload-only submission.
+
 This policy defines correction and data-quality boundaries.
 
 ## Correction Ownership

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { DatabaseSync } from "node:sqlite";
+
 import { stubOfflineDatabase } from "./helpers/stubOfflineDatabase.mjs";
 import { createFormPostSubmitRepository } from "../modules/questionnaires/formPostSubmitRepository.js";
 
@@ -38,8 +39,12 @@ nativeSubmission._compile(compiled, filename);
 const { saveQuestionnaireSubmission } = nativeSubmission.exports;
 const hh = "2-39-0002-01", woman = `${hh}-02`, pregnancy = `${woman}-1`, child = `${pregnancy}-1`, user = "worker";
 const timestamp = "2026-12-03T08:00:00.000Z";
-const readProjection = () => Object.fromEntries(["follow_up_tasks", "pregnancies", "eligible_women", "domain_events_outbox"].map(table => [table,
+const readProjection = () => {
+  // Match the test worklist read on both normal submission and direct SQL replay.
+
+  return Object.fromEntries(["follow_up_tasks", "pregnancies", "eligible_women", "domain_events_outbox"].map(table => [table,
   db.getAllSync(table === "domain_events_outbox" ? "SELECT * FROM domain_events_outbox WHERE json_extract(payload,'$.household_id') = ?" : `SELECT * FROM ${table} WHERE household_id = ?`, [hh])]));
+};
 const values = {
   WQ: { wq_pregnant: 1, wq_interview_date: "2026-12-03" },
   PEF: { pef_enrollment_date: "2026-12-03", pef_on_spot_upt_result: 1, pef_any_time_during_pregnancy_ultrasound: 2 },
@@ -47,7 +52,7 @@ const values = {
   POF: { pof_delivery_date: "2026-12-03", pof_number_live_born_infants_fill_one_birth_assessment: 1 },
   BAF: { baf_birth_date: "2026-12-03", baf_vital_status_infant_birth: 1, baf_child_vital_status: 1 },
   NFF: { nff_child_vital_status: 2, nff_interview_date: "2026-12-03" }, CDF: { cdf_death_date: "2026-12-03" },
-  PSF: { psf_pregnant_now: 1, psf_interview_date: "2026-12-03" }, HRF: {}, UF: {}, SBF: {},
+  PSF: { psf_pregnant_now: 1, psf_interview_date: "2026-12-03" }, HRF: {}, UF: { uf_upload_only: true, uf_ultrasound_reports: { report_count: 1, reports: [{ report_id: "native-uuf-report", ultrasound_date: "2026-12-03", images: [{ attachment_id: "native-uuf-image", local_uri: "file:///documents/pef-ultrasound-reports/native-uuf-image.jpg", original_name: "native-uuf-image.jpg", mime_type: "image/jpeg", file_size: 100 }] }] } }, SBF: {},
 };
 const variants = Object.entries(values).concat([
   ["PEF", { ...values.PEF, pef_on_spot_upt_result: 2 }],

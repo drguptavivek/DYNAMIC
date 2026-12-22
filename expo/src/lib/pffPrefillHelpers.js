@@ -115,7 +115,7 @@ export function buildPffLinkedSourcePrefill(responses = [], task = null) {
     pff_woman_name: pefAnswers.pef_woman_name || "",
     pff_husband_name: pefAnswers.pef_husband_name || "",
     pff_last_contact_date: previousPffAnswers.pff_visit_date || task?.pff_last_visit_date || "",
-    pff_ultrasound_form_already_been_filled: hasPefUltrasoundUploads(pefAnswers) ? 1 : 2,
+    pff_ultrasound_form_already_been_filled: 2,
   };
 
   return {

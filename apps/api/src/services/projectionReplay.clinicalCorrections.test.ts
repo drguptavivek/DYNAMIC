@@ -237,3 +237,13 @@ test("UF replay supports legacy EDD only when the current questionnaire field is
   later.answers_json.uf_edd_by_ultrasound = ""; await f.rebuild();
   assert.equal(f.rows.pregnancies[0].edd_date, "2026-08-01", "an explicitly empty current answer never restores a stale legacy EDD");
 });
+
+
+test("upload-only UUF with old clinical draft fields never changes EDD during replay", async () => {
+  const f = fixture(); f.projection(null); f.rows.domainEvents = [];
+  Object.assign(f.rows.formResponses[0], { form_code: "UF", created_at: new Date("2026-01-01") });
+  f.correction("edd_date", "2026-08-01");
+  f.rows.formResponses.push({ ...f.rows.formResponses[0], form_response_id: "upload-only-uf", created_at: new Date("2026-03-01"),
+    answers_json: { uf_ultrasound_reports: { report_count: 1, reports: [] }, uf_edd_by_ultrasound: "2026-12-01" } });
+  await f.rebuild(); assert.equal(f.rows.pregnancies[0].edd_date, "2026-08-01");
+});

@@ -175,3 +175,29 @@ test("fingerprint changes on evidence, current values, tasks, drafts and reason;
   }
   assert.notEqual(planMemberWorkflowCorrection(c, { ...value, reason: "Different verified reason" }).preview_token, token);
 });
+
+
+test("PSF age correction 44 to45 withdraws only her unfinished surveillance, preserves pregnancy and completed work", () => {
+  const c = withBwq(); c.member.reported_age_years = c.current.reported_age_years = 44;
+  c.member.date_of_birth = "1982-01-01";
+  c.tasks = [
+    {task_id: "psf", task_type: "PSF", form_code: "PSF", status: "planned"},
+    {task_id: "pef", task_type: "PEF", form_code: "PEF", status: "planned"},
+    {task_id: "done", task_type: "PSF", form_code: "PSF", status: "completed", completed_at: new Date()}
+  ];
+  const plan = planMemberWorkflowCorrection(c, input({ reported_age_years: 45 }));
+  assert.equal(plan.can_apply, true);
+  assert.equal(plan.pathwayChanged, false);
+  assert.deepEqual(plan.withdrawn.map(t => t.task_id), ["psf"]);
+  assert.equal(plan.descriptors.length, 0);
+});
+
+
+test("roster44 with accepted BWQ45 creates PEF but no PSF on pregnancy correction", () => {
+  const c = withBwq(); c.member.reported_age_years = c.current.reported_age_years = 44;
+  c.source.answers_json.wq_age_last_birthday = 45;
+  const plan = planMemberWorkflowCorrection(c, input({wq_pregnant: 1}));
+  assert.equal(plan.can_apply, true);
+  assert.ok(plan.descriptors.some(task => task.form_code === "PEF"));
+  assert.ok(!plan.descriptors.some(task => task.form_code === "PSF"));
+});

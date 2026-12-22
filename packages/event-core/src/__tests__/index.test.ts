@@ -853,7 +853,7 @@ describe("event-core workflow orchestration", () => {
     ]);
   });
 
-  test("pregnancy_enrolled generates PFF and UF tasks anchored to pregnancy enrollment date", () => {
+  test("pregnancy_enrolled generates only PFF tasks anchored to pregnancy enrollment date", () => {
     const orchestration = orchestrateWorkflowForEvent({
       event: pregnancyEnrolledEvent,
       pregnancy_projection: pregnancyWorkflowProjection,
@@ -867,7 +867,7 @@ describe("event-core workflow orchestration", () => {
     expect(orchestration.decisions[0].task_descriptors.map((task) => task.task_type)).toContain(
       "PFF",
     );
-    expect(orchestration.decisions[0].task_descriptors.map((task) => task.task_type)).toContain(
+    expect(orchestration.decisions[0].task_descriptors.map((task) => task.task_type)).not.toContain(
       "UF",
     );
     expect(
@@ -877,7 +877,7 @@ describe("event-core workflow orchestration", () => {
     ).toBe(true);
   });
 
-  test("pregnancy Workflow Decision generates deterministic PFF and UF task descriptors", () => {
+  test("pregnancy Workflow Decision generates deterministic PFF task descriptors", () => {
     const decision = decideWorkflowForEvent({
       event: pregnancyEnrolledEvent,
       pregnancy_projection: pregnancyWorkflowProjection,
@@ -905,23 +905,7 @@ describe("event-core workflow orchestration", () => {
       target_date: "2026-11-10",
       rules_version: "v1",
     }));
-    expect(ufTask).toEqual(expect.objectContaining({
-      task_key: "hh-001|pregnancy|preg-001|UF|UF-pregnancy-enrolled|2026-10-10|v1",
-      household_id: "hh-001",
-      subject_type: "pregnancy",
-      subject_id: "preg-001",
-      woman_id: "woman-001",
-      pregnancy_id: "preg-001",
-      task_type: "UF",
-      form_code: "UF",
-      protocol_visit_label: "UF-pregnancy-enrolled",
-      generation_source: "event_triggered",
-      source_event_id: "evt-pregnancy-enrolled-1",
-      anchor_date: "2026-10-10",
-      target_date: "2026-10-10",
-      deadline_date: "2026-10-24",
-      rules_version: "v1",
-    }));
+    expect(ufTask).toBeUndefined();
   });
 
   test("pregnancy outcome Workflow Decision generates deterministic BAF task descriptors", () => {

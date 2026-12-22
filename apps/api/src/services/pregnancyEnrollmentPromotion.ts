@@ -1,3 +1,4 @@
+import { isWomanPsfAgeEligible } from "./psfAgeEligibility";
 import {
   generatePregnancySurveillanceTaskDescriptors,
   promoteFormSubmission,
@@ -26,7 +27,8 @@ export async function restorePregnancySurveillanceAfterNeverPregnantPff(input: {
   responseId: string;
 }): Promise<void> {
   const now = new Date();
-  await getDb()
+  const canRestorePsf = await isWomanPsfAgeEligible(input.womanId);
+  if (canRestorePsf) await getDb()
     .update(schema.followUpTasks)
     .set({ status: "planned", closed_at: null, closed_reason: null, updated_at: now })
     .where(and(
@@ -47,7 +49,7 @@ export async function restorePregnancySurveillanceAfterNeverPregnantPff(input: {
   const hasActionablePsf = psfTasks.some((task) =>
     ["open", "planned", "pending", "due", "overdue", "in_progress"].includes(task.status || ""),
   );
-  if (!hasActionablePsf) {
+  if (canRestorePsf && !hasActionablePsf) {
     const anchorDate = psfTasks.length > 0 ? input.visitDate : input.detectedDate || input.visitDate;
     await writeTasksFromDescriptors(generatePregnancySurveillanceTaskDescriptors({
       household_id: input.householdId,
@@ -88,7 +90,8 @@ async function restorePregnancySurveillanceAfterNegativeUpt(
   // A positive PSF report closes its remaining PSF series while PEF is
   // pending. A negative confirmatory UPT must reopen only those provisional
   // closures; completed or independently closed PSF history stays untouched.
-  const restoredPsfTasks = await getDb()
+  const canRestorePsf = await isWomanPsfAgeEligible(subjectId);
+  const restoredPsfTasks = canRestorePsf ? await getDb()
     .update(schema.followUpTasks)
     .set({ status: "planned", closed_at: null, closed_reason: null, updated_at: now })
     .where(
@@ -99,9 +102,9 @@ async function restorePregnancySurveillanceAfterNegativeUpt(
         eq(schema.followUpTasks.closed_reason, "pregnancy_detected"),
       ),
     )
-    .returning({ task_id: schema.followUpTasks.task_id });
+    .returning({ task_id: schema.followUpTasks.task_id }) : [];
 
-  if (restoredPsfTasks.length === 0) {
+  if (canRestorePsf && restoredPsfTasks.length === 0) {
     const existingPsfTasks = await getDb()
       .select({ task_id: schema.followUpTasks.task_id })
       .from(schema.followUpTasks)

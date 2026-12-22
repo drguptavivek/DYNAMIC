@@ -69,3 +69,41 @@ const wrongDirectory = structuredClone(multiInput);
 wrongDirectory.payload[firstField].reports[0].images[0].local_uri = "file:///documents/pef-anc-card/image-0-0.jpg";
 assert.throws(() => preparePostSubmitAttachments(wrongDirectory), /camera or gallery/);
 console.log("PFF first ultrasound collections preserve all four images, dates, archive/restore and field/path isolation.");
+
+// Exercise trusted inherited evidence through the actual offline SQLite context.
+const { DatabaseSync } = await import("node:sqlite");
+const { stubOfflineDatabase } = await import("./helpers/stubOfflineDatabase.mjs");
+const inheritedSqlite = new DatabaseSync(":memory:");
+const inheritedDb = { getFirstSync: (s,p=[]) => inheritedSqlite.prepare(s).get(...p),
+  getAllSync: (s,p=[]) => inheritedSqlite.prepare(s).all(...p),
+  runSync: (s,p=[]) => inheritedSqlite.prepare(s).run(...p) };
+const nativeRequire = stubOfflineDatabase(inheritedDb, import.meta.url);
+nativeRequire("../modules/tasks/taskSchema.js").initTaskDb();
+const { createRequire } = await import("node:module");
+globalThis.require = createRequire(new URL("../modules/questionnaires/questionnaireSubmissionRepository.js", import.meta.url));
+const inheritedPregnancy = "1-01-2001-01-03-1";
+const inheritedAnswers = { pef_pregnancy_id: inheritedPregnancy, pef_ultrasound_reports:
+  { report_count: 1, reports: [{ ultrasound_date: "2026-12-20", images: [{ attachment_id: "pef-inherited" }] }] } };
+inheritedDb.runSync("INSERT INTO form_responses(id,form_code,form_version,household_id,subject_id,answers_json,submitted_at,sync_status) VALUES(?,?,?,?,?,?,?,?)",
+  ["pef-inherited-response", "PEF", "test", "1-01-2001-01", inheritedPregnancy, JSON.stringify(inheritedAnswers), "2026-12-20", "pending"]);
+
+for (const synced of [false, true]) {
+  if (synced) {
+    inheritedDb.runSync("UPDATE form_responses SET sync_status='synced' WHERE id='pef-inherited-response'");
+    inheritedDb.runSync("INSERT INTO sync_meta(key,value) VALUES(?,?)", ["pef_ultrasound_context", JSON.stringify([
+      { pregnancy_id: inheritedPregnancy, form_response_id: "pef-inherited-response", images: [{ attachment_id: "pef-inherited" }] }
+    ])]);
+  }
+  const input = { response: { id: "inherited-pff", form_code: "PFF", household_id: "1-01-2001-01", subject_id: inheritedPregnancy },
+    payload: { pff_pregnancy_id: inheritedPregnancy, pff_first_ultrasound_report: 1, pff_other_ultrasound_tests_since_first: 2 },
+    attachments: [], taskContext: { woman_id: "1-01-2001-01-03" }, timestamp };
+  const result = preparePostSubmitAttachments(input);
+  assert.deepEqual(result.attachments, [], "Inherited PEF image is not reassigned or duplicated into edited PFF");
+  assert.equal(result.payload.pff_first_ultrasound_report_image, undefined);
+  assert.throws(() => preparePostSubmitAttachments({ ...input, payload: { ...input.payload, pff_other_ultrasound_tests_since_first: 1 } }), /report|image/i);
+  assert.throws(() => preparePostSubmitAttachments({ ...input, payload: { ...input.payload, pff_pregnancy_id: "other", pff_has_pef_images: true } }), /image/i);
+}
+console.log("Pending PFF edits accept own-pregnancy PEF evidence before/after Sync; additional uploads and isolation still enforced.");
+
+delete globalThis.require;
+inheritedSqlite.close();

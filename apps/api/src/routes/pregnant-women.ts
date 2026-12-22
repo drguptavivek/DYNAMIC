@@ -1,5 +1,5 @@
 import { Router, Request, Response } from "express";
-import { eq, and, ilike, inArray, or, desc, sql } from "drizzle-orm";
+import { eq, and, ilike, inArray, isNotNull, or, desc, sql } from "drizzle-orm";
 import { db, schema } from "../db";
 import { requireAuth } from "../middleware/auth";
 import { sendError, sendSuccess } from "../lib/errors";
@@ -11,7 +11,7 @@ const router = Router();
 
 /**
  * GET /api/v1/pregnant-women
- * List pregnant women (with active pregnancies) with filtering and pagination
+ * List PEF-enrolled pregnant women with filtering and pagination
  */
 router.get("/", requireAuth, async (req: Request, res: Response) => {
   try {
@@ -29,7 +29,11 @@ router.get("/", requireAuth, async (req: Request, res: Response) => {
       per_page: perPageStr,
     });
 
-    const conditions: any[] = [inArray(schema.pregnancies.pregnancy_status, ["active", "enrolled"])];
+    const conditions: any[] = [
+      inArray(schema.pregnancies.pregnancy_status, ["active", "enrolled"]),
+      // Detection alone creates a pregnancy row; accepted PEF enrollment sets this date.
+      isNotNull(schema.pregnancies.enrollment_date),
+    ];
 
     if (siteId !== undefined) {
       conditions.push(eq(schema.pregnancies.site_id, siteId));

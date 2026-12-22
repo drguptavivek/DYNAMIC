@@ -108,6 +108,7 @@ function triggerWq(input: FormSubmissionTriggerInput): EventPromotionResult<unkn
   return fieldEventRegistry.WQ.promoteEvidence({
     ...input,
     woman_id: requireValue(input.context?.woman_id ?? input.subject_id, "woman_id"),
+    age_years: answers.wq_age_last_birthday == null || answers.wq_age_last_birthday === "" ? null : Number(answers.wq_age_last_birthday),
     wq_pregnant: answerTruthy(answers.wq_pregnant),
     completed_date: dateFrom(input, ["wq_interview_date", "wq_completed_date"]),
   });

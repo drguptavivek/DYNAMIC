@@ -17,6 +17,10 @@ config.resolver.nodeModulesPaths = [
   path.resolve(workspaceRoot, "node_modules"),
 ];
 config.resolver.resolveRequest = (context, moduleName, platform) => {
+  // Dependency junctions must not redirect TESTDYNAMIC workflow code to production sources.
+  const localPackage = ["event-core", "shared-context", "shared-domain", "shared-workflow"]
+    .find(name => moduleName === `@dynamic/${name}`);
+  if (localPackage) return { type: "sourceFile", filePath: path.resolve(workspaceRoot, `packages/${localPackage}/src/index.ts`) };
   if (platform === "web" && moduleName === "expo-sqlite") {
     return {
       type: "sourceFile",

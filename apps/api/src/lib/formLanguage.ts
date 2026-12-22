@@ -1,3 +1,4 @@
+import legacyUltrasoundForm from "./legacyUltrasoundForm.json";
 import { createHash } from "node:crypto";
 import { and, eq } from "drizzle-orm";
 import { db, schema } from "../db";
@@ -300,11 +301,12 @@ export async function saveFormLanguagePermission(params: {
 export async function getEffectiveFormJson(
   code: string,
   siteId?: number,
+  uploadOnlyUuf = true,
 ): Promise<Record<string, unknown> | null> {
-  const formJson = getFormJson(code);
+  const formJson = normalizeFormCode(code) === "UF" && !uploadOnlyUuf ? legacyUltrasoundForm : getFormJson(code);
   if (!formJson) return null;
 
-  let effectiveJson = cloneJson(formJson);
+  let effectiveJson: Record<string, unknown> = cloneJson(formJson);
   const nativeFormTranslations: Record<string, FormTranslations> = {};
   for (const language of SUPPORTED_FORM_LANGUAGES) {
     const translations = await getStoredTranslations(siteId, code, language.code);
@@ -316,6 +318,13 @@ export async function getEffectiveFormJson(
   return effectiveJson;
 }
 
+function variantMetadata(metadata: FormMetadata, json: Record<string, unknown>, code: string, uploadOnlyUuf: boolean): FormMetadata {
+  if (normalizeFormCode(code) !== "UF" || uploadOnlyUuf) return metadata;
+  const title = json.title as { default?: string } | undefined;
+  return { ...metadata, title: title?.default || "Ultrasound Form",
+    question_count: legacyUltrasoundForm.pages.reduce((total, page) => total + page.elements.length, 0) };
+}
+
 function checksumJson(json: Record<string, unknown>): string {
   return createHash("sha256").update(JSON.stringify(json)).digest("hex");
 }
@@ -323,29 +332,31 @@ function checksumJson(json: Record<string, unknown>): string {
 export async function getEffectiveFormMetadata(
   code: string,
   siteId?: number,
+  uploadOnlyUuf = true,
 ): Promise<FormMetadata | null> {
   const metadata = getLatestFormMetadata(code);
-  const effectiveJson = await getEffectiveFormJson(code, siteId);
+  const effectiveJson = await getEffectiveFormJson(code, siteId, uploadOnlyUuf);
   if (!metadata || !effectiveJson) return null;
 
   return {
-    ...metadata,
+    ...variantMetadata(metadata, effectiveJson, code, uploadOnlyUuf),
     checksum: checksumJson(effectiveJson),
   };
 }
 
-export async function getAllEffectiveFormMetadata(siteId?: number): Promise<FormMetadata[]> {
+export async function getAllEffectiveFormMetadata(siteId?: number, uploadOnlyUuf = true): Promise<FormMetadata[]> {
   const bundledForms = getAllFormMetadata();
   const forms = await Promise.all(
-    bundledForms.map((form) => getEffectiveFormMetadata(form.form_code, siteId)),
+    bundledForms.map((form) => getEffectiveFormMetadata(form.form_code, siteId, uploadOnlyUuf)),
   );
   return forms.filter((form): form is FormMetadata => form !== null);
 }
 
 export async function getEffectiveFormVersionManifest(
   siteId?: number,
+  uploadOnlyUuf = true,
 ): Promise<FormVersionManifestEntry[]> {
-  return (await getAllEffectiveFormMetadata(siteId)).map(({ form_code, version, checksum }) => ({
+  return (await getAllEffectiveFormMetadata(siteId, uploadOnlyUuf)).map(({ form_code, version, checksum }) => ({
     form_code,
     version,
     checksum,
@@ -355,16 +366,17 @@ export async function getEffectiveFormVersionManifest(
 export async function getRequestedEffectiveFormsWithJson(
   codes: string[],
   siteId?: number,
+  uploadOnlyUuf = true,
 ): Promise<FormWithJson[]> {
   const forms = await Promise.all(
     [...new Set(codes.map(normalizeFormCode))].map(async (code) => {
       const metadata = getLatestFormMetadata(code);
-      const json = await getEffectiveFormJson(code, siteId);
+      const json = await getEffectiveFormJson(code, siteId, uploadOnlyUuf);
 
       if (!metadata || !json) return null;
 
       return {
-        ...metadata,
+        ...variantMetadata(metadata, json, code, uploadOnlyUuf),
         checksum: checksumJson(json),
         json,
       };

@@ -100,7 +100,7 @@ Required admin surfaces:
 | `/household-members` | Backend member directory. |
 | `/eligible-women` | WQ-eligible woman registry. |
 | `/eligible-pregnancy-tracking` | Women promoted into pregnancy tracking. |
-| `/pregnant-women` | Active pregnancy registry. |
+| `/pregnant-women` | Active pregnancy registry restricted to completed PEF enrollments; exclude pending PEFs from rows, search and pagination totals. Preserve assigned-area access. |
 | `/children` | Children registered from study pregnancy outcomes; BHQ minors remain in Household Members. Lists child ID, sex, birth date, age, status, locality and mother with scoped access; distinguishes no records from loading errors. |
 | `/masters` | Sites, localities, mapping frame, and study masters. |
 | `/users` | User management and active locality assignment summary. |
@@ -181,3 +181,11 @@ Central Admin, Site Data Manager and Site Research Scientist `/dashboard` shows 
 Household coverage partitions registered households into completed BHQ, closed/excluded, active backed-up BHQ draft, or pending, in that order. Completion and drafts share the assignment-table evidence rules. Completion percentage uses all registered households, including closed households; assignment coverage counts each household once with an active same-site field-worker allocation. Deassignment never erases completed work. Actionable task completion uses completed / (completed + draft + pending), shows upcoming work separately outside the percentage, excludes closed/cancelled/disabled or unknown task states, and counts each task once regardless of shared assignments. Active unsubmitted backups mark open tasks as draft. Nonbaseline tasks with a future window are upcoming; BHQ/BWQ stay actionable under the existing worklist rule. Overdue is a subset of actionable pending/draft tasks whose deadline or target is before the current IST date. Task completion, household coverage and accepted submission counts intentionally use different denominators; the UI labels them separately. Cohort figures show active field workers, registered BWQ-eligible women and active/enrolled pregnancies.
 
 Accepted form totals retain their existing primary-submission/current-field-worker attribution rules. Drafts, duplicates and unsynced phone work do not count as accepted forms. Draft metrics describe server backups only. CSV exports retain all response statuses and submitter roles within export scope, so their row counts can exceed accepted field-worker totals; BHQ member exports count roster members rather than forms. This dashboard never changes evidence, task scheduling, assignments or study projections.
+
+
+## field Pregnant Women and contextual UUF
+
+- `/pregnant-women` lists only the signed-in worker's accepted or locally finalized PEF enrollments, within the assigned site/villages/households and the current locality filter. Keep pending-only PEF and ended/closed pregnancies out of the registry.
+- Each enrolled woman's UUF button is available only while that pregnancy has no ultrasound images in PEF, PFF or UUF. Authoritative Sync availability wins over stale synced raw answers; finalized pending local images hide the button immediately. Merely opening or saving a draft does not hide it.
+- UUF opens from this verified contextual opportunity, with the existing preview/finalization/draft and one-save ten-minute edit controls. It never creates a scheduled task or synthetic task ID. Starting it preserves the linked PEF edit-window warning/lock. Completed-form edits remain independently accessible while eligible after the new-upload button disappears.
+- Additional PFF uploads and the scientist's UF manager remain unchanged. Keep existing completed UUF evidence and legacy drafts; do not silently delete collected answers during task retirement. Started legacy UF tasks and active drafts retain their Worklist resume path until completion; newly enrolled pregnancies use only the contextual button.

@@ -1,6 +1,7 @@
 export const FIELD_APP_ROUTES = {
   home: "/",
   worklist: "/worklist",
+  pregnantWomen: "/pregnant-women",
   sync: "/sync",
   draftPendingForms: "/draft-pending-forms",
   completedForms: "/completed-forms",
@@ -23,6 +24,7 @@ export const FORM_OPEN_POLICY = {
 };
 
 export const SHELL_NAV_ITEMS = [
+  { id: "pregnantWomen", label: "Pregnant Women", route: FIELD_APP_ROUTES.pregnantWomen },
   { id: "worklist", label: "Worklist", route: FIELD_APP_ROUTES.worklist },
   { id: "sync", label: "Sync", route: FIELD_APP_ROUTES.sync },
   { id: "draftPendingForms", label: "Draft/Pending Forms", route: FIELD_APP_ROUTES.draftPendingForms },

@@ -8,7 +8,10 @@ import router from "./sync";
 test("incremental Sync resends reclassified exclusion evidence without changing answers or original submission time", async t => {
   let DatabaseSync: any;
   try { ({ DatabaseSync } = createRequire(import.meta.url)("node:sqlite")); } catch { t.skip("Requires isolated Node SQLite"); return; }
-  const sqlite = new DatabaseSync(":memory:"), originalSelect = db.select;
+  const sqlite = new DatabaseSync(":memory:"), originalSelect = db.select, originalUpdate = db.update, originalExecute = db.execute;
+  // Retirement/projection queries are covered separately; this fixture executes evidence delta predicates.
+  (db as any).update = () => ({ set: () => ({ where: async () => [] }) });
+  (db as any).execute = async () => ({ rows: [] });
   sqlite.exec("create table form_responses(form_response_id text,created_at text,synced_at text,site_id integer,locality_code text)");
   const created = new Date("2026-12-01T09:00:00.000Z"), revised = new Date("2026-12-12T09:00:00.000Z");
   const raw: any = { form_response_id: "excluded", form_code: "HHQ", form_version: "v1", household_id: "2-11-0001-01", subject_type: "household", subject_id: "2-11-0001-01", site_id: 2, locality_code: "11", response_status: "superseded_revisit", answers_json: { original: "unchanged" }, created_at: created, synced_at: revised, created_offline_at: null, submitted_by_user_id: "worker", device_id: "device" };
@@ -33,7 +36,7 @@ test("incremental Sync resends reclassified exclusion evidence without changing 
     const route = (router as any).stack.find((layer: any) => layer.route?.path === "/pull").route;
     let status = 200, body: any;
     const res: any = { status: (value: number) => { status = value; return res; }, json: (value: any) => { body = value; return res; } };
-    await route.stack.at(-1).handle({ user: { sub: "admin", role: "central_admin", site_id: null }, query: { device_id: "device", site_id: site, locality_codes: "11", since, form_response_since: since } }, res);
+    await route.stack.at(-1).handle({ get: () => undefined, user: { sub: "admin", role: "central_admin", site_id: null }, query: { device_id: "device", site_id: site, locality_codes: "11", since, form_response_since: since } }, res);
     assert.equal(status, 200); return body.data;
   };
   try {
@@ -44,5 +47,5 @@ test("incremental Sync resends reclassified exclusion evidence without changing 
     assert.equal((await call("2026-12-11T00:00:00.000Z", "3")).form_responses.length, 0, "status resends retain site/locality filtering");
     assert.match(compiled[0].sql, /created_at.*or.*synced_at/); assert.ok(compiled[0].params.includes("11"));
     assert.equal(raw.response_status, "superseded_revisit"); assert.deepEqual(raw.answers_json, { original: "unchanged" });
-  } finally { (db as any).select = originalSelect; sqlite.close(); }
+  } finally { (db as any).select = originalSelect; (db as any).update = originalUpdate; (db as any).execute = originalExecute; sqlite.close(); }
 });

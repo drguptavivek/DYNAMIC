@@ -141,6 +141,7 @@ test("BHQ roster split, coded/labelled data, submitter filters and privacy prese
     ] },
   ];
   let formJson: any = { pages: [{ elements: fields }] };
+  let legacyFormJson: any = null;
   const responses: any[] = [
     { form_response_id: "response-a", household_id: "2-10-0001A-01", submitted_by_user_id: "worker-a", site_id: 2, device_id: "phone-a", created_offline_at: "2026-11-10T18:30:00.000Z", synced_at: "2026-11-12T00:00:00.000Z", answers_json: {
       status: 1, many: ["A", "B", "unknown"], birth_date: { month: "98", year: 9998 }, history: [{ outcome: 1, note: "unchanged" }],
@@ -181,7 +182,7 @@ test("BHQ roster split, coded/labelled data, submitter filters and privacy prese
     "../lib/pagination": {},
     "../lib/areaScope": { appendAreaScopeCondition: async (_user: unknown, _table: unknown, conditions: unknown[]) => conditions.push({ site_id: 2 }) },
     "../lib/dataAccess": { requireDataAccess: () => (_req: unknown, _res: unknown, next: () => void) => next(), getRequestDataAccessProfile: async () => ({ can_access_pii: canPii, can_access_deidentified_exports: canDeidentified }) },
-    "../lib/formLanguage": { getEffectiveFormJson: async () => formJson },
+    "../lib/formLanguage": { getEffectiveFormJson: async (code: string, _site: number, uploadOnly = true) => code === "UF" && !uploadOnly && legacyFormJson ? legacyFormJson : formJson },
     "../../../../expo/src/modules/questionnaires/questionnaireSurveyJsonTransforms.js": { getPreparedSurveyJson },
     "../lib/formExportPrivacy": { FORM_EXPORT_MASK, maskFormExportValue },
     "../services/effectiveFormAnswers": {
@@ -347,4 +348,21 @@ test("BHQ roster split, coded/labelled data, submitter filters and privacy prese
   assert.equal(nativeGrade.rows[0][nativeGrade.names.indexOf(grade)], "5", "Prepared free-entry years must not decode as a retired raw option");
   delete responses[0].answers_json[grade];
   assert.equal(JSON.stringify(responses), evidence, "Every export is read-only and keeps original stored answers");
+  formCode = "UF";
+  legacyFormJson = JSON.parse(readFileSync(new URL("../lib/legacyUltrasoundForm.json", import.meta.url), "utf8"));
+  formJson = JSON.parse(readFileSync(new URL("../../../../expo/src/data/forms/ultrasound_form_v2026.05.11.json", import.meta.url), "utf8"));
+  answerOverrides.clear();
+  responses.splice(0, responses.length,
+    { form_response_id: "clinical-uf", site_id: 2, answers_json: { uf_woman_name: "Historical woman", uf_measurement_crown_rump_length_mm: 12.34 } },
+    { form_response_id: "upload-uf", site_id: 2, answers_json: { uf_upload_only: true, uf_ultrasound_reports: { reports: [{ images: [{ attachment_id: "new-scan" }] }] } } });
+  for (const value_format of ["coded", "labels"]) {
+    const mixed = await download({ value_format });
+    assert.ok(mixed.names.includes("uf_measurement_crown_rump_length_mm"));
+    assert.ok(mixed.names.includes("uf_ultrasound_reports"));
+    assert.equal(mixed.rows[0][mixed.names.indexOf("uf_measurement_crown_rump_length_mm")], "12.34");
+    assert.ok(mixed.body.includes("new-scan"));
+    const masked = await download({ value_format, privacy: "non_pis" });
+    assert.ok(!masked.body.includes("Historical woman"));
+  }
+
 });

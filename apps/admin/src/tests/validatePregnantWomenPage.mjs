@@ -76,8 +76,8 @@ await settle();
 const dataRows = nodes().filter(node => node.type === 'tr' && node.key);
 assert.deepEqual(dataRows.map(node => node.key), records.map(row => row.pregnancy_id));
 assert.deepEqual(dataRows.map(row => nodes(row).filter(node => node.type === 'td').map(text)), [
-  ['Example Woman', '2-02-0010-18', '02', '2026-01-01', '2026-10-08', '14w', 'Enrolled'],
-  ['—', '1-01-0118-19', '01', '—', '—', '—', 'Pending'],
+  ['Example Woman', '2-02-0010-18', '02', '2026-01-01', '2026-10-08', '14w', 'Completed'],
+  ['—', '1-01-0118-19', '01', '—', '—', '—', 'Completed'],
 ]);
 assert.ok(text(tree).includes('GA at enrollment (wks)'));
 assert.ok(!text(tree).includes('undefined'));

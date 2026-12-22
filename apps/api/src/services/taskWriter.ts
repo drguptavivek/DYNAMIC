@@ -1,3 +1,4 @@
+import { isWomanPsfAgeEligible } from "./psfAgeEligibility";
 import { eq, sql } from "drizzle-orm";
 import { schema } from "../db";
 import { getDb } from "../lib/dbContext";
@@ -67,6 +68,7 @@ export async function writeTasksFromDescriptors(descriptors: TaskDescriptor[]): 
 
   for (const descriptor of descriptors) {
     checkGeneratedTaskKey(descriptor.task_key);
+    if (descriptor.task_type === "UF") continue;
     if (!householdExclusions.has(descriptor.household_id)) {
       const [household] = await getDb().select({ cohort_status: schema.households.cohort_status,
         baseline_enrollment_status: schema.households.baseline_enrollment_status })
@@ -79,6 +81,7 @@ export async function writeTasksFromDescriptors(descriptors: TaskDescriptor[]): 
     if (womanId) {
       await getDb().execute(sql`select pg_advisory_xact_lock(hashtextextended(${`woman-pathway|${descriptor.household_id}|${womanId}`}, 0))`);
       if (await isWomanTerminated(womanId)) continue;
+      if ((descriptor.form_code || descriptor.task_type) === "PSF" && !await isWomanPsfAgeEligible(womanId)) continue;
     }
     const { site_id, locality_code } = parseHouseholdId(descriptor.household_id);
 

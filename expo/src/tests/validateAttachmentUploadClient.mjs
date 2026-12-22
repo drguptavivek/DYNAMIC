@@ -156,3 +156,10 @@ await assert.rejects(uploadAttachment({
 }), /not confirmed by the server/);
 
 console.log("Validated native multipart attachment upload client.");
+
+const contextualParameters = buildAttachmentUploadParameters({attachment:{...attachment,form_code:"UF",pregnancy_id:"pregnancy"},deviceId:"device"});
+assert.equal(contextualParameters.pregnancy_id,"pregnancy");
+assert.equal(contextualParameters.task_id,undefined,"Contextual UUF has no task provenance");
+const legacyParameters = buildAttachmentUploadParameters({attachment:{...attachment,form_code:"UF",pregnancy_id:"pregnancy",task_id:"existing-uf-task"},deviceId:"device"});
+assert.equal(legacyParameters.task_id,"existing-uf-task","Queued historical UUF images retain their verifiable existing task provenance");
+assert.equal(buildAttachmentUploadParameters({attachment:{...attachment,task_id:"other-form-task"},deviceId:"device"}).task_id,undefined);

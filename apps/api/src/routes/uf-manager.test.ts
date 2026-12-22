@@ -59,9 +59,10 @@ test("ANC image routes allow central admins and scoped scientists through GET en
 test("UF manager validates composed filters, real calendar days and exclusive date modes", () => {
   assert.equal(ufManagerFilters({q:"  Woman  "}).q,"Woman");
   assert.equal(ufManagerFilters({site_id:"3"}).site_id,3);
+  assert.equal(ufManagerFilters({form_code:"UF"}).form_code,"UF");
   assert.deepEqual(ufManagerFilters({date:"2026-12-01"}),{q:undefined,site_id:undefined,locality_code:undefined,form_code:undefined,date_from:"2026-12-01",date_to:"2026-12-01"});
   assert.equal(ufManagerFilters({date_from:"2024-02-29",date_to:"2026-12-01"}).date_from,"2024-02-29");
-  for(const query of [{site_id:"0"},{site_id:"-2"},{site_id:"2x"},{site_id:"2.5"},{site_id:["2"]},{site_id:2},{site_id:"9007199254740992"},{q:["woman"]},{q:"x".repeat(151)},{q:"bad\nquery"},{locality_code:["60"]},{form_code:["PEF"]},{form_code:"UF"},
+  for(const query of [{site_id:"0"},{site_id:"-2"},{site_id:"2x"},{site_id:"2.5"},{site_id:["2"]},{site_id:2},{site_id:"9007199254740992"},{q:["woman"]},{q:"x".repeat(151)},{q:"bad\nquery"},{locality_code:["60"]},{form_code:["PEF"]},{form_code:"UUF"},
     {date:"2026-02-29"},{date:"2026-11-31"},{date:"0000-01-01"},{date:"2026-1-01"},{date:["2026-12-01"]},
     {date_from:"2026-12-01"},{date_to:"2026-12-01"},{date_from:"2026-12-02",date_to:"2026-12-01"},
     {date:"2026-12-01",date_from:"2026-12-01",date_to:"2026-12-02"}]) assert.throws(()=>ufManagerFilters(query),/INVALID_/);
@@ -310,4 +311,14 @@ test("UF manager PostgreSQL scope, all-image aggregation, immutable review and c
     await client.query(`drop schema if exists ${schemaName} cascade`);
     await Promise.all([client.end(), second.end()]);
   }
+});
+
+
+test("upload-only UUF reports participate in ultrasound review, never ANC review", () => {
+  const ultrasound = dialect.sqlToQuery(ufManagerImagesSql(actor)).sql;
+  const anc = dialect.sqlToQuery(ufManagerImagesSql(actor, "anc")).sql;
+  assert.ok(ultrasound.includes("f.form_code='UF' and a.question_name='uf_ultrasound_reports'"));
+  assert.ok(!anc.includes("uf_ultrasound_reports"));
+  assert.ok(ultrasound.includes("a.uploaded_by_user_id=f.submitted_by_user_id"));
+  assert.ok(ultrasound.includes("p.household_member_id=m.household_member_id"));
 });

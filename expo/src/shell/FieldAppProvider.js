@@ -1,3 +1,4 @@
+import { listPregnantWomen, contextualUufEntry } from "../modules/pregnancies/pregnantWomenRepository.js";
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "expo-router";
 import { Alert, AppState } from "react-native";
@@ -304,6 +305,17 @@ export function FieldAppProvider({ children }) {
     });
   }, [user]);
 
+  const openContextualUuf = useCallback(async (pregnancyId) => {
+    const row=listPregnantWomen(user).find(row=>row.pregnancy_id===pregnancyId&&!row.has_ultrasound_images);
+    if(!row){Alert.alert("UUF unavailable","Sync and refresh the pregnant women list.");return;}
+    const guard=await refreshClockGuard();if(guard.status==='blocked'){Alert.alert('Correct device date and time',guard.message);return;}
+    const context=contextualUufEntry(row);
+    try { if(!await confirmBhqDownstreamStart({task:context,user,locale}))return; }
+    catch(error){Alert.alert("Could not open form",error.message);return;}
+    setCurrentTaskContext(context);setPrefillData({uf_pregnancy_id:row.pregnancy_id,uf_upload_only:true});setReadOnlyFields(['uf_pregnancy_id']);
+    router.push(`/questionnaires/UF/new?openKey=${Date.now()}`);
+  },[user,refreshClockGuard,router,locale]);
+
   const openFormFromTask = useCallback(async (task) => {
     if (!task) return;
     const guard = await refreshClockGuard();
@@ -480,6 +492,7 @@ export function FieldAppProvider({ children }) {
       notifyTaskWorklistChanged,
       openTask,
       openFormFromTask,
+      openContextualUuf,
       currentTaskContext,
       prefillData,
       readOnlyFields,
@@ -519,6 +532,7 @@ export function FieldAppProvider({ children }) {
       notifyTaskWorklistChanged,
       openTask,
       openFormFromTask,
+      openContextualUuf,
       currentTaskContext,
       prefillData,
       readOnlyFields,

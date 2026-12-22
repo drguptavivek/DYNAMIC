@@ -35,7 +35,7 @@ export function ufManagerFilters(query: Record<string, unknown>) {
   const q = text("q", 150);
   const locality_code = text("locality_code", 100);
   const form_code = text("form_code", 3);
-  if (form_code !== undefined && form_code !== "PEF" && form_code !== "PFF") throw new Error("INVALID_FORM");
+  if (form_code !== undefined && form_code !== "PEF" && form_code !== "PFF" && form_code !== "UF") throw new Error("INVALID_FORM");
   const date = (key: string) => {
     const value = query[key];
     if (value === undefined) return undefined;
@@ -70,7 +70,8 @@ export function ufManagerImagesSql(actor: ImageManagerActor, kind: ImageManagerK
   const fields = kind === "anc"
     ? sql`((f.form_code='PEF' and a.question_name='pef_anc_card_image') or (f.form_code='PFF' and a.question_name='pff_anc_card_image'))`
     : sql`((f.form_code='PEF' and a.question_name='pef_ultrasound_reports') or
-       (f.form_code='PFF' and a.question_name in ('pff_first_ultrasound_report_image','pff_additional_ultrasound_reports')))`;
+       (f.form_code='PFF' and a.question_name in ('pff_first_ultrasound_report_image','pff_additional_ultrasound_reports')) or
+       (f.form_code='UF' and a.question_name='uf_ultrasound_reports'))`;
   return sql`with actor as (${ufManagerActorSql(actor)})
     select f.form_response_id,f.form_code,f.household_id,h.household_head_name head_name,
       m.household_member_id individual_id,m.name woman_name,h.site_id,s.site_name,h.locality_code,h.address,

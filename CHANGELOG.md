@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.44
+
+- Promote the tested Pregnant Women registry and taskless UUF image uploader, including scoped scientist review and preserved legacy work.
+- Reuse PEF ultrasound images in PFF before and after Sync; keep additional reports separate and required when selected.
+- Restrict PSF surveillance and BWQ Other Health Issues to ages 18–44, hide BWQ Husband's background/Woman's work, and list completed PEF enrollments in the portal.
+- Keep production task dates, app identity and update compatibility; older clients retain the legacy UF protocol until they update.
+
 - Made WQ Q33b (CHECK 33a) auto-calculated: the Q33a date or relative Days/Weeks/Months/Years answer is converted to days and compared against 180, storing 1 (over six months) or 2, with hysterectomy (993) skipping the check and menopause/before-last-birth/never-menstruated storing 1.
 - Made WQ Q33c (CHECK 32) auto-calculated from Q32: not-pregnant or unsure stores 1 (leading to Q34), pregnant stores 2 (skipping to Q35).
 - Made WQ Q32=Yes the authoritative trigger for a post-submission PEF task, and replaced Q33a with a mixed Date / relative-unit dropdown plus two-digit value / four special-radio control.

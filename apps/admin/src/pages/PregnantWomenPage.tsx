@@ -65,7 +65,7 @@ export default function PregnantWomenPage() {
     <div className={styles.page}>
       <div className={styles.header}>
         <h1>Pregnant Women</h1>
-        <span className={styles.count}>{meta.total} active pregnancies</span>
+        <span className={styles.count}>{meta.total} active pregnancies with completed PEF</span>
       </div>
       <div className={styles.filters}>
         <input
@@ -115,7 +115,7 @@ export default function PregnantWomenPage() {
                     )}
                   </td>
                   <td>
-                    <span className={styles.badge}>{p.enrollment_date ? "Enrolled" : "Pending"}</span>
+                    <span className={styles.badge}>Completed</span>
                   </td>
                 </tr>
               ))}

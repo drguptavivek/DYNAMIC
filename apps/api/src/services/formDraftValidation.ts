@@ -1,4 +1,5 @@
 import {getAllFormMetadata, getPreparedFormJson} from "../lib/formCatalog";
+import {isUploadOnlyUuf,legacyUltrasoundDefinition} from "../lib/ultrasoundFormVariant";
 import {bhqCorrectionLockedFields, getBhqCorrectionDefinition, validateBhqDraftCorrectionAnswers} from "./bhqFormCorrection";
 import {validateCorrectionValue} from "./clinicalFormCorrectionValidation";
 
@@ -26,8 +27,8 @@ const sourceFields:Record<string,string[]>={
 const attachment=(q:Question)=>q.type==="file"||/(?:image|ultrasound_reports|upload)/.test(q.renderAs||"")||/(?:_image|_attachment)$/.test(q.name||"");
 function flatten(q:Question):Question[]{return [q,...["pages","elements","templateElements","items"].flatMap(key=>(q[key]||[]).flatMap(flatten))];}
 export function draftFormCodes(){return getAllFormMetadata().map(form=>form.form_code);}
-export function formDraftDefinition(code:string):Question {
- const source=code==="HHQ"?getBhqCorrectionDefinition():getPreparedFormJson(code);
+export function formDraftDefinition(code:string,answers?:Answers):Question {
+ const source=code==="HHQ"?getBhqCorrectionDefinition():code==="UF"&&!isUploadOnlyUuf(answers)?legacyUltrasoundDefinition:getPreparedFormJson(code);
  if(!source||!draftFormCodes().includes(code))throw new Error("The draft questionnaire definition is unavailable");
  const definition=copy(source),language=draftLanguageField(code);
  for(const q of flatten(definition)){
@@ -42,7 +43,7 @@ export function formDraftLockedFields(code:string,definition=formDraftDefinition
 export function validateFormDraftAnswers(code:string,original:Answers,submitted:Answers,householdId:string){
  if(code==="HHQ")return validateBhqDraftCorrectionAnswers(original,submitted,householdId);
  if(!submitted||typeof submitted!=="object"||Array.isArray(submitted)||JSON.stringify(submitted).length>500000)throw new Error("Provide valid corrected draft answers");
- const definition=formDraftDefinition(code),next=copy(submitted),locked=new Set(formDraftLockedFields(code,definition));
+ const definition=formDraftDefinition(code,original),next=copy(submitted),locked=new Set(formDraftLockedFields(code,definition));
  const scopedNames=(container:Question):string[]=>[...(container.pages||[]),...(container.elements||[]),...(container.templateElements||[])].flatMap((q:Question)=>[...(q.name?[q.name]:[]),...(q.type==="paneldynamic"?[]:scopedNames(q))]);
  function walk(container:Question,before:Answers,after:Answers,known=new Set(scopedNames(container))){
    const entries:Question[]=container.pages||container.elements||container.templateElements||[];

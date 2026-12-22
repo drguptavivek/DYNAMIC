@@ -1,3 +1,4 @@
+import { isPregnancySurveillanceAgeEligible } from "../../../../shared/pregnancySurveillanceRules.cjs";
 import type { DomainEventEnvelope } from "../types";
 import type { BaseEventInput, EventPromotionResult } from "./types";
 import * as pregnancyDetected from "./pregnancyDetected";
@@ -9,12 +10,14 @@ export const EVENT_TYPE = "wq_completed";
 export interface WqCompletedPayload {
   household_id: string;
   woman_id: string;
+  age_years?: number | null;
   wq_pregnant: boolean;
   completed_date: string;
 }
 
 export interface WqCompletedEventInput extends BaseEventInput {
   woman_id: string;
+  age_years?: number | null;
   wq_pregnant: boolean;
   completed_date: string;
 }
@@ -45,6 +48,7 @@ export function buildEvent(input: WqCompletedEventInput): DomainEventEnvelope<Wq
     payload: {
       household_id: input.household_id,
       woman_id: input.woman_id,
+      age_years: input.age_years,
       wq_pregnant: input.wq_pregnant,
       completed_date: input.completed_date,
     },
@@ -58,7 +62,7 @@ export function reduceEvent(): null {
 
 export function planWorkflow(input: { event: DomainEventEnvelope<WqCompletedPayload>; config?: ProtocolConfig }): TaskDescriptor[] {
   if (input.event.apply_status !== "applied") return [];
-  const psfTasks = generatePregnancySurveillanceTaskDescriptors({
+  const psfTasks = !isPregnancySurveillanceAgeEligible(input.event.payload.age_years) ? [] : generatePregnancySurveillanceTaskDescriptors({
     household_id: input.event.payload.household_id,
     woman_id: input.event.payload.woman_id,
     eligibility_date: input.event.payload.completed_date,

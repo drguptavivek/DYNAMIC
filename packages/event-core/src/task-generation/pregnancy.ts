@@ -119,46 +119,7 @@ export function generatePregnancyEnrollmentTaskDescriptors(
     });
   });
 
-  if (input.usg_available) {
-    const ufModeRule = getModeRule(config, "UF");
-    const ufDisposition = getAttemptDisposition(config, "UF");
-    const ufAvailability = getFormAvailability(config, "UF");
-
-    tasks.push({
-      task_key: buildTaskKey(
-        input.household_id,
-        "pregnancy",
-        input.pregnancy_id,
-        "UF",
-        "UF-pregnancy-enrolled",
-        input.enrollment_date,
-        config.rules_version,
-      ),
-      household_id: input.household_id,
-      subject_type: "pregnancy",
-      subject_id: input.pregnancy_id,
-      woman_id: input.woman_id,
-      pregnancy_id: input.pregnancy_id,
-      task_type: "UF",
-      form_code: "UF",
-      protocol_visit_label: "UF-pregnancy-enrolled",
-      generation_source: "event_triggered",
-      source_event_id: input.source_event_id,
-      anchor_date: input.enrollment_date,
-      window_start: input.enrollment_date,
-      target_date: input.enrollment_date,
-      deadline_date: addDaysIso(input.enrollment_date, 14),
-      default_expected_mode: ufModeRule.default_mode,
-      allowed_modes: ufModeRule.allowed_modes,
-      mode_rule_strength: ufModeRule.strength,
-      max_failed_attempts: ufDisposition.max_failed_attempts,
-      requires_final_close_reason: ufDisposition.requires_final_close_reason,
-      rules_version: config.rules_version,
-      form_availability: ufAvailability.availability,
-      action_state: "pending",
-      disabled_reason: ufAvailability.disabled_reason,
-    });
-  }
+  // UUF opens contextually from the enrolled-women registry, never as a scheduled task.
 
   return tasks;
 }

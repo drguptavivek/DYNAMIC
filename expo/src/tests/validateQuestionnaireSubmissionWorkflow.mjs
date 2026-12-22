@@ -363,7 +363,7 @@ assert.equal(pregnancyEvent.payload.usg_available, true);
 const pffTasks = webSqliteAfterPef.follow_up_tasks.filter((task) => task.task_type === "PFF");
 const ufTasks = webSqliteAfterPef.follow_up_tasks.filter((task) => task.task_type === "UF");
 assert.ok(pffTasks.length > 0);
-assert.equal(ufTasks.length, 1);
+assert.equal(ufTasks.length, 0, "PEF never generates scheduled UUF tasks");
 assert.equal(pffTasks[0].household_id, "1-02-0042-03");
 assert.equal(pffTasks[0].subject_type, "pregnancy");
 assert.equal(pffTasks[0].subject_id, "local-pregnancy:1-02-0042-03-02:1");
@@ -380,9 +380,6 @@ assert.deepEqual(JSON.parse(pffTasks[0].pff_pef_snapshot_json), {
   pef_ultrasound_uploaded: true,
 });
 assert.equal(pffTasks[0].sync_status, "pending");
-assert.equal(ufTasks[0].source_event_id, pregnancyEvent.event_id);
-assert.equal(ufTasks[0].source_form_response_id, pefSubmission.submission_id);
-assert.equal(ufTasks[0].sync_status, "pending");
 
 const syncRecords = buildPushRecords({
   formResponses: webSqliteAfterPef.form_responses,
@@ -482,12 +479,16 @@ assert.equal(fetchCalls, 0);
 const negativePefTaskContext = {
   ...pefTaskContext,
   id: "local-task-pef-negative-1",
-  task_key: "1-02-0042-03|woman|1-02-0042-03-03|PEF|PEF-pregnancy-detected|2026-09-16|v1",
-  subject_id: "1-02-0042-03-03",
-  woman_id: "1-02-0042-03-03",
-  pregnancy_id: "local-pregnancy:1-02-0042-03-03:1",
+  task_key: "1-02-0042-03|woman|1-02-0042-03-04|PEF|PEF-pregnancy-detected|2026-09-16|v1",
+  subject_id: "1-02-0042-03-04",
+  woman_id: "1-02-0042-03-04",
+  pregnancy_id: "local-pregnancy:1-02-0042-03-04:1",
   eligibility_start_date: "2026-09-02",
 };
+// Use an adult woman for negative-UPT surveillance, separate from the infant roster row.
+const negativePefRoster = JSON.parse(window.localStorage.getItem("dynamic_household_members_v4") || "[]");
+negativePefRoster.push({ individual_id: negativePefTaskContext.woman_id, household_id: negativePefTaskContext.household_id, age_years: 30, sex: "female" });
+window.localStorage.setItem("dynamic_household_members_v4", JSON.stringify(negativePefRoster));
 const stateBeforeNegativePef = JSON.parse(
   window.localStorage.getItem("dynamic_web_sqlite_v2") || "{}",
 );

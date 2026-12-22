@@ -6045,8 +6045,8 @@
           "visibleIfSourceResolved": "Excel 03 rows 71-72: Q16 no skips to next section; Q17 00 also skips to next section."
         }
       ],
-      "visibleIf": "({wq_pregnancy_tracking_eligible} = 1) and (({wq_woman_available} empty or {wq_woman_available} = 1) and ({wq_consent_study} empty or {wq_consent_study} = 1) and ({wq_current_marital_status} empty or {wq_current_marital_status} != 7))",
-      "visibleIfSourceResolved": "Excel 01: unavailable/no consent/never married stops remaining questionnaire pages."
+      "visibleIf": "(({wq_pregnancy_tracking_eligible} = 1) and (({wq_woman_available} empty or {wq_woman_available} = 1) and ({wq_consent_study} empty or {wq_consent_study} = 1) and ({wq_current_marital_status} empty or {wq_current_marital_status} != 7))) and ({wq_age_last_birthday} notempty and {wq_age_last_birthday} >= 18 and {wq_age_last_birthday} <= 44)",
+      "visibleIfSourceResolved": "Other Health Issues is available only at ages 18 through 44 inclusive; existing interview continuation and consent conditions apply."
     },
     {
       "name": "page_04_husband_background_woman_work",
@@ -7859,8 +7859,8 @@
           }
         }
       ],
-      "visibleIf": "({wq_pregnancy_tracking_eligible} = 1) and (({wq_woman_available} empty or {wq_woman_available} = 1) and ({wq_consent_study} empty or {wq_consent_study} = 1) and ({wq_current_marital_status} empty or {wq_current_marital_status} != 7))",
-      "visibleIfSourceResolved": "Excel 01: unavailable/no consent/never married stops remaining questionnaire pages."
+      "visibleIf": "false",
+      "visibleIfSourceResolved": "Husband background and woman's work is hidden at every site."
     },
     {
       "name": "page_05_domestic_violence",

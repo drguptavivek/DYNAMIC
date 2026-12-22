@@ -26,6 +26,7 @@ function fixture() {
   } }) }) };
   const modules: Row = {
     "node:crypto": require("node:crypto"),
+    "./legacyUltrasoundForm.json": { default: require("./legacyUltrasoundForm.json") },
     "drizzle-orm": { eq: (field: string, value: unknown) => ({ field, value }), and: (...conditions: Row[]) => conditions },
     "../db": { db: mockDb, schema: { formLanguageTranslations: { site_id: "site_id", translations_json: "translations_json", form_code: "form_code", language_code: "language_code" } } },
     "./formCatalog": { getAllFormMetadata, getFormJson, getLatestFormMetadata },
@@ -54,4 +55,26 @@ test("all twelve protocol payloads hash their exact translated JSON snapshot and
     assert.equal(translated.title.default, "Saved en 2"); assert.equal(translated.title.en, "Saved en 2");
     if (original!.choices) assert.equal(JSON.stringify(translated.choices.map((choice: any) => choice.value)), JSON.stringify(original!.choices.map((choice: any) => choice.value)), "translations preserve coded answers");
   }
+});
+
+
+test("legacy clients retain the full UF definition with a matching translated checksum", async () => {
+  const f = fixture();
+  const [legacy] = await f.api.getRequestedEffectiveFormsWithJson(["UF"], 2, false);
+  const [current] = await f.api.getRequestedEffectiveFormsWithJson(["UF"], 2, true);
+  assert.equal(legacy.checksum, createHash("sha256").update(JSON.stringify(legacy.json)).digest("hex"));
+  assert.notEqual(legacy.checksum, current.checksum);
+  const legacyMetadata = await f.api.getEffectiveFormMetadata("UF", 2, false);
+  assert.equal(legacy.title, legacyMetadata.title);
+  assert.equal(legacy.question_count, legacyMetadata.question_count);
+  assert.equal(legacy.question_count, 21);
+  assert.equal(legacy.title, legacy.json.title.default);
+  assert.equal(legacy.json.native_form_translations.hi[f.questions.get("UF")!].title, "Saved hi 1");
+  assert.equal(JSON.stringify(legacy.json).includes('"name":"uf_upload_only"'), false);
+  assert.equal(JSON.stringify(current.json).includes('"name":"uf_upload_only"'), true);
+  const manifest = await f.api.getEffectiveFormVersionManifest(2, false);
+  assert.equal(manifest.find((row: any) => row.form_code === "UF").checksum, legacy.checksum);
+  const [ordinaryOld] = await f.api.getRequestedEffectiveFormsWithJson(["PEF"], 2, false);
+  const [ordinaryNew] = await f.api.getRequestedEffectiveFormsWithJson(["PEF"], 2, true);
+  assert.equal(ordinaryOld.checksum, ordinaryNew.checksum);
 });

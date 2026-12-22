@@ -1,4 +1,5 @@
 import { ConditionRunner } from "survey-core";
+import { isUploadOnlyUuf, legacyUltrasoundDefinition } from "../lib/ultrasoundFormVariant";
 import { getPreparedFormJson } from "../lib/formCatalog";
 import { calculatePsfTrackingDisposition, getPsfAnswerConflict } from "../../../../shared/pregnancySurveillanceRules.cjs";
 // @ts-expect-error Shared pure JavaScript behavior is covered by HRF correction tests.
@@ -31,13 +32,13 @@ function children(q: Question): Question[] { return [...(q.pages || []), ...(q.e
 function flatten(q: Question): Question[] { return [q, ...children(q).flatMap(flatten)]; }
 function topLevel(q: Question): Question[] { return [...(q.pages || []), ...(q.elements || [])].flatMap((child: Question)=>[child,...topLevel(child)]); }
 function attachment(q: Question) { return q.type === "file" || /(?:image|ultrasound_reports|upload)/.test(q.renderAs || "") || /(?:_image|_attachment)$/.test(q.name || ""); }
-export function clinicalCorrectionLockedFields(code: string): string[] {
-  const definition = getClinicalCorrectionDefinition(code);
+export function clinicalCorrectionLockedFields(code: string, answers?: Answers): string[] {
+  const definition = getClinicalCorrectionDefinition(code, answers);
   return [...new Set([...sourceFields[code as Code], ...flatten(definition).filter(q => q.readOnly || q.type === "expression" || identity(q) || attachment(q)).map(q => q.name).filter(Boolean)])];
 }
-export function getClinicalCorrectionDefinition(code: string): Question {
+export function getClinicalCorrectionDefinition(code: string, answers?: Answers): Question {
   if (!(submittedClinicalCorrectionCodes as readonly string[]).includes(code)) throw new Error("A supported submitted questionnaire is required");
-  const definition = getPreparedFormJson(code);
+  const definition = code === "UF" && !isUploadOnlyUuf(answers) ? legacyUltrasoundDefinition : getPreparedFormJson(code);
   if (!definition) throw new Error(`${code} definition is unavailable`);
   const result = copy(definition);
   for (const q of flatten(result)) {
@@ -111,7 +112,7 @@ function check(q: Question, value: any, answers: Answers, row?: Answers) {
 export function validateClinicalCorrectionAnswers(code: string, definition: Question, before: Answers, submitted: Answers): Answers {
   if (!(submittedClinicalCorrectionCodes as readonly string[]).includes(code) || !submitted || typeof submitted !== "object" || Array.isArray(submitted)) throw new Error("Provide supported corrected form answers");
   if (JSON.stringify(submitted).length > 500000) throw new Error("The corrected form exceeds the permitted size");
-  const next = copy(submitted), locked = new Set(clinicalCorrectionLockedFields(code));
+  const next = copy(submitted), locked = new Set(clinicalCorrectionLockedFields(code, before));
   function walk(container: Question, old: Answers, current: Answers, oldVisible: boolean, newVisible: boolean, row?: Answers, oldRow?: Answers) {
     const entries = container.pages || container.elements || container.templateElements || [];
     const named = new Map<string,Question>(entries.filter((q:Question)=>q.name).map((q:Question)=>[q.name,q]));

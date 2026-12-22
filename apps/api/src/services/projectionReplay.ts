@@ -128,6 +128,7 @@ async function pregnancyCorrectionPatch(pregnancy: PregnancyRow, events: DomainE
       const acceptedTime = scanAcceptedAt(source);
       if ((source.response_status ?? "primary") !== "primary" || !Number.isFinite(acceptedTime) || acceptedTime <= eddCorrectionTime) continue;
       const answers = await getEffectiveFormAnswers(source);
+      if (Object.prototype.hasOwnProperty.call(answers, "uf_ultrasound_reports")) continue;
       const explicit = answers.uf_pregnancy_id;
       if (explicit && explicit !== pregnancy.pregnancy_id) continue;
       let matches = source.subject_type === "pregnancy" && source.subject_id === pregnancy.pregnancy_id;

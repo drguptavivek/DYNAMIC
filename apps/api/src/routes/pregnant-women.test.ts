@@ -67,11 +67,12 @@ async function list(query: Record<string, string>, includePii = true) {
   return { queries, paging, body };
 }
 
-test("pregnant registry includes active and enrolled pregnancies with area scope and pagination", async () => {
+test("pregnant registry requires completed PEF enrollment for rows and count with area scope and pagination", async () => {
   const result = await list({ page: "2", per_page: "2" });
   assert.equal(result.queries.length, 2);
   for (const query of result.queries) {
     assert.match(query.sql, /"pregnancy_status" in \(\$1, \$2\)/);
+    assert.match(query.sql, /"enrollment_date" is not null/);
     assert.deepEqual(query.params, ["active", "enrolled", 2]);
     assert.match(query.sql, /"site_id" = \$3/);
   }
@@ -84,6 +85,7 @@ test("trimmed case-insensitive search covers household ID, woman ID and name in 
   const searched = result.queries.filter((query) => query.sql.includes("ilike"));
   assert.equal(searched.length, 2);
   for (const query of searched) {
+    assert.match(query.sql, /"enrollment_date" is not null/);
     assert.match(query.sql, /"woman_id" ilike/);
     assert.match(query.sql, /"household_id" ilike/);
     assert.match(query.sql, /"name" ilike/);
@@ -95,6 +97,7 @@ test("whitespace-only search uses the unfiltered list and keeps PII redaction", 
   const result = await list({ search: "   " }, false);
   assert.equal(result.queries.length, 2);
   assert.ok(result.queries.every((query) => !query.sql.includes("ilike")));
+  assert.ok(result.queries.every((query) => query.sql.includes('"enrollment_date" is not null')));
   assert.equal(result.body.data[0].member_name, null);
   assert.equal(result.body.data[0].date_of_birth, null);
   assert.equal(result.body.data[0].household_id, "2-11-0010-01");

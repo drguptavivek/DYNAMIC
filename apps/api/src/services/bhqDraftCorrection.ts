@@ -84,7 +84,7 @@ export async function listBhqDraftCorrections(actorId:string,query:Record<string
   }));
 }
 export async function getBhqDraftCorrectionContext(draftId:string,actorId:string) {
-  return withDraft(draftId,actorId,async draft=>({draft_id:draft.draft_id,household_id:draft.household_id,form_code:draft.form_code,subject_type:draft.subject_type,subject_id:draft.subject_id,locale:draftLocale(draft.form_code,draft.json_payload as Answers,draft.completion_state as Answers),language_options:draftLanguageOptions,form_version:draft.form_version,definition:formDraftDefinition(draft.form_code),answers:draft.json_payload,locked_fields:formDraftLockedFields(draft.form_code),conflicts:(draft.completion_state as Answers)?.bhq_admin_conflicts||[]}));
+  return withDraft(draftId,actorId,async draft=>({draft_id:draft.draft_id,household_id:draft.household_id,form_code:draft.form_code,subject_type:draft.subject_type,subject_id:draft.subject_id,locale:draftLocale(draft.form_code,draft.json_payload as Answers,draft.completion_state as Answers),language_options:draftLanguageOptions,form_version:draft.form_version,definition:formDraftDefinition(draft.form_code,draft.json_payload as Answers),answers:draft.json_payload,locked_fields:formDraftLockedFields(draft.form_code,formDraftDefinition(draft.form_code,draft.json_payload as Answers)),conflicts:(draft.completion_state as Answers)?.bhq_admin_conflicts||[]}));
 }
 function plan(draft:Draft,snapshot:unknown,input:ReturnType<typeof parse>) {
   if(input.draft_id!==draft.draft_id) throw new BhqFormCorrectionError(409,"STALE_DRAFT","The draft changed. Reload before correcting");
@@ -97,7 +97,7 @@ function plan(draft:Draft,snapshot:unknown,input:ReturnType<typeof parse>) {
   const warnings=changes.length||localeChanged ? [] : ["No answers have changed."];
   const preview_token=createHash("sha256").update(JSON.stringify({snapshot,answers,locale,reason:input.reason})).digest("hex");
   const fields=new Map<string,any>();
-  const collect=(node:any)=>{if(node.name)fields.set(node.name,node);for(const key of ["pages","elements","templateElements","items"])for(const child of node[key]||[])collect(child);};collect(formDraftDefinition(draft.form_code));
+  const collect=(node:any)=>{if(node.name)fields.set(node.name,node);for(const key of ["pages","elements","templateElements","items"])for(const child of node[key]||[])collect(child);};collect(formDraftDefinition(draft.form_code,draft.json_payload as Answers));
   const label=(path:(string|number)[])=>{
     const name=String(path[path.length-1]),field=fields.get(name),title=typeof field?.title==="string"?field.title:field?.title?.default;
     const member=path[0]==="hhq_household_members" && typeof path[1]==="number" ? answers.hhq_household_members?.[path[1]] : null;

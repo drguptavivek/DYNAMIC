@@ -4,6 +4,7 @@
  * interviewer sees on screen is renamed.
  */
 const FORM_DISPLAY_CODES = {
+  UF: "UUF", // Stable internal task/draft identity; upload-only display name.
   HHQ: "BHQ", // Baseline Household Questionnaire
   WQ: "BWQ", // Baseline Woman's Questionnaire
 };

@@ -188,8 +188,19 @@ Certain events end active tracks and cancel future uncompleted tasks:
 
 ## PSF answer conflicts and tracking stops
 
+- PSF surveillance is limited to ages 18-44 inclusive. A known age above 44 must not create or resume PSF through BWQ, HRF, pregnancy-pathway restoration, replay or admin corrections. This restriction applies only to PSF; it does not reduce BWQ eligibility or stop PEF/PFF pregnancy care. Keep completed PSF evidence and other household members' work.
+
 - PSF Q12 `Yes` conflicts with Q13 `Has had hysterectomy` (993) or `In menopause` (994). Show the form-localized conflict popup, focus Q12, and block forward navigation, preview and final submission until the interviewer corrects either answer. Never silently change either answer. Submission storage and server promotion enforce the same shared rule.
 - Derive PSF stopping decisions from its recorded answers rather than trusting the client-calculated tracking flag. A stopped PSF closes only the individual woman's unfinished pregnancy-tracking tasks, including in-progress tasks and tasks with saved drafts. Apply the provisional stop immediately offline and the authoritative stop during accepted sync.
 - Remove saved drafts linked to those cancelled tasks, including backed-up drafts; stale device uploads must not restore them. Do not remove completed forms, other women's tasks/drafts, household tasks or independent child follow-up. Keep the submitted PSF as the evidence for the stop and its recorded reason.
 
 - PSF Q9 Widowed, Divorced, Separated and Deserted each show a tracking-stop popup when selected and a persistent red, read-only reminder beneath the choices to correct a discrepant marital status through HRF. Restored/read-only answers retain the reminder without reopening a selection popup; the note itself never changes BHQ, BWQ or HRF answers.
+
+
+## UUF contextual upload opportunity
+
+UF remains the internal form/attachment code for the upload-only UUF. PEF enrollment and later events no longer generate UF tasks; correction/replay paths must not restore them. Retire unused historical UF work without deleting completed evidence or saved draft answers. Existing started UF work and exact active drafts remain resumable as in-progress legacy tasks, including after a fresh device restores its backed-up draft. This transition exception never generates a new UF task. PFF and all other clinical schedules retain their existing anchors and modes.
+
+The Pregnant Women button creates a valid taskless UUF opportunity only for the worker's own completed PEF in a currently assigned active pregnancy without existing accepted ultrasound images. Server draft, multipart upload and final-response validation enforce the same identity/ownership/scope. Preserve partial-upload/idempotent retries, and serialize final UUF admission per pregnancy. Legacy queued evidence may retain an existing, correctly bound UF task provenance; it must never complete an unrelated task or invent a new UF task.
+
+Manual Sync sends parent responses before contextual UUF attachments and defers UUF draft backup until the parent PEF is accepted. A failed parent push preserves local UUF answers/images for retry; it does not bypass server admission checks.

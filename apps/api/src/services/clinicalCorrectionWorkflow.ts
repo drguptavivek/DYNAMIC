@@ -1,3 +1,4 @@
+import { permitsPsfAge } from "./psfAgeEligibility";
 import { generatePregnancySurveillanceTaskDescriptors, promoteFormSubmission } from "@dynamic/event-core";
 import { buildDetectedPregnancyId } from "@dynamic/shared-domain";
 import { planHrfCorrectionWorkflow } from "./hrfCorrectionWorkflow";
@@ -40,8 +41,8 @@ export function planClinicalCorrectionWorkflow(input: ClinicalWorkflowInput): Cl
   }
   const { source, before, after, household, member } = input;
   const changes = Object.keys({ ...before, ...after }).filter(key => !same(before[key], after[key]));
-  const fields: Record<string, string[]> = { WQ: ["wq_interview_date", "wq_pregnant"], PEF: ["pef_enrollment_date", "pef_on_spot_upt_result", "pef_any_time_during_pregnancy_ultrasound"], PFF: ["pff_visit_date", "pff_pregnancy_status", "pff_vital_migration_status_woman"] };
-  if (source.form_code === "WQ" && !changes.includes("wq_interview_date")) return result;
+  const fields: Record<string, string[]> = { WQ: ["wq_interview_date", "wq_pregnant", "wq_age_last_birthday"], PEF: ["pef_enrollment_date", "pef_on_spot_upt_result", "pef_any_time_during_pregnancy_ultrasound"], PFF: ["pff_visit_date", "pff_pregnancy_status", "pff_vital_migration_status_woman"] };
+  if (source.form_code === "WQ" && !changes.some(key => ["wq_interview_date", "wq_age_last_birthday"].includes(key))) return result;
   result.handledFields = changes.filter(key => (fields[source.form_code] || []).includes(key));
   if (!result.handledFields.length) return result;
   const womanId = input.woman?.woman_id || member.household_member_id;
@@ -164,9 +165,13 @@ export function planClinicalCorrectionWorkflow(input: ClinicalWorkflowInput): Cl
 }
 
 function reconcileClinicalTasks(result: ClinicalWorkflowPlan, input: ClinicalWorkflowInput, managed: Row[], desired: TaskDescriptor[], normalRestores: Set<string>) {
+  desired = desired.filter(task => task.task_type !== "UF");
   const ownResponses = (input.effectiveResponses || input.responses).filter(primary);
   const warn = (message: string) => { if (!result.warnings.includes(message)) result.warnings.push(message); };
   const uniqueManaged = [...new Map(managed.map(task => [task.task_id, task])).values()];
+  const womanId = input.woman?.woman_id || input.member.household_member_id;
+  const wq = input.source.form_code === "WQ" ? input.after : (input.effectiveResponses || input.responses).filter(row => row.form_code === "WQ" && row.subject_id === womanId && primary(row)).sort((a,b) => submitted(b) - submitted(a))[0]?.answers_json;
+  if (!permitsPsfAge(input.member.reported_age_years, wq?.wq_age_last_birthday)) desired = desired.filter(task => form(task) !== "PSF");
   const desiredByKey = new Map(desired.map(task => [task.task_key, task]));
   const allowedRestore = (task: Row) => task.closed_reason === correctionClosure || normalRestores.has(task.closed_reason);
   const fixedOccurrences = new Set(uniqueManaged.filter(task => protectedTask(task, ownResponses) || !open.has(task.status || "planned") && !allowedRestore(task)).map(occurrence));

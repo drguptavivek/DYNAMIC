@@ -1,3 +1,7 @@
+import { ownedEnrolledPefs, buildPregnantWomen, assertContextualUufAllowed, assertUploadedUufReferences } from "../services/contextualUuf";
+import { pefContextSourceSql, buildPefUltrasoundContext } from "../services/pffUltrasoundContext";
+import { resumableLegacyUufDraftCondition, unusedLegacyUufCondition } from "../services/legacyUufRetirement";
+import { DashboardImageError, readDashboardAttachmentImage } from "../lib/dashboardAttachmentImage";
 import { Router, Request, Response } from "express";
 import { eq, and, gt, inArray, count, lte, or, sql } from "drizzle-orm";
 import { createHash, randomUUID } from "node:crypto";
@@ -29,6 +33,7 @@ const attachmentUpload = multer({
     callback(null, file.mimetype.startsWith("image/"));
   },
 });
+const UF_ULTRASOUND_REPORTS_FIELD = "uf_ultrasound_reports";
 const PEF_ULTRASOUND_REPORTS_FIELD = "pef_ultrasound_reports";
 const PEF_ANC_CARD_IMAGE_FIELD = "pef_anc_card_image";
 const PFF_FIRST_ULTRASOUND_IMAGE_FIELD = "pff_first_ultrasound_report_image";
@@ -457,16 +462,21 @@ router.post(
           };
           if (draft.task_id) {
             const [task] = await db
-              .select({ site_id: schema.followUpTasks.site_id, locality_code: schema.followUpTasks.locality_code, household_id: schema.followUpTasks.household_id })
+              .select({ site_id: schema.followUpTasks.site_id, locality_code: schema.followUpTasks.locality_code, household_id: schema.followUpTasks.household_id, task_type:schema.followUpTasks.task_type,subject_id:schema.followUpTasks.subject_id })
               .from(schema.followUpTasks)
               .where(eq(schema.followUpTasks.task_id, String(draft.task_id)))
               .limit(1);
+            if (String(draft.form_code).toUpperCase() === "UF" && (!task || task.task_type !== "UF" || task.subject_id !== draft.subject_id || (draft.household_id && task.household_id !== draft.household_id))) throw new Error("UUF draft task identity mismatch");
             if (task) {
               // Task scope is authoritative. A task draft can be saved before
               // the form payload contains household_id, and the same
               // household may legitimately be assigned to multiple users.
               scopeSource = { ...scopeSource, ...task };
             }
+          }
+          if (String(draft.form_code).toUpperCase() === "UF") {
+            if (draft.subject_type !== "pregnancy" || !draft.subject_id || (draft.json_payload?.uf_pregnancy_id && draft.json_payload.uf_pregnancy_id !== draft.subject_id)) throw new Error("UUF draft pregnancy identity mismatch");
+            await assertContextualUufAllowed(req.user!, draft.subject_id, scopeSource.household_id, undefined, draft.submitted_form_response_id);
           }
           const scope = resolveRecordScope(scopeSource);
           if (!(await canAccessLocation(req.user!, scope.site_id, scope.locality_code, scope.household_id))) {
@@ -853,6 +863,12 @@ router.get(
     }
     await appendAreaScopeCondition(req.user!, schema.followUpTasks, tasksConditions);
 
+    // Keep backed-up legacy drafts resumable even on a freshly registered device.
+    await db.update(schema.followUpTasks).set({ status: "in_progress", updated_at: syncCursorDate })
+      .where(and(...tasksConditions.slice(2), resumableLegacyUufDraftCondition()));
+    // Retire unused scheduled opportunities; started work and its answers stay accessible.
+    await db.update(schema.followUpTasks).set({ status: "cancelled", closed_reason: "uuf_contextual_entry", closed_at: syncCursorDate, updated_at: syncCursorDate })
+      .where(and(...tasksConditions.slice(2), unusedLegacyUufCondition()));
     const tasksData = await db
       .select()
       .from(schema.followUpTasks)
@@ -907,10 +923,21 @@ router.get(
       .limit(pageSize)
       .offset(offset);
 
-    const formVersions = await getEffectiveFormVersionManifest(req.user?.site_id ?? undefined);
+    // Review-only updates refresh independently from questionnaire timestamps.
+    const pefConditions:any[]=[lte(schema.formResponses.created_at,syncCursorDate),
+      or(sql`${schema.formResponses.synced_at} is null`,lte(schema.formResponses.synced_at,syncCursorDate)),
+      ...buildLocationConditions(schema.formResponses,siteId,localityCodes)];
+    await appendAreaScopeCondition(req.user!,schema.formResponses,pefConditions);
+    const pefContextRows=(await db.execute(pefContextSourceSql(pefConditions,pageSize,offset))).rows;
+    const pefUltrasoundContext=await buildPefUltrasoundContext(pefContextRows);
+    const pregnantRows = await ownedEnrolledPefs(req.user!,pageSize,offset);
+    const pregnantWomen = await buildPregnantWomen(pregnantRows);
+    const formVersions = await getEffectiveFormVersionManifest(req.user?.site_id ?? undefined, req.get("X-Dynamic-UUF") === "1");
 
     // Determine if there are more pages
     const hasMore =
+      pregnantRows.length >= pageSize ||
+      pefContextRows.length >= pageSize ||
       hasMoreHouseholds ||
       (includeMembers && householdMembers.length >= pageSize) ||
       eligibleWomenData.length >= pageSize ||
@@ -934,6 +961,8 @@ router.get(
       : null;
 
     sendSuccess(res, {
+      pregnant_women: pregnantWomen,
+      pef_ultrasound_context: pefUltrasoundContext,
       assigned_household_ids: assignedHouseholdIds,
       clock: buildSyncClockMetadata(typeof clientTimeUtc === "string" ? clientTimeUtc : undefined),
       sync_cursor: syncCursor,
@@ -1006,6 +1035,25 @@ router.post(
   },
 );
 
+router.get('/pef-ultrasound-images/:id',requireAuth,requireDataAccess('can_access_raw_crfs'),async(req,res)=>{
+ try {
+  const [device]=await db.select().from(schema.devices).where(eq(schema.devices.device_id,String(req.query.device_id||''))).limit(1);
+  if(rejectUnauthorizedDevice(res,device)) return;
+  if(device.user_id!==req.user!.sub) return sendError(res,403,'DEVICE_USER_MISMATCH','Device is not registered to this user');
+  const [attachment]=await db.select().from(schema.formAttachments).where(eq(schema.formAttachments.attachment_id,String(req.params.id))).limit(1);
+  if(!attachment) return sendError(res,404,'IMAGE_NOT_FOUND','Image not found');
+  const conditions:any[]=[eq(schema.formResponses.form_response_id,attachment.form_response_id)];
+  await appendAreaScopeCondition(req.user!,schema.formResponses,conditions);
+  const context=await buildPefUltrasoundContext((await db.execute(pefContextSourceSql(conditions,1,0))).rows);
+  if(!context.some(row=>row.images.some(image=>image.attachment_id===attachment.attachment_id))) return sendError(res,404,'IMAGE_NOT_FOUND','Image not found');
+  const image=await readDashboardAttachmentImage(attachment.relative_path,attachment.mime_type);
+  res.setHeader('Cache-Control','private, no-store');res.setHeader('Content-Type',image.mime);res.setHeader('X-Content-Type-Options','nosniff');res.send(image.bytes);
+ } catch(error) {
+  if(error instanceof DashboardImageError) return sendError(res,error.status,error.code,'Image unavailable');
+  console.error('PEF image read failed',error);sendError(res,500,'IMAGE_READ_ERROR','Image unavailable');
+ }
+});
+
 /**
  * POST /api/v1/sync/attachments
  * Persist one offline form image before its owning response is pushed.
@@ -1030,12 +1078,14 @@ router.post(
       const sequence = Number.parseInt(String(req.body?.report_sequence || ""), 10);
       const imageSequence = Number.parseInt(String(req.body?.image_sequence || "1"), 10);
       const isUltrasound = [
+        UF_ULTRASOUND_REPORTS_FIELD,
         PEF_ULTRASOUND_REPORTS_FIELD,
         PFF_FIRST_ULTRASOUND_IMAGE_FIELD,
         PFF_ADDITIONAL_ULTRASOUND_REPORTS_FIELD,
       ].includes(questionName);
       const isAncCard = [PEF_ANC_CARD_IMAGE_FIELD, PFF_ANC_CARD_IMAGE_FIELD].includes(questionName);
       const validFormQuestion =
+        (formCode === "UF" && questionName === UF_ULTRASOUND_REPORTS_FIELD) ||
         (formCode === "PEF" && [PEF_ULTRASOUND_REPORTS_FIELD, PEF_ANC_CARD_IMAGE_FIELD].includes(questionName)) ||
         (formCode === "PFF" && [
           PFF_FIRST_ULTRASOUND_IMAGE_FIELD,
@@ -1101,6 +1151,19 @@ router.post(
         return sendError(res, 400, "INVALID_ATTACHMENT_SUBJECT", "Woman does not belong to this household");
       }
 
+      if (formCode === "UF") {
+        const legacyId=String(req.body.task_id || ""), legacyKey=String(req.body.task_key || "");
+        let legacyTask:typeof schema.followUpTasks.$inferSelect | undefined;
+        if (legacyId || legacyKey) {
+          [legacyTask]=await db.select().from(schema.followUpTasks).where(legacyId ? eq(schema.followUpTasks.task_id,legacyId) : eq(schema.followUpTasks.task_key,legacyKey)).limit(1);
+          if (!legacyTask || legacyTask.task_type!=="UF" || legacyTask.household_id!==householdId || legacyTask.site_id!==scope.site_id || legacyTask.locality_code!==scope.locality_code || (legacyTask.woman_id && legacyTask.woman_id!==womanId) || (legacyKey && legacyTask.task_key!==legacyKey)) throw new Error("Legacy UUF upload task identity mismatch");
+          const [knownResponse]=await db.select().from(schema.formResponses).where(eq(schema.formResponses.form_response_id,responseId)).limit(1);
+          if (knownResponse && (knownResponse.task_id!==legacyTask.task_id || knownResponse.submitted_by_user_id!==req.user!.sub)) throw new Error("Legacy UUF response provenance mismatch");
+        }
+        const uploadPregnancyId=String(req.body.pregnancy_id || legacyTask?.pregnancy_id || legacyTask?.subject_id || "");
+        if (!uploadPregnancyId || (legacyTask && uploadPregnancyId!==(legacyTask.pregnancy_id || legacyTask.subject_id))) throw new Error("UUF upload pregnancy identity mismatch");
+        await assertContextualUufAllowed(req.user!,uploadPregnancyId,householdId,womanId,responseId,!!legacyTask);
+      }
       const sha256 = createHash("sha256").update(req.file.buffer).digest("hex");
       const [existingById] = await db.select().from(schema.formAttachments)
         .where(eq(schema.formAttachments.attachment_id, attachmentId)).limit(1);
@@ -1474,7 +1537,7 @@ router.post(
                   household_id: householdId,
                   subject_id: subjectId,
                 };
-              } else if (canonicalTask && TERMINAL_TASK_STATUSES.has(taskStatus)) {
+              } else if (canonicalTask && TERMINAL_TASK_STATUSES.has(taskStatus) && !(formCode === "UF" && canonicalTask.closed_reason === "uuf_contextual_entry")) {
                 responseClassification = {
                   id,
                   status: "invalid_rejected",
@@ -1514,6 +1577,16 @@ router.post(
                 };
               }
 
+              if (formCode === "UF" && (task_id || task_key)) {
+                if (!canonicalTask || canonicalTask.task_type !== "UF" || canonicalTask.household_id !== householdId || canonicalTask.subject_id !== subjectId || canonicalTask.site_id !== scope.site_id || canonicalTask.locality_code !== scope.locality_code) throw new Error("UUF task identity mismatch");
+              }
+              if (formCode === "UF" && !responseClassification && !canonicalTask) {
+                if (data.subject_type !== "pregnancy" || !subjectId || (answers_json?.uf_pregnancy_id && answers_json.uf_pregnancy_id !== subjectId)) throw new Error("UUF pregnancy identity mismatch");
+                await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`contextual-uuf|${subjectId}`},0))`);
+                const context=await assertContextualUufAllowed(req.user!, answers_json?.uf_pregnancy_id || subjectId, householdId || "", undefined, id);
+                const uploaded=await tx.select().from(schema.formAttachments).where(eq(schema.formAttachments.form_response_id,id));
+                assertUploadedUufReferences(answers_json,uploaded,{responseId:id,householdId:householdId || "",womanId:context.context_woman_id,userId:req.user!.sub});
+              }
               await tx.insert(schema.formResponses).values({
                 form_response_id: id,
                 response_id: id,

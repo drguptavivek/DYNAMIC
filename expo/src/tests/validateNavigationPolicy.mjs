@@ -15,6 +15,7 @@ assert.equal(
 
 const navRouteIds = SHELL_NAV_ITEMS.map((item) => item.id);
 assert.deepEqual(navRouteIds, [
+  "pregnantWomen",
   "worklist",
   "sync",
   "draftPendingForms",
@@ -53,3 +54,6 @@ assert.throws(
 );
 
 console.log("Validated field app navigation policy.");
+
+assert.equal(FIELD_APP_ROUTES.pregnantWomen, "/pregnant-women");
+assert.equal(SHELL_NAV_ITEMS.find(item => item.id === "pregnantWomen").label, "Pregnant Women");

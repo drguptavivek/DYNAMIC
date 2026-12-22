@@ -1,3 +1,4 @@
+import { permitsPsfAge } from "./psfAgeEligibility";
 import { generatePregnancySurveillanceTaskDescriptors, pregnancyDetected } from "@dynamic/event-core";
 import { buildDetectedPregnancyId } from "@dynamic/shared-domain";
 import type { TaskDescriptor } from "@dynamic/shared-workflow";
@@ -78,6 +79,7 @@ export function planPsfUfCorrectionWorkflow(input: ClinicalWorkflowInput): Clini
   }
   const restorable = (task: Row) => task.closed_reason === "clinical_form_correction" || priorTracking.disposition === "stopped" && String(task.closed_reason).startsWith("psf_tracking_stopped:") || wasPositive && task.closed_reason === "pregnancy_detected";
   const occurrence = (task: Row) => `${code(task)}|${task.protocol_visit_label || task.task_key}`;
+  if (!permitsPsfAge(member.reported_age_years, responses.filter(row => code(row) === "WQ").sort((a,b) => time(b) - time(a))[0]?.answers_json?.wq_age_last_birthday)) desired = desired.filter(task => code(task) !== "PSF");
   const fixed = new Set(managed.filter(task => protectedTask(task) || !open.has(task.status) && !restorable(task)).map(occurrence));
   const required = new Set(desired.filter(task => !fixed.has(occurrence(task))).map(task => task.task_key));
   for (const descriptor of new Map(desired.map(task => [task.task_key, task])).values()) {

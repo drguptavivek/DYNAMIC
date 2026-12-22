@@ -1912,12 +1912,43 @@ assert.equal(isVisible(model, "wq_02_reproduction_some_women_undergo_an_operatio
 model.setValue("wq_02_reproduction_check_32_if_not_pregnant_or_unsure", 1);
 assert.equal(isVisible(model, "wq_02_reproduction_some_women_undergo_an_operation_to_remove"), true);
 
+model.setValue(WQ_AGE_FIELD, 30);
 model.setValue("wq_pregnancy_tracking_eligible", 2);
 assert.equal(model.getPageByName("page_03_other_health_issues").isVisible, true, "Tracking ineligibility must not hide health questions");
-assert.equal(model.getPageByName("page_04_husband_background_woman_work").isVisible, true, "Tracking ineligibility must not hide husband/background questions");
+assert.equal(model.getPageByName("page_04_husband_background_woman_work").isVisible, false, "Husband/background section stays hidden at every site");
 model.setValue("wq_pregnancy_tracking_eligible", 1);
 assert.equal(model.getPageByName("page_03_other_health_issues").isVisible, true);
-assert.equal(model.getPageByName("page_04_husband_background_woman_work").isVisible, true);
+assert.equal(model.getPageByName("page_04_husband_background_woman_work").isVisible, false);
+
+// Boundary ages apply even when current pregnancy continues the interview.
+for (const age of [undefined, 17, 18, 44, 45, "18", "44"]) {
+  model.setValue(WQ_AGE_FIELD, age);
+  assert.equal(model.getPageByName("page_03_other_health_issues").isVisible,
+    age !== undefined && Number(age) >= 18 && Number(age) <= 44, `Health section age ${age}`);
+  assert.equal(model.getPageByName("page_04_husband_background_woman_work").isVisible, false);
+}
+model.setValue(WQ_AGE_FIELD, 30);
+
+// A pre-update cached draft keeps saved hidden answers and applies the new gates.
+const cachedWq = structuredClone(wq);
+for (const page of cachedWq.pages) {
+  if (page.name === "page_03_other_health_issues" || page.name === "page_04_husband_background_woman_work") {
+    delete page.visibleIf;
+  }
+}
+for (const site of [1, 2, 3, 4]) {
+  const restored = createSurveyModel(prepareQuestionnaireSurveyJson(cachedWq));
+  const savedHealth = "wq_03_other_health_issues_do_you_currently_have_diabetes";
+  const savedHusband = wqSection4.elements.find((element) => element.type !== "html").name;
+  restored.data = { site_id: site, [WQ_AGE_FIELD]: 45, [savedHealth]: 1, [savedHusband]: 1 };
+  assert.equal(restored.getPageByName("page_03_other_health_issues").isVisible, false);
+  assert.equal(restored.getPageByName("page_04_husband_background_woman_work").isVisible, false);
+  assert.equal(restored.getValue(savedHealth), 1);
+  assert.equal(restored.getValue(savedHusband), 1);
+  assert.equal(restored.visiblePages.some((page) => page.name === "page_04_husband_background_woman_work"), false);
+  restored.setValue(WQ_AGE_FIELD, 18);
+  assert.equal(restored.getPageByName("page_03_other_health_issues").isVisible, true);
+}
 
 const q38Question = question(model, "wq_pregnancy_tracking_eligible");
 assert.equal(q38Question.readOnly, true);

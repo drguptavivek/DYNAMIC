@@ -14,7 +14,7 @@ const originTask = code => ({ id: `task-${code}`, task_key: `${hh}|${code}|visit
   status: "completed", lifecycle_status: "completed", birth_date: "2026-11-01", protocol_visit_label: code === "BAF" ? "BAF-birth-1" : "visit" });
 const payloads = {
   WQ: { wq_pregnant: 1, wq_interview_date: "2026-12-03" }, HRF: {},
-  PEF: { pef_enrollment_date: "2026-12-03", pef_on_spot_upt_result: 1, pef_any_time_during_pregnancy_ultrasound: 2 }, UF: {},
+  PEF: { pef_enrollment_date: "2026-12-03", pef_on_spot_upt_result: 1, pef_any_time_during_pregnancy_ultrasound: 2 }, UF: { uf_upload_only: true, uf_ultrasound_reports: { report_count: 1, reports: [{ report_id: "uf-report", ultrasound_date: "2026-12-03", images: [{ attachment_id: "uf-image", local_uri: "file:///documents/pef-ultrasound-reports/uf-image.jpg", original_name: "uf-image.jpg", mime_type: "image/jpeg", file_size: 100 }] }] } },
   PFF: { pff_visit_date: "2026-12-03", pff_pregnancy_status: 1, pff_vital_migration_status_woman: 1 },
   POF: { pof_delivery_date: "2026-11-01", pof_number_live_born_infants_fill_one_birth_assessment: 1 },
   BAF: { baf_birth_date: "2026-11-01", baf_vital_status_infant_birth: 1, baf_child_vital_status: 1 },
@@ -101,8 +101,8 @@ for (const code of POST_SUBMIT_FORM_CODES) {
   await assert.rejects(() => fx.repo.save({ ...input(fx, { ...fx.response.answers_json, wq_pregnant: 2 }), previewToken: preview.previewToken }));
 }
 {
-  const fx = fixture("UF"); const preview = await fx.repo.preview(input(fx, { note: "fixed" }));
-  fx.setClock(initialNow + 600000); await assert.rejects(() => fx.repo.save({ ...input(fx, { note: "fixed" }), previewToken: preview.previewToken }), /ended/);
+  const fx = fixture("UF"); const preview = await fx.repo.preview(input(fx, { ...fx.response.answers_json, note: "fixed" }));
+  fx.setClock(initialNow + 600000); await assert.rejects(() => fx.repo.save({ ...input(fx, { ...fx.response.answers_json, note: "fixed" }), previewToken: preview.previewToken }), /ended/);
   await assert.rejects(() => fx.repo.preview({ ...input(fx, {}), userId: "other" }), /own/);
 }
 {

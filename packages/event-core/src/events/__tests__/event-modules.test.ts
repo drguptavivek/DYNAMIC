@@ -105,7 +105,7 @@ describe("field event modules", () => {
       usg_available: true,
     });
     expect(promotion?.task_descriptors.some((task) => task.task_type === "PFF")).toBe(true);
-    expect(promotion?.task_descriptors.some((task) => task.task_type === "UF")).toBe(true);
+    expect(promotion?.task_descriptors.some((task) => task.task_type === "UF")).toBe(false);
   });
 
   it("does not promote a negative PEF on-spot UPT as pregnancy enrollment", () => {
@@ -157,7 +157,7 @@ describe("field event modules", () => {
       usg_available: true,
     });
     expect(tasks.some((task) => task.task_type === "PFF")).toBe(true);
-    expect(tasks.some((task) => task.task_type === "UF")).toBe(true);
+    expect(tasks.some((task) => task.task_type === "UF")).toBe(false);
     expect(tasks.every((task) => task.source_event_id === "evt-pef-1")).toBe(true);
   });
 

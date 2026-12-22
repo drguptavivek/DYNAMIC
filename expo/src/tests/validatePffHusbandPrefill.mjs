@@ -46,7 +46,7 @@ assert.equal(buildPrefillForTask(task, household, member).prefill.pff_husband_na
 assert.equal(built.prefill.pff_current_address, household.address);
 assert.equal(built.prefill.pff_visit_date, "2026-12-11");
 assert.equal(built.prefill.pff_last_contact_date, "2026-12-05");
-assert.equal(built.prefill.pff_ultrasound_form_already_been_filled, 1);
+assert.equal(built.prefill.pff_ultrasound_form_already_been_filled, 2);
 assert.equal(built.prefill.pff_height_cm_automatically_filled_woman_s_questionnaire, "165");
 assert.equal(mergePrefillIntoBlankValues({ pff_husband_name: "Draft husband", pff_visit_date: "2026-12-07" }, built.prefill).pff_husband_name,
  "Draft husband", "Keep a nonblank draft answer");

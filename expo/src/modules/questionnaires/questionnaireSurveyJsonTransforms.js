@@ -1028,13 +1028,29 @@ function applyWqPregnantInterviewContinuation(surveyJson) {
       ...page,
       // Current pregnancy still requires the interview, independently of PSF eligibility.
       visibleIf: followupPages.has(page.name)
-        ? page.visibleIf.replace("{wq_pregnancy_tracking_eligible} = 1",
+        ? (page.visibleIf || "").replace("{wq_pregnancy_tracking_eligible} = 1",
           "({wq_pregnancy_tracking_eligible} = 1 or {wq_pregnancy_tracking_eligible} = 2 or {wq_pregnant} = 1)")
         : page.visibleIf,
       elements: page.elements.map((element) => element.name === "wq_pregnancy_tracking_eligible"
         ? { ...element, renderAs: "radio" }
         : element),
     })),
+  };
+}
+
+function applyWqSectionAvailability(surveyJson) {
+  const ageGuard = "{wq_age_last_birthday} notempty and {wq_age_last_birthday} >= 18 and {wq_age_last_birthday} <= 44";
+  return {
+    ...surveyJson,
+    pages: surveyJson.pages.map((page) => {
+      if (page.name === WQ_HUSBAND_BACKGROUND_PAGE_NAME) {
+        return { ...page, visibleIf: "false" };
+      }
+      if (page.name === WQ_HEALTH_PAGE_NAME && !(page.visibleIf || "").includes(ageGuard)) {
+        return { ...page, visibleIf: page.visibleIf ? `(${page.visibleIf}) and (${ageGuard})` : ageGuard };
+      }
+      return page;
+    }),
   };
 }
 
@@ -1586,37 +1602,19 @@ export function prepareQuestionnaireSurveyJson(form) {
     }));
   }
   if (String(form?.form_code || "").toUpperCase() === "UF") {
-    const measurementNames = new Set([
-      "uf_measurement_crown_rump_length_mm", "uf_measurement_bi_parietal_diameter_mm",
-      "uf_measurement_nuchal_translucency_mm",
-    ]);
-    const precisionRegex = "^[+-]?(?:\\d+(?:\\.\\d{1,2})?|\\.\\d{1,2})$";
-    const precisionText = "Enter a number with up to 2 decimal places (for example 16, 16.5 or 16.25).";
-    const abdomenContinuation = surveyJson.pages.flatMap(page => page.elements || [])
-      .find(element => element.name === "uf_organ_status_abdomen_2");
-    // The PDF's Q18 choice 3 continued onto its next page, not a new question.
-    // Repair older synced definitions as well as the bundled definition.
-    surveyJson.pages = surveyJson.pages.map(page => ({ ...page,
-      elements: (page.elements || [])
-        .filter(element => !["uf_upload_photo_pdf_usg_report_ancy", "uf_organ_status_abdomen_2"].includes(element.name))
-        .map(element => {
-          if (measurementNames.has(element.name)) {
-            // Retain decimal entry text so typing a dot or trailing zero does not
-            // coerce it away before precision validation, including saved drafts.
-            const validators = [...(element.validators || [])];
-            if (!validators.some(validator => validator.type === "regex" && validator.regex === precisionRegex)) {
-              validators.push({ type: "regex", regex: precisionRegex, text: { default: precisionText } });
-            }
-            return { ...element, inputType: "text", renderAs: "numeric_textbox", validators };
-          }
-          if (element.name !== "uf_organ_status_abdomen" || !abdomenContinuation) return element;
-          const choices = [...(element.choices || [])];
-          for (const choice of abdomenContinuation.choices || []) {
-            if (!choices.some(existing => String(existing.value) === String(choice.value))) choices.push(choice);
-          }
-          return { ...element, choices };
-        }),
-    }));
+    // Keep portal translations when a synced upload-only definition is prepared again.
+    const uploadPage = surveyJson.pages.find(page => page.name === "page_01_ultrasound_upload");
+    const upload = uploadPage?.elements?.find(element => element.name === "uf_ultrasound_reports");
+    surveyJson = { ...surveyJson,
+      title: upload ? surveyJson.title : { default: "UUF - Ultrasound Upload Form" },
+      clearInvisibleValues: "none", pages: [{ ...uploadPage,
+        name: "page_01_ultrasound_upload", title: uploadPage?.title || "Ultrasound images",
+        visible: true, visibleIf: "", elements: [
+          { type: "text", name: "uf_upload_only", visible: false, defaultValue: true },
+          { title: "Ultrasound reports", ...upload, type: "text", name: "uf_ultrasound_reports",
+            sourceType: "image_collection", renderAs: "form_ultrasound_reports", isRequired: true,
+            visible: true, visibleIf: "", readOnly: false, enableIf: "" },
+        ] }] };
   }
   surveyJson = scopeDynamicPanelExpressions(surveyJson);
   surveyJson = hideQuestionnaireLanguageFields(surveyJson);
@@ -1626,6 +1624,19 @@ export function prepareQuestionnaireSurveyJson(form) {
     surveyJson = applyPefNegativeUptOutcome(surveyJson);
   }
   if (String(form?.form_code || "").toUpperCase() === PFF_FORM_CODE) {
+    const additionalUploadName = "pff_additional_ultrasound_reports";
+    const additionalUploadIf = "{pff_vital_migration_status_woman} != 2 and ({pff_pregnancy_status} = 1 or {pff_pregnancy_status} = 2) and {pff_other_ultrasound_tests_since_first} = 1";
+    const hasAdditionalUpload = surveyJson.pages.some(page => (page.elements || []).some(element => element.name === additionalUploadName));
+    if (!hasAdditionalUpload) for (const page of surveyJson.pages) {
+      const index = (page.elements || []).findIndex(element => element.name === "pff_other_ultrasound_tests_since_first");
+      if (index >= 0) {
+        page.elements.splice(index + 1, 0, { type: "text", name: additionalUploadName,
+          title: { default: "Upload additional ultrasound reports" }, sourceCode: "15_UPLOAD",
+          sourceType: "image_collection", renderAs: "form_ultrasound_reports", imageCategory: "ULTRASOUND",
+          isRequired: true, visibleIf: additionalUploadIf });
+        break;
+      }
+    }
     // Repair cached definitions while retaining the existing field identity and routing.
     surveyJson.pages = surveyJson.pages.map(page => ({ ...page,
       elements: (page.elements || []).map(element =>
@@ -1633,6 +1644,27 @@ export function prepareQuestionnaireSurveyJson(form) {
           ? { ...element, sourceType: "image_collection", renderAs: "form_ultrasound_reports" }
           : element),
     }));
+    for (const page of surveyJson.pages || []) for (const element of page.elements || []) {
+      if (element.name === additionalUploadName) Object.assign(element, {
+        type: "text", sourceType: "image_collection", renderAs: "form_ultrasound_reports",
+        isRequired: true, visible: true, visibleIf: additionalUploadIf,
+      });
+      if (["pff_any_time_during_pregnancy_ultrasound_test", "pff_first_ultrasound_report", "pff_first_ultrasound_report_image", "pff_ultrasound_facility"].includes(element.name)) {
+        element.visibleIf = (element.visibleIf || "").replace(/ and \{pff_ultrasound_form_already_been_filled\} = 1/g, "");
+      }
+      if (element.name === "pff_first_ultrasound_report_image" && !element.visibleIf.includes("pff_has_pef_images")) element.visibleIf += " and {pff_has_pef_images} != true";
+      if (element.name === "pff_ultrasound_form_already_been_filled") {
+        const old = "Automatically filled as Yes when an ultrasound report was uploaded during pregnancy enrollment. If No, skip to question 15.";
+        const description = typeof element.description === "string" ? { default: element.description } : { ...(element.description || {}) };
+        if (!description.default || description.default === old) description.default = "Automatically filled from the scientist's dating ultrasound selection for this pregnancy.";
+        element.description = description;
+      }
+      if (element.name === "pff_first_ultrasound_report") {
+        const description = typeof element.description === "string" ? { default: element.description } : { ...(element.description || {}) };
+        if (!description.default || description.default === "If Yes, upload the report and complete the Dating Ultrasound Form. If No, follow up to locate the report.") description.default = "Reports already uploaded in PEF are displayed below. Otherwise, upload the first report if available.";
+        element.description = description;
+      }
+    }
     surveyJson = applyPffDeathStop(surveyJson);
   }
   if (isHhqForm(form)) {
@@ -1645,6 +1677,7 @@ export function prepareQuestionnaireSurveyJson(form) {
   }
   if (isWqForm(form)) {
     surveyJson = applyWqPregnantInterviewContinuation(surveyJson);
+    surveyJson = applyWqSectionAvailability(surveyJson);
     surveyJson = applyWqFinalSectionOrder(surveyJson);
     surveyJson = applyWqBiomarkerEntryFormats(surveyJson);
     surveyJson = applyWqMobileNumberConstraints(surveyJson);

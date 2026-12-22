@@ -3,6 +3,18 @@ import test from "node:test";
 import { clinicalCorrectionLockedFields, getClinicalCorrectionDefinition, planClinicalProjectionCorrection, submittedClinicalCorrectionCodes, validateClinicalCorrectionAnswers } from "./clinicalFormCorrectionValidation";
 const clone=<T>(value:T):T=>JSON.parse(JSON.stringify(value));
 const validate=(code:string,before:Record<string,any>,patch:Record<string,any>)=>validateClinicalCorrectionAnswers(code,getClinicalCorrectionDefinition(code),before,{...clone(before),...patch});
+
+test("historical clinical UF retains its editor while upload-only UUF cannot restore retired clinical questions",()=>{
+  const before={uf_ultrasound_facility:"Original clinic",uf_pregnancy_id:"p"};
+  const legacy=getClinicalCorrectionDefinition("UF",before);
+  assert.equal(validateClinicalCorrectionAnswers("UF",legacy,before,{...before,uf_ultrasound_facility:"Verified clinic"}).uf_ultrasound_facility,"Verified clinic");
+  const upload={uf_upload_only:true,uf_ultrasound_reports:{reports:[]},uf_ultrasound_facility:"Historical value"};
+  const definition=getClinicalCorrectionDefinition("UF",upload);
+  assert.ok(JSON.stringify(definition).includes('uf_ultrasound_reports'));
+  assert.equal(JSON.stringify(definition).includes('uf_ultrasound_facility'),false);
+  assert.throws(()=>validateClinicalCorrectionAnswers("UF",definition,upload,{...upload,uf_ultrasound_facility:"Changed"}),/read.only|unsupported/);
+  assert.throws(()=>validateClinicalCorrectionAnswers("UF",legacy,before,{...before,uf_pregnancy_id:"other"}),/read.only/);
+});
 test("all eleven non-BHQ definitions allow normal answer corrections without mutating original evidence",()=>{
   const cases = [["WQ","wq_husband_partner_mobile_holder_name"],["PEF","pef_current_address"],["PFF","pff_current_address"],
     ["HRF","hrf_household_head_name"],["UF","uf_ultrasound_facility"],["PSF","psf_new_address"],["POF","pof_husband_name"],

@@ -23,7 +23,7 @@ function storageFor(db) {
   }
   const rows = (table, householdId) => {
     if (web) {
-      const values = table === "form_attachments" ? decoded(globalThis.window?.localStorage?.getItem("dynamic_form_attachments_v1") || "[]") : db.state[table] || [];
+      const values = table === "household_members" ? decoded(globalThis.window?.localStorage?.getItem("dynamic_household_members_v4") || "[]") : table === "form_attachments" ? decoded(globalThis.window?.localStorage?.getItem("dynamic_form_attachments_v1") || "[]") : db.state[table] || [];
       return clone(values.filter(row => table === "domain_events_outbox" ? decoded(row.payload).household_id === householdId : row.household_id === householdId));
     }
     return db.getAllSync(table === "domain_events_outbox"
@@ -68,7 +68,11 @@ function storageFor(db) {
         }
       }
     },
-    state: householdId => Object.fromEntries(Object.keys(tables).map(table => [table, rows(table, householdId)])),
+    state: householdId => ({ ...Object.fromEntries(Object.keys(tables).map(table => [table, rows(table, householdId)])),
+      household_members: (web || db.getFirstSync("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'household_members'")) ? rows("household_members", householdId) : [],
+      form_responses: rows("form_responses", householdId).filter(row => row.form_code === "WQ").map(row => ({ subject_id: row.subject_id, form_code: row.form_code, submitted_at: row.submitted_at, server_response_status: row.server_response_status,
+        answers_json: { wq_age_last_birthday: decoded(row.answers_json).wq_age_last_birthday } })),
+    }),
     baseline,
     putBaseline: (id, value) => {
       const row = { response_id: id, baseline_json: JSON.stringify(value) };

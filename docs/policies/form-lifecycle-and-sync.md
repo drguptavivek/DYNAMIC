@@ -51,6 +51,8 @@ Rules:
 
 ### Finalized attachments
 
+- PFF reuses the same pregnancy's retained PEF ultrasound evidence without requiring duplicate first-report uploads. Sync links that PEF through its applied enrollment event when the displayed pregnancy ID differs from the canonical server ID. Keep both IDs in the scoped image context; an authoritative empty context still removes retired evidence. Additional PFF reports remain separately required when Q15 is Yes, including older cached definitions.
+
 - A form attachment has its own stable attachment ID and sync state, linked to the finalized response ID.
 - Picker cache URIs are never final storage. The field app copies a selected image into app-owned document storage before accepting it as a completed answer.
 - Finalized `answers_json` stores attachment metadata only; device-local file paths stay in the local attachment outbox.

@@ -47,5 +47,14 @@ test("saved form endpoint rejects invalid actors and filters before database rea
     assert.doesNotMatch(JSON.stringify(clinical.body.data.forms[0].preview),/Original woman/);
     assert.equal(formRows[0].answers_json.wq_name_woman,"Original woman");
 
+    corrections=[];
+    formRows=[
+      {form_response_id:"clinical-uf",form_code:"UF",site_id:2,submitted_by_user_id:"worker",answers_json:{uf_woman_name:"Historic woman",uf_measurement_crown_rump_length_mm:12.34}},
+      {form_response_id:"upload-uf",form_code:"UF",site_id:2,submitted_by_user_id:"worker",answers_json:{uf_upload_only:true,uf_ultrasound_reports:{report_count:1,reports:[{ultrasound_date:"2026-12-23",images:[{attachment_id:"new-image"}]}]}}},
+    ];
+    const mixed=await get("site_data_manager",{household_id:"hh",user_id:"worker",period:"all"});
+    assert.equal(mixed.status,200);assert.equal(mixed.body.data.forms.length,2);
+    assert.match(JSON.stringify(mixed.body.data.forms[0].preview),/12.34/);
+    assert.doesNotMatch(JSON.stringify(mixed.body.data.forms[1].preview),/Crown-rump/);
   }finally{(db as any).execute=original;(db as any).select=originalSelect;}
 });

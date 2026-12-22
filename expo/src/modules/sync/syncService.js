@@ -529,6 +529,7 @@ export async function refreshProtocolForms(formVersions = []) {
     headers: {
       Authorization: `Bearer ${token}`,
       "Content-Type": "application/json",
+      "X-Dynamic-UUF": "1",
     },
   });
 
@@ -586,6 +587,10 @@ export async function pullSync(options = {}) {
     let pulledFormResponses = 0;
     let formsUpdated = 0;
     let lastData = null;
+    const pregnantWomen = [];
+    let hasPregnantWomen = false;
+    const pefUltrasoundContext = [];
+    let hasPefUltrasoundContext = false;
     let batch = 0;
     const authoritativeTaskKeysByHousehold = new Map(
       authoritativeHouseholdIds.map((householdId) => [String(householdId), new Set()]),
@@ -617,6 +622,7 @@ export async function pullSync(options = {}) {
         headers: {
           Authorization: `Bearer ${token}`,
           "Content-Type": "application/json",
+      "X-Dynamic-UUF": "1",
         },
       });
 
@@ -626,6 +632,11 @@ export async function pullSync(options = {}) {
 
       const data = unwrapApiData(await response.json());
       lastData = data;
+      if (Array.isArray(data.pregnant_women)) { hasPregnantWomen=true; pregnantWomen.push(...data.pregnant_women); }
+      if (Array.isArray(data.pef_ultrasound_context)) {
+        hasPefUltrasoundContext = true;
+        pefUltrasoundContext.push(...data.pef_ultrasound_context);
+      }
       setClockMetadata(data.clock);
       const {
         households = [],
@@ -769,6 +780,10 @@ export async function pullSync(options = {}) {
       });
     }
 
+    // Commit a complete review snapshot only after every pull page succeeds.
+    if (hasPregnantWomen) setMeta("pregnant_women", JSON.stringify({ user_id: authStore.getUser()?.user_id || authStore.getUser()?.id, rows: pregnantWomen }));
+    if (hasPefUltrasoundContext) setMeta("pef_ultrasound_context", JSON.stringify(pefUltrasoundContext));
+
     // Commit assignment visibility only after every pull page succeeds.
     if (lastData && Object.prototype.hasOwnProperty.call(lastData, "assigned_household_ids")) {
       saveAssignedHouseholdIds(currentUser, lastData.assigned_household_ids);
@@ -844,11 +859,14 @@ async function pushAttachmentsForResponses({ token, deviceId, formResponses }) {
       // Repair older PEF/PFF outbox rows that used a pregnancy subject ID.
       const response = responseById.get(attachment.form_response_id);
       const task = response?.task_id ? taskRepository.getTask(response.task_id) : null;
-      const pregnancyWomanId = response?.form_code === "PFF"
+      const pregnancyWomanId = ["PFF", "UF"].includes(response?.form_code)
         ? taskRepository.getLocalPregnancyWomanId(task?.pregnancy_id || response.subject_id) : null;
       const uploadRow = { ...attachment, woman_id: resolveAttachmentWomanId(
         response, pregnancyWomanId || attachment.woman_id, task,
-      ) };
+      ), ...(response?.form_code === "UF" ? {
+        pregnancy_id: task?.pregnancy_id || response.subject_id,
+        ...(response.task_id ? { task_id: response.task_id } : {}),
+      } : {}) };
       const payload = await uploadAttachment({
         apiBaseUrl: API_BASE_URL,
         token,
@@ -1110,7 +1128,8 @@ export async function pushSync() {
     let syncedDrafts = 0;
     let staleDraftsRemoved = 0;
     let draftSyncErrors = [];
-    if (drafts.length > 0) {
+    const syncDraftBatch = async (draftsToPush) => {
+      if (!draftsToPush.length) return;
       const draftResponse = await fetch(`${API_BASE_URL}/sync/drafts`, {
         method: "POST",
         headers: {
@@ -1119,7 +1138,7 @@ export async function pushSync() {
         },
         body: JSON.stringify({
           device_id: deviceId,
-          drafts: drafts.map((draft) => toDraftSyncRecord(
+          drafts: draftsToPush.map((draft) => toDraftSyncRecord(
             draft,
             draft.task_id ? taskRepository.getTask?.(draft.task_id) : null,
           )),
@@ -1140,10 +1159,12 @@ export async function pushSync() {
         // A draft write failure must not prevent the pull phase. The draft is
         // intentionally retained locally for retry, while newly assigned
         // households and tasks can still be downloaded in this sync.
-        draftSyncErrors = blockingErrors;
+        draftSyncErrors.push(...blockingErrors);
       }
-      syncedDrafts = Number(draftResult.synced || 0);
-    }
+      syncedDrafts += Number(draftResult.synced || 0);
+    };
+    const uufDrafts = drafts.filter(draft => String(draft.form_code).toUpperCase() === "UF");
+    await syncDraftBatch(drafts.filter(draft => String(draft.form_code).toUpperCase() !== "UF"));
 
     let pushed = 0;
     let events = 0;
@@ -1186,7 +1207,9 @@ export async function pushSync() {
         if (lock.reason === "storage_unavailable") throw new Error("Could not lock form editing before upload. Please retry Sync.");
         hhqResponses.push(taskRepository.getFormResponseById(item.id) || item);
       }
-      const responsesToPush = hhqResponses.length > 0 ? hhqResponses : pendingBatch;
+      // Contextual UUF uploads require the worker's PEF to be accepted first.
+      const parentResponses = pendingBatch.filter(response => String(response.form_code).toUpperCase() !== "UF");
+      const responsesToPush = hhqResponses.length > 0 ? hhqResponses : parentResponses.length > 0 ? parentResponses : pendingBatch;
       const eventPartition = partitionDomainEventsForResponses(remainingPendingEvents, responsesToPush);
       remainingPendingEvents = eventPartition.remaining;
 
@@ -1206,6 +1229,9 @@ export async function pushSync() {
       }
       conflictNotices.push(...(batchResult.conflictNotices || []));
     }
+
+    // Offline PEF + UUF drafts can be backed up in the same manual Sync.
+    await syncDraftBatch(uufDrafts);
 
     return {
       pushed,

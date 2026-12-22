@@ -538,6 +538,7 @@ async function promoteWq(
       household_id: householdId,
       woman_id: womanId,
       wq_pregnant: isPregnancyTrackingEligible,
+      age_years: answers.wq_age_last_birthday as number | undefined,
       completed_date: completedDate,
       recorded_at: (response.created_offline_at ?? now).toISOString(),
       task_id: response.task_id,
@@ -572,6 +573,8 @@ async function promoteWq(
 
 async function promoteUf(pregnancyId: string, answers: FormAnswers): Promise<void> {
   try {
+    // Upload-only UUF must not promote stale clinical answers restored from an older draft.
+    if (Object.prototype.hasOwnProperty.call(answers, "uf_ultrasound_reports")) return;
     // Ultrasound may refine EDD
     const eddDate = Object.prototype.hasOwnProperty.call(answers, "uf_edd_by_ultrasound") ? answers.uf_edd_by_ultrasound : answers.uf_edd;
     if (eddDate) {

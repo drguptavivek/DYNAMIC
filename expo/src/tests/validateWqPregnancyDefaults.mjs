@@ -211,7 +211,7 @@ for (const siteId of [1, 2, 3, 4]) {
         // Isolate routing from unrelated required interview answers.
         model.checkErrorsMode = "onComplete";
         model.currentPage = eligibility.page;
-        const expectedPages = ["page_03_other_health_issues", "page_04_husband_background_woman_work",
+        const expectedPages = [...(age >= 18 && age <= 44 ? ["page_03_other_health_issues"] : []),
           "page_06_biomarkers", ...(siteId === 4 ? ["page_05_domestic_violence"] : []), "page_outcome"];
         for (const page of expectedPages) {
           const previous = model.currentPage.name;
@@ -223,7 +223,8 @@ for (const siteId of [1, 2, 3, 4]) {
         assert.equal(model.getQuestionByName("wq_blood_pressure_measured_site").readOnly, siteId !== 1);
         assert.equal(model.getQuestionByName("wq_hemoglobin_measured_site").readOnly, siteId !== 1);
         model.setValue(WQ_PREGNANT_FIELD, 2);
-        assert.equal(model.getPageByName("page_03_other_health_issues").isVisible, true);
+        assert.equal(model.getPageByName("page_03_other_health_issues").isVisible, age >= 18 && age <= 44);
+        assert.equal(model.getPageByName("page_04_husband_background_woman_work").isVisible, false, "Section 4 stays hidden at every site");
         model.setValue(WQ_PREGNANT_FIELD, 1);
         assert.equal(model.getPageByName("page_06_biomarkers").isVisible, true);
         model.setValue("wq_consent_study", 2);
@@ -257,7 +258,7 @@ for (const siteId of [1, 2, 3, 4]) {
         assert.equal(eligibility.value, scenario.eligibility, `${scenario.label}: preserve Q38's actual code`);
         model.checkErrorsMode = "onComplete";
         model.currentPage = eligibility.page;
-        const expectedPages = ["page_03_other_health_issues", "page_04_husband_background_woman_work",
+        const expectedPages = [...(scenario.age >= 18 && scenario.age <= 44 ? ["page_03_other_health_issues"] : []),
           "page_06_biomarkers", ...(siteId === 4 ? ["page_05_domestic_violence"] : []), "page_outcome"];
         for (const page of expectedPages) {
           const previous = model.currentPage.name;
@@ -271,7 +272,7 @@ for (const siteId of [1, 2, 3, 4]) {
         for (const [field, value] of [["wq_consent_study", 2], ["wq_woman_available", 2], [WQ_CURRENT_MARITAL_STATUS_FIELD, 7]]) {
           const before = model.getValue(field);
           model.setValue(field, value);
-          for (const page of expectedPages.slice(0, 3)) assert.equal(model.getPageByName(page).isVisible, false, `${field}: existing stop guard remains`);
+          for (const page of ["page_03_other_health_issues", "page_04_husband_background_woman_work", "page_06_biomarkers"]) assert.equal(model.getPageByName(page).isVisible, false, `${field}: existing stop guard remains`);
           model.setValue(field, before);
         }
       }

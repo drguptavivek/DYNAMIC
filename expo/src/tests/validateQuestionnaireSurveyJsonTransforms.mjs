@@ -19,10 +19,22 @@ const uf = JSON.parse(fs.readFileSync(path.resolve(root, "../data/forms/ultrasou
 const retiredUfUpload = "uf_upload_photo_pdf_usg_report_ancy";
 const ufQuestions = uf.pages.flatMap(page => page.elements);
 assert.equal(ufQuestions.some(question => question.name === retiredUfUpload), false);
-assert.equal(ufQuestions.at(-1).name, "uf_organ_status_placenta");
+assert.equal(ufQuestions.at(-1).name, "uf_ultrasound_reports");
 const cachedUf = structuredClone(uf);
 cachedUf.pages.at(-1).elements.push({ type: "file", name: retiredUfUpload, title: "Old upload", isRequired: true });
 const preparedUf = prepareQuestionnaireSurveyJson(cachedUf);
+const uploadModel = new Model(preparedUf);
+assert.deepEqual(uploadModel.getAllQuestions().filter(question => question.isVisible).map(question => question.name), ["uf_ultrasound_reports"]);
+assert.equal(uploadModel.getValue("uf_upload_only"), true);
+assert.equal(uploadModel.getQuestionByName("uf_ultrasound_reports").renderAs, "form_ultrasound_reports");
+assert.equal(uploadModel.getQuestionByName("uf_ultrasound_reports").isRequired, true);
+const oldClinical = { uf_measurement_crown_rump_length_mm: 12.34, uf_organ_status_abdomen_2: 3 };
+const oldClinicalBefore = JSON.stringify(oldClinical);
+const restoredClinical = normalizeQuestionnaireSurveyData(uf, oldClinical);
+assert.equal(JSON.stringify(oldClinical), oldClinicalBefore, "Preparing upload-only UF must not mutate original clinical evidence");
+assert.equal(restoredClinical.uf_measurement_crown_rump_length_mm, 12.34);
+assert.equal(restoredClinical.uf_organ_status_abdomen, 3);
+
 assert.equal(new Model(preparedUf).getQuestionByName(retiredUfUpload), null, "Older cached UF definitions cannot require the retired upload");
 assert.equal(formTranslation.flattenFormText(preparedUf).some(row => row.name === retiredUfUpload), false);
 assert.ok(cachedUf.pages.at(-1).elements.some(question => question.name === retiredUfUpload), "Preparation preserves stored definitions/evidence");

@@ -1,3 +1,4 @@
+import { permitsPsfAge } from "./psfAgeEligibility";
 import { createHash, randomUUID } from "node:crypto";
 import { and, eq, inArray, or, sql } from "drizzle-orm";
 import { z } from "zod";
@@ -121,11 +122,13 @@ export function planMemberWorkflowCorrection(context: Context, input: ReturnType
   const clinicalEvidence = context.responses.some(r => (r.response_status ?? "primary") === "primary" &&
     ["PEF", "PSF", "PFF", "POF", "UF", "BAF", "SBF", "NFF", "CDF"].includes(r.form_code) && (!sourceDate || completedAt(r) >= sourceDate));
   const advancedPregnancy = context.pregnancies.some(p => p.enrollment_date || p.outcome_recorded_date || p.pregnancy_status === "enrolled");
-  const routingChanged = eligible(next) !== eligible(context.current) || (next.wq_pregnant === 1) !== (context.current.wq_pregnant === 1) ||
+  const psfAgeChanged = permitsPsfAge(next.reported_age_years) !== permitsPsfAge(context.current.reported_age_years);
+  const pathwayChanged = eligible(next) !== eligible(context.current) || (next.wq_pregnant === 1) !== (context.current.wq_pregnant === 1) ||
     Boolean(context.source && context.current.wq_pregnant === null && next.wq_pregnant !== null);
+  const routingChanged = pathwayChanged || psfAgeChanged;
   const completedClinicalTask = context.tasks.some(t => (["completed", "completed_on_time", "completed_late"].includes(t.status ?? "") || t.completed_at) && ["PEF", "PSF", "PFF", "POF", "UF", "BAF", "SBF", "NFF", "CDF"].includes(t.form_code ?? t.task_type));
   const laterDetection = sourceDate && context.pregnancies.some(p => p.detected_date && p.detected_date > sourceDate.toISOString().slice(0, 10) && p.pregnancy_status === "active");
-  if (routingChanged && (clinicalEvidence || advancedPregnancy || completedClinicalTask || laterDetection)) warnings.push("Later pregnancy/surveillance evidence exists. Central clinical review is required before changing this pathway.");
+  if (pathwayChanged && (clinicalEvidence || advancedPregnancy || completedClinicalTask || laterDetection)) warnings.push("Later pregnancy/surveillance evidence exists. Central clinical review is required before changing this pathway.");
   let inferredDateOfBirth: string | undefined;
   if (changes.some(change => change.field === "reported_age_years")) {
     const asOf = context.member.reported_age_as_of_date ?? context.household.baseline_completed_date;
@@ -154,15 +157,17 @@ export function planMemberWorkflowCorrection(context: Context, input: ReturnType
       const value = typeof answers.wq_interview_date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(answers.wq_interview_date) ? answers.wq_interview_date : completedAt(context.source).toISOString().slice(0, 10);
       descriptors = wqCompleted.planWorkflow({ event: wqCompleted.buildEvent({ ...eventInput,
         form_response_id: context.source.form_response_id, task_id: context.source.task_id ?? undefined,
-        completed_date: value, wq_pregnant: next.wq_pregnant === 1 }) });
+        completed_date: value, wq_pregnant: next.wq_pregnant === 1, age_years: answers.wq_age_last_birthday as number | undefined }) });
     } else {
       descriptors = eligibleWomanIdentified.planWorkflow({ event: eligibleWomanIdentified.buildEvent({ ...eventInput, eligibility_start_date: anchor }) });
     }
   }
+  if (!pathwayChanged) descriptors = descriptors.filter(task => (task.form_code || task.task_type) === "PSF");
+  if (!permitsPsfAge(next.reported_age_years, (context.source?.answers_json as Record<string, unknown> | undefined)?.wq_age_last_birthday)) descriptors = descriptors.filter(task => (task.form_code || task.task_type) !== "PSF");
   const protectedTaskIds = new Set(context.responses.filter(r => (r.response_status ?? "primary") === "primary").map(r => r.task_id));
   const toWithdraw = context.tasks.filter(t => routingChanged && openStates.has(t.status ?? "planned") && !protectedTaskIds.has(t.task_id) &&
-    ((!eligible(next) && ["WQ", "PSF", "PEF"].includes(t.form_code ?? t.task_type)) ||
-      (context.source && next.wq_pregnant !== 1 && (t.form_code ?? t.task_type) === "PEF")));
+    ((!permitsPsfAge(next.reported_age_years) && (t.form_code ?? t.task_type) === "PSF") || (!eligible(next) && ["WQ", "PSF", "PEF"].includes(t.form_code ?? t.task_type)) ||
+      (context.source && pathwayChanged && next.wq_pregnant !== 1 && (t.form_code ?? t.task_type) === "PEF")));
   const toCreate = descriptors.filter(d => {
     const existing = context.tasks.find(t => t.task_key === d.task_key);
     if (existing) return existing.status === "superseded" && existing.closed_reason === "member_workflow_correction" && !protectedTaskIds.has(existing.task_id);
@@ -188,7 +193,7 @@ export function planMemberWorkflowCorrection(context: Context, input: ReturnType
   return { preview_token: fingerprint, changes, tasks_to_create: toCreate.map(d => ({ form_code: d.form_code, target_date: d.target_date })),
     tasks_to_withdraw: toWithdraw.map(t => ({ task_id: t.task_id, form_code: t.form_code ?? t.task_type })), warnings,
     drafts_to_withdraw: draftPlan.drafts_to_withdraw, reviewedDrafts: draftPlan.reviewedDrafts,
-    can_apply: warnings.length === 0, next, descriptors: toCreate, withdrawn: toWithdraw, anchor, womanId, inferredDateOfBirth, routingChanged };
+    can_apply: warnings.length === 0, next, descriptors: toCreate, withdrawn: toWithdraw, anchor, womanId, inferredDateOfBirth, routingChanged, pathwayChanged };
 }
 
 export async function getMemberCorrectionContext(memberId: string, actorId: string) {
@@ -199,7 +204,7 @@ export async function getMemberCorrectionContext(memberId: string, actorId: stri
 export async function previewMemberWorkflowCorrection(memberId: string, actorId: string, body: unknown) {
   const input = parseMemberWorkflowCorrection(body);
   return withMember(memberId, actorId, async c => {
-    const { next, descriptors, withdrawn, anchor, womanId, inferredDateOfBirth, routingChanged, reviewedDrafts, ...preview } = planMemberWorkflowCorrection(c, input);
+    const { next, descriptors, withdrawn, anchor, womanId, inferredDateOfBirth, routingChanged, pathwayChanged, reviewedDrafts, ...preview } = planMemberWorkflowCorrection(c, input);
     return preview;
   });
 }
@@ -241,12 +246,12 @@ export async function applyMemberWorkflowCorrection(memberId: string, actorId: s
     await getDb().update(schema.householdMembers).set({ ...memberValues, ...(plan.inferredDateOfBirth ? { date_of_birth: plan.inferredDateOfBirth, date_of_birth_precision: "inferred_from_age" } : {}), woman_questionnaire_eligible: eligible(plan.next), updated_at: now })
       .where(eq(schema.householdMembers.household_member_id, memberId));
     await getDb().update(schema.households).set({ updated_at: now }).where(eq(schema.households.household_id, c.member.household_id));
-    if (plan.routingChanged && eligible(plan.next) && !c.woman) {
+    if (plan.pathwayChanged && eligible(plan.next) && !c.woman) {
       await getDb().insert(schema.eligibleWomen).values({ woman_id: plan.womanId, household_member_id: memberId, household_id: c.member.household_id,
         site_id: c.member.site_id, locality_code: c.member.locality_code, eligibility_start_date: plan.anchor, eligibility_source_event_id: eventId,
         eligibility_basis: "admin_correction", wq_status: c.source ? "completed" : "pending", tracking_status: c.source ? (plan.next.wq_pregnant === 1 ? "enrolled" : "not_pregnant") : "not_tracked",
         current_eligibility_status: "eligible", sync_status: "synced", created_at: now, updated_at: now });
-    } else if (plan.routingChanged && c.woman) {
+    } else if (plan.pathwayChanged && c.woman) {
       await getDb().update(schema.eligibleWomen).set({ current_eligibility_status: eligible(plan.next) ? "eligible" : "not_eligible",
         ...(!eligible(plan.next) ? { tracking_status: "not_tracked" } : c.source ? { tracking_status: plan.next.wq_pregnant === 1 ? "enrolled" : "not_pregnant" } : {}), updated_at: now })
         .where(eq(schema.eligibleWomen.woman_id, plan.womanId));
@@ -256,7 +261,7 @@ export async function applyMemberWorkflowCorrection(memberId: string, actorId: s
       form_response_id: c.source?.form_response_id, event_datetime: now, sync_status: "synced", apply_status: "applied", created_at: now });
     await archiveCorrectionDrafts(plan.reviewedDrafts, { actorId, reason: input.reason, eventId, now });
     let pregnancyId: string | undefined;
-    if (plan.routingChanged && c.source && eligible(plan.next) && wq_pregnant === 1) {
+    if (plan.pathwayChanged && c.source && eligible(plan.next) && wq_pregnant === 1) {
       const detected = c.pregnancies.find(p => p.pregnancy_status === "active" && !p.enrollment_date);
       pregnancyId = detected?.pregnancy_id ?? buildDetectedPregnancyId(plan.womanId, c.source.form_response_id);
       if (!detected) await getDb().insert(schema.pregnancies).values({ pregnancy_id: pregnancyId, woman_id: plan.womanId,
@@ -265,7 +270,7 @@ export async function applyMemberWorkflowCorrection(memberId: string, actorId: s
         detected_date: plan.descriptors.find(d => d.form_code === "PEF")?.anchor_date ?? plan.anchor, detection_source: "wq_admin_correction", source_event_id: eventId,
         sync_status: "synced", created_at: now, updated_at: now }).onConflictDoUpdate({ target: schema.pregnancies.pregnancy_id,
           set: { pregnancy_status: "active", updated_at: now } });
-    } else if (plan.routingChanged && c.source && (wq_pregnant !== 1 || !eligible(plan.next))) {
+    } else if (plan.pathwayChanged && c.source && (wq_pregnant !== 1 || !eligible(plan.next))) {
       for (const pregnancy of c.pregnancies.filter(p => p.pregnancy_status === "active" && !p.enrollment_date && !p.outcome_recorded_date)) {
         await getDb().update(schema.pregnancies).set({ pregnancy_status: "closed", updated_at: now }).where(eq(schema.pregnancies.pregnancy_id, pregnancy.pregnancy_id));
       }

@@ -16,10 +16,17 @@ export function preparePostSubmitAttachments({ response, payload, attachments = 
     }
     existing.set(row.attachment_id, row);
   }
-  if (!["PEF", "PFF"].includes(code)) return { payload: nextPayload, attachments };
-  const fields = code === "PEF"
+  if (!["UF", "PEF", "PFF"].includes(code)) return { payload: nextPayload, attachments };
+  const fields = code === "UF"
+    ? [[null, "uf_ultrasound_reports", true]]
+    : code === "PEF"
     ? [["pef_first_ultrasound_report", "pef_ultrasound_reports", true], ["pef_may_see_anc_card", "pef_anc_card_image", false]]
     : [["pff_first_ultrasound_report", "pff_first_ultrasound_report_image", false], ["pff_other_ultrasound_tests_since_first", "pff_additional_ultrasound_reports", true], ["pff_may_see_anc_card", "pff_anc_card_image", false]];
+  if (code === "UF") nextPayload.uf_upload_only = true;
+  let hasInheritedPefImages = false;
+  if (code === "PFF") {
+    try { hasInheritedPefImages = !!nextPayload.pff_pregnancy_id && require("./pffUltrasoundContext.js").getPffUltrasoundContext(nextPayload.pff_pregnancy_id).images.length > 0; } catch { /* Missing trusted context must still require a report. */ }
+  }
   const desired = new Map();
   const womanId = resolveAttachmentWomanId({ ...response, answers_json: nextPayload }, taskContext?.woman_id || taskContext?.household_member_id, taskContext);
   function imageValue(image, questionName, reportIndex, imageIndex, ultrasoundDate) {
@@ -52,7 +59,7 @@ export function preparePostSubmitAttachments({ response, payload, attachments = 
     return value;
   }
   for (const [flag, field, multiple] of fields) {
-    if (Number(nextPayload[flag]) !== 1) { delete nextPayload[field]; continue; }
+    if ((field === "pff_first_ultrasound_report_image" && hasInheritedPefImages) || (flag && Number(nextPayload[flag]) !== 1)) { delete nextPayload[field]; continue; }
     if (multiple || (field === "pff_first_ultrasound_report_image" && Array.isArray(nextPayload[field]?.reports))) {
       const value = normalizePefUltrasoundReports(nextPayload[field]);
       value.reports = value.reports.map((report, reportIndex) => ({ ...report,

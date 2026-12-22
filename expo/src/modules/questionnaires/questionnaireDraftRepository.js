@@ -752,7 +752,7 @@ export function toDraftSyncRecord(draft, task = null) {
   const householdId = getDraftHouseholdId({ ...draft, household_id: task?.household_id || draft.household_id }) || null;
   const [siteId, localityCode] = String(householdId || "").split("-");
   const jsonPayload = { ...(draft.json_payload || {}) };
-  for (const reportsField of ["pef_ultrasound_reports", "pff_first_ultrasound_report_image", "pff_additional_ultrasound_reports"]) {
+  for (const reportsField of ["uf_ultrasound_reports", "pef_ultrasound_reports", "pff_first_ultrasound_report_image", "pff_additional_ultrasound_reports"]) {
     const reports = jsonPayload[reportsField];
     if (!reports?.reports) continue;
     jsonPayload[reportsField] = {

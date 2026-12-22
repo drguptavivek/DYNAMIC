@@ -1,3 +1,4 @@
+import { attachPffUltrasoundContext } from "./pffUltrasoundContext.js";
 import { showFormAlert } from "../../lib/nativeFormPopups.js";
 import { requestFinalSubmissionConfirmation, waitForSubmissionAcknowledgement } from "../households/finalSubmissionAlerts.js";
 import { formatNativeFormText, getNativeFormText } from "../../lib/nativeFormText.js";
@@ -761,6 +762,14 @@ export function QuestionnaireDashboard({
     const surveyJson = getPreparedSurveyJson(form);
     if (isWomanQuestionnaire(form)) applyWqVisitorSurveyRouting(surveyJson);
     const model = createSurveyModel(surveyJson);
+    if (String(form?.form_code || "").toUpperCase() === "UF") {
+      model.onValidateQuestion.add((sender, options) => {
+        if (options.name === "uf_ultrasound_reports") {
+          const message = validatePefUltrasoundReports(options.value ?? sender.getValue(options.name));
+          if (message) options.error = message;
+        }
+      });
+    }
     model.showCompletedPage = false;
     model.showPreviewBeforeComplete = "noPreview";
     model.completeText = "Submit";
@@ -817,9 +826,11 @@ export function QuestionnaireDashboard({
     }
 
     if (isPregnancyFollowupForm(form)) {
+      attachPffUltrasoundContext(model);
       model.onValidateQuestion.add((sender, options) => {
         if (
           options.name === PFF_FIRST_ULTRASOUND_IMAGE_FIELD &&
+          sender.getVariable("pff_has_pef_images") !== true &&
           Number(sender.getValue("pff_first_ultrasound_report")) === 1
         ) {
           const message = validatePefUltrasoundReports(
@@ -1400,6 +1411,7 @@ export function QuestionnaireDashboard({
         const attachments = await listPendingAttachmentsForResponses([correctionContext.responseId]);
         if (cancelled) return;
         survey.data = normalizeQuestionnaireSurveyData(form, hydrateCorrectionAttachments(correctionContext.answers, attachments));
+        survey.refreshPffUltrasoundContext?.();
         const restoredLocale = getDraftFormLocale({ json_payload: correctionContext.answers }, survey, locale);
         formLocaleRef.current = restoredLocale;
         survey.locale = restoredLocale;
@@ -1432,6 +1444,7 @@ export function QuestionnaireDashboard({
             form,
             mergePrefillIntoBlankValues(restoredData, survey.data || {}),
           );
+          survey.refreshPffUltrasoundContext?.();
           if (isPregnancyEnrollmentForm(form)) {
             applyPefOnSpotUptSiteVisibility(survey, { taskContext, prefillData, user });
           }

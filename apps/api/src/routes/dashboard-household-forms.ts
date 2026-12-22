@@ -7,6 +7,7 @@ import { requireDataAccess } from "../lib/dataAccess";
 import { dashboardScope } from "../lib/operationsDashboard";
 import { getSupervisorLocalities } from "../lib/supervisorVillageAssignments";
 import { getLatestFormMetadata } from "../lib/formCatalog";
+import { isUploadOnlyUuf } from "../lib/ultrasoundFormVariant";
 import { getEffectiveFormJson } from "../lib/formLanguage";
 import { buildCompletedFormPreview, householdCompletedFormsSql, savedFormAnswers } from "../lib/dashboardHouseholdForms";
 import { sendError, sendSuccess } from "../lib/errors";
@@ -22,8 +23,10 @@ router.get("/",requireAuth,requireDataAccess("can_access_aggregate_dashboards"),
     const definitions=new Map<string,Record<string,unknown>|null>();
     const forms=[];
     for(const row of result.rows as any[]) {
-      const key=`${row.site_id}:${row.form_code}`;
-      if(!definitions.has(key)) definitions.set(key,await getEffectiveFormJson(row.form_code,row.site_id));
+      const answers={...savedFormAnswers(row.prefill_snapshot_json),...(effectiveAnswers.get(row.form_response_id) ?? savedFormAnswers(row.answers_json))};
+      const uploadOnly=row.form_code !== "UF" || isUploadOnlyUuf(answers);
+      const key=`${row.site_id}:${row.form_code}:${uploadOnly}`;
+      if(!definitions.has(key)) definitions.set(key,await getEffectiveFormJson(row.form_code,row.site_id,uploadOnly));
       const definition=definitions.get(key);
       const attachments=await db.select({attachment_id:schema.formAttachments.attachment_id,
         question_name:schema.formAttachments.question_name,display_name:schema.formAttachments.display_name,
@@ -35,7 +38,7 @@ router.get("/",requireAuth,requireDataAccess("can_access_aggregate_dashboards"),
       forms.push({attachments:attachments.sort((a,b)=>a.report_sequence-b.report_sequence||a.image_sequence-b.image_sequence),form_response_id:row.form_response_id,form_code:row.form_code,form_version:row.form_version,
         subject_id:row.subject_id,submitted_at:row.submitted_at,submitted_by_user_id:row.submitted_by_user_id,
         definition_version:getLatestFormMetadata(row.form_code)?.version ?? null,definition_note:"Read-only review uses the currently published questionnaire and saved submitted answers.",
-        ...(definition ? buildCompletedFormPreview(definition,{...savedFormAnswers(row.prefill_snapshot_json),...(effectiveAnswers.get(row.form_response_id) ?? savedFormAnswers(row.answers_json))}) : {language_code:"en",title:row.form_code,preview:[],definition_note:"Questionnaire definition unavailable; the saved form cannot be rendered."})});
+        ...(definition ? buildCompletedFormPreview(definition,answers) : {language_code:"en",title:row.form_code,preview:[],definition_note:"Questionnaire definition unavailable; the saved form cannot be rendered."})});
     }
     sendSuccess(res,{household_id:req.query.household_id,forms});
   } catch(error) {

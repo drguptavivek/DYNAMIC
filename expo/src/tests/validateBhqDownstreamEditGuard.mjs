@@ -176,3 +176,15 @@ for (const [sourceCode, targetCode, sourceExtra, targetExtra] of [
   assert.deepEqual(locks, [linked.id], "Typed identities retain valid household-to-woman and pregnancy-to-child pathways");
 }
 console.log("Downstream parent matching rejects conflicting woman, pregnancy and child identities while retaining legitimate subject transitions.");
+
+{
+ const pef={...response,id:'contextual-source-pef',form_code:'PEF',subject_type:'pregnancy',subject_id:'pregnancy-uuf',answers_json:{pef_pregnancy_id:'pregnancy-uuf'},task_id:'old-pef-task'};
+ const uuf={task_type:'UF',generation_source:'contextual_action',household_id:pef.household_id,source_form_response_id:pef.id,subject_type:'pregnancy',subject_id:pef.subject_id,pregnancy_id:pef.subject_id};
+ let approve=false;const locked=[];
+ const contextualGuard=createGuard({listResponses:()=>[pef],getResponse:()=>pef,getEligibility:async()=>({eligible:true}),lock:async id=>{locked.push(id);return {};},alert:(_title,_message,buttons)=>buttons[approve?1:0].onPress(),text:(_code,_key,fallback)=>fallback});
+ assert.equal(await contextualGuard({task:uuf,user:{user_id:'worker'}}),false);assert.deepEqual(locked,[]);
+ approve=true;assert.equal(await contextualGuard({task:uuf,user:{user_id:'worker'}}),true);assert.deepEqual(locked,[pef.id]);assert.equal(uuf.id,undefined);
+ const opener=provider.slice(provider.indexOf('const openContextualUuf'),provider.indexOf('const openFormFromTask'));
+ assert.ok(opener.indexOf('await confirmBhqDownstreamStart')<opener.indexOf('setCurrentTaskContext'));
+ console.log('Taskless contextual UUF cancels or locks only linked PEF editing before opening, without creating a task');
+}

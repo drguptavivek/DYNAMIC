@@ -52,3 +52,12 @@ test("all bundled questionnaires render with the exact shared app model factory"
   assert.deepEqual(savedFormAnswers('{"example":1}'),{example:1});
   assert.deepEqual(savedFormAnswers("not-json"),{});
 });
+
+
+test("historical clinical UF preview retains measurements alongside the new upload-only variant", async () => {
+  const { legacyUltrasoundDefinition } = await import("./ultrasoundFormVariant");
+  const clinical = buildCompletedFormPreview(legacyUltrasoundDefinition, { uf_woman_name: "Historic woman", uf_measurement_crown_rump_length_mm: 12.34 });
+  assert.match(JSON.stringify(clinical.preview), /12.34/);
+  const current = buildCompletedFormPreview(getFormJson("UF")!, { uf_upload_only: true, uf_ultrasound_reports: { report_count: 1, reports: [{ ultrasound_date: "2026-12-23", images: [{ attachment_id: "new-image" }] }] } });
+  assert.doesNotMatch(JSON.stringify(current.preview), /Crown-rump/);
+});

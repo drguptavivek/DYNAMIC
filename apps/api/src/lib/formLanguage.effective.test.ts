@@ -22,6 +22,7 @@ test("saved English overrides reach synced forms, native text and version checks
   const fields = { site_id: "site_id", form_code: "form_code", language_code: "language_code", translations_json: "translations_json" };
   const modules: Record<string, unknown> = {
     "node:crypto": { createHash },
+    "./legacyUltrasoundForm.json": { default: require("./legacyUltrasoundForm.json") },
     "drizzle-orm": { eq: (field: string, value: unknown) => ({ field, value }), and: (...conditions: unknown[]) => conditions },
     "../db": { schema: { formLanguageTranslations: fields }, db: {
       select() { return { from() { return { where(conditions: { field: string; value: string }[]) {

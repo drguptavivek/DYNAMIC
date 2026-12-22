@@ -9,16 +9,22 @@ import express from "express";
 import { db, schema } from "../db";
 import syncRouter from "../routes/sync";
 
-test("multipart PEF/PFF uploads store exact bytes and safely retry after failure", async () => {
+test("multipart PEF/PFF/UUF uploads store exact bytes and safely retry after failure", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "dynamic-attachment-http-"));
   const originalRoot = process.env.IMAGE_UPLOAD_ROOT;
   const originalSelect = db.select;
   const originalInsert = db.insert;
+  const originalExecute = db.execute;
   process.env.IMAGE_UPLOAD_ROOT = root;
   const rows = new Map<string, any>();
   let selectResults: any[][] = [];
   let failInsert = false;
   const mockedDb = db as any;
+  mockedDb.execute = async (query: any) => {
+    const { PgDialect } = await import("drizzle-orm/pg-core");
+    const text = new PgDialect().sqlToQuery(query).sql;
+    return { rows: text.includes("join pregnancies p") ? [{ form_response_id:"enrollment",household_id:"2-02-0001-01",site_id:2,locality_code:"02",context_woman_id:"2-02-0001-01-02",context_pregnancy_id:"pregnancy-1" }] : [] };
+  };
   mockedDb.select = () => ({ from: () => { const query = { innerJoin: () => query, where: () => ({
     limit: async () => selectResults.shift() || [],
     then: (resolve: (rows: any[]) => unknown) => resolve(selectResults.shift() || []),
@@ -43,6 +49,7 @@ test("multipart PEF/PFF uploads store exact bytes and safely retry after failure
       req.body.woman_id === "2-02-0001-01-02" ? [{ woman_id: req.body.woman_id }] : [],
     ];
     if (req.body.woman_id !== "2-02-0001-01-02") selectResults.push([]);
+    if (req.body.form_code === "UF") selectResults.push([{household_id:"2-02-0001-01",site_id:2,locality_code:"02"}]);
     selectResults.push(previous ? [previous] : [], []);
     route.stack.at(-1).handle(req, res, next);
   });
@@ -58,6 +65,7 @@ test("multipart PEF/PFF uploads store exact bytes and safely retry after failure
     attachment_id: `${question}${suffix}`, form_response_id: `${form}-response`, form_code: form,
     question_name: question, household_id: "2-02-0001-01", woman_id: "2-02-0001-01-02",
     report_sequence: 1, image_sequence: 1, display_name: "Report / interview name", mime_type: "image/png",
+    ...(form === "UF" ? {pregnancy_id:"pregnancy-1"} : {}),
     ...(question.includes("reports") ? { ultrasound_date: "2026-10-08" } : {}),
   });
   const upload = (image: any, bytes = png) => uploadAttachment({
@@ -72,6 +80,7 @@ test("multipart PEF/PFF uploads store exact bytes and safely retry after failure
   });
   try {
     const questions = {
+      UF: ["uf_ultrasound_reports"],
       PEF: ["pef_ultrasound_reports", "pef_anc_card_image"],
       PFF: ["pff_first_ultrasound_report_image", "pff_additional_ultrasound_reports", "pff_anc_card_image"],
     };
@@ -89,7 +98,7 @@ test("multipart PEF/PFF uploads store exact bytes and safely retry after failure
         assert.deepEqual(await upload(image), result);
       }
     }
-    assert.equal(rows.size, 5);
+    assert.equal(rows.size, 6);
     await assert.rejects(upload({ ...attachment("PEF", "pef_ultrasound_reports", "wrong-woman"), woman_id: "pregnancy-1" }), /Woman does not belong/);
     await assert.rejects(upload(attachment("PEF", "pef_ultrasound_reports", "invalid"), Buffer.from("not an image")), /not a supported image/);
     await assert.rejects(upload(attachment("PEF", "pef_ultrasound_reports"), Buffer.concat([png, Buffer.from("changed")])), /already contains different data/);
@@ -104,7 +113,7 @@ test("multipart PEF/PFF uploads store exact bytes and safely retry after failure
     assert.equal(files.some((file) => file.includes("retry-response") || file.endsWith(".tmp")), false);
     failInsert = false;
     await upload(retryImage);
-    assert.equal(rows.size, 6);
+    assert.equal(rows.size, 7);
     const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0xff, 0xd9]);
     const jpegImage = { ...attachment("PFF", "pff_anc_card_image", "jpeg"), form_response_id: "jpeg-response", mime_type: "image/jpeg" };
     const jpegResult = await upload(jpegImage, jpeg);
@@ -112,9 +121,9 @@ test("multipart PEF/PFF uploads store exact bytes and safely retry after failure
     assert.deepEqual(await readFile(path.join(root, jpegResult.data.relative_path.replace(/^imageuploads\//, ""))), jpeg);
     assert.equal(rows.get("pff_first_ultrasound_report_image").ultrasound_date, null,
       "Legacy first-ultrasound images remain valid without a report date");
-    for (const [report, image] of [[1, 2], [5, 2]]) {
+    for (const form of ["PFF", "UF"]) for (const [report, image] of [[1, 2], [5, 2]]) {
       const firstReport = {
-        ...attachment("PFF", "pff_first_ultrasound_report_image", `-${report}-${image}`),
+        ...attachment(form, form === "UF" ? "uf_ultrasound_reports" : "pff_first_ultrasound_report_image", `-${report}-${image}`),
         report_sequence: report, image_sequence: image, ultrasound_date: "2026-10-08",
       };
       const result = await upload(firstReport);
@@ -148,6 +157,7 @@ test("multipart PEF/PFF uploads store exact bytes and safely retry after failure
     await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
     mockedDb.select = originalSelect;
     mockedDb.insert = originalInsert;
+    mockedDb.execute = originalExecute;
     if (originalRoot === undefined) delete process.env.IMAGE_UPLOAD_ROOT;
     else process.env.IMAGE_UPLOAD_ROOT = originalRoot;
     await rm(root, { recursive: true, force: true });

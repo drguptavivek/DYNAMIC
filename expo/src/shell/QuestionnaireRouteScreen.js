@@ -1,3 +1,5 @@
+import { resolveContextualUufCorrection } from "../lib/pregnantWomen.js";
+import { listPregnantWomen } from "../modules/pregnancies/pregnantWomenRepository.js";
 /**
  * Routes questionnaire launches to either the native HHQ flow or the generic form dashboard.
  */
@@ -40,11 +42,15 @@ export function QuestionnaireRouteScreen({ correctionResponseId, draftId, formCo
   const normalizedTaskId = normalizeSearchParam(taskId);
   const normalizedCorrectionResponseId = normalizeSearchParam(correctionResponseId);
   const routeTaskContext = useMemo(() => resolveRouteTask(normalizedTaskId), [normalizedTaskId]);
-  const taskContext =
+  const contextualCorrectionTask = useMemo(() => normalizedFormCode==='UF' && normalizedCorrectionResponseId
+    ? resolveContextualUufCorrection(getFormResponseById(normalizedCorrectionResponseId),app.user,listPregnantWomen(app.user)) : null,
+    [normalizedFormCode,normalizedCorrectionResponseId,app.user]);
+  const taskContext = contextualCorrectionTask || (
     normalizedTaskId && app.currentTaskContext?.id !== normalizedTaskId
       ? routeTaskContext || app.currentTaskContext
-      : app.currentTaskContext || routeTaskContext;
-  const hasValidTaskContext = Boolean(taskContext?.id);
+      : app.currentTaskContext || routeTaskContext);
+  const isContextualUuf = Boolean(contextualCorrectionTask) || normalizedFormCode==='UF' && taskContext?.contextual_action==='uuf_upload' && listPregnantWomen(app.user).some(row=>row.pregnancy_id===taskContext.pregnancy_id&&!row.has_ultrasound_images);
+  const hasValidTaskContext = Boolean(taskContext?.id) || isContextualUuf;
   const isHhqHouseholdEntry = normalizedFormCode === "HHQ";
   const isBhqCorrection = isHhqHouseholdEntry && Boolean(normalizedCorrectionResponseId);
   const correctionKey = normalizedCorrectionResponseId
@@ -83,7 +89,7 @@ export function QuestionnaireRouteScreen({ correctionResponseId, draftId, formCo
     return () => { active = false; };
   }, [correctionKey]);
   const correctionContext = correctionAccess?.key === correctionKey ? correctionAccess?.context : null;
-  const downstreamGuardKey = isEntryRoute && !normalizedCorrectionResponseId && hasValidTaskContext && form
+  const downstreamGuardKey = isEntryRoute && !normalizedCorrectionResponseId && hasValidTaskContext && form && !isContextualUuf
     ? `${taskContext.id}:${taskContext.household_id}:${app.user?.user_id || app.user?.id || app.user?.username || ""}`
     : null;
   const [downstreamAccess, setDownstreamAccess] = useState(null);
@@ -195,8 +201,8 @@ export function QuestionnaireRouteScreen({ correctionResponseId, draftId, formCo
         mode={mode}
         onLocaleChange={app.setLocale}
         taskContext={taskContext}
-        prefillData={app.prefillData}
-        readOnlyFields={app.readOnlyFields}
+        prefillData={taskContext?.contextual_action === "uuf_upload" ? { uf_pregnancy_id: taskContext.pregnancy_id, uf_upload_only: true } : app.prefillData}
+        readOnlyFields={taskContext?.contextual_action === "uuf_upload" ? ["uf_pregnancy_id"] : app.readOnlyFields}
         user={app.user}
         allowNewResponse={false}
         correctionContext={correctionContext}

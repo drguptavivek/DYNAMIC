@@ -6,7 +6,7 @@ import { normalizeTaskAttemptLimits } from "../worklist/taskWorklist.js";
 import { terminateWomanState } from "../tasks/womanTermination.js";
 import { isWqVisitorAnswers } from "./wqVisitorExclusion.js";
 import { isPefNegativeUptAnswers } from "../../lib/pefPrefillHelpers.js";
-import { calculatePsfTrackingDisposition, getPsfAnswerConflict } from "../../../../shared/pregnancySurveillanceRules.cjs";
+import { isPsfAgeEligibleInState, calculatePsfTrackingDisposition, getPsfAnswerConflict } from "../../../../shared/pregnancySurveillanceRules.cjs";
 import { stopPsfTrackingState } from "../tasks/psfTrackingStop.js";
 
 export const POST_SUBMIT_FORM_CODES = ["WQ", "HRF", "PEF", "UF", "PFF", "POF", "BAF", "SBF", "NFF", "CDF", "PSF"];
@@ -62,6 +62,7 @@ export function projectFormPostSubmitState({ response, taskContext = {}, state: 
   };
   const addTasks = descriptors => {
     for (const descriptor of descriptors) {
+      if (descriptor.task_type === "PSF" && !isPsfAgeEligibleInState(state, descriptor.woman_id || descriptor.subject_id, code === "WQ" ? answers : undefined)) continue;
       const existing = state.follow_up_tasks.find(task => task.task_key === descriptor.task_key);
       if (existing && (terminal.has(existing.status) || terminal.has(existing.lifecycle_status))) continue;
       upsert("follow_up_tasks", "task_key", taskFrom(descriptor));
@@ -83,6 +84,7 @@ export function projectFormPostSubmitState({ response, taskContext = {}, state: 
     const prior = state.follow_up_tasks.filter(task => task.subject_id === womanId && task.task_type === "PSF");
     const resumeDate = answers.pff_visit_date || response.submitted_at.slice(0, 10);
     for (const task of prior) {
+      if (!isPsfAgeEligibleInState(state, womanId)) continue;
       if ((task.status === "cancelled" && task.closed_reason === "pregnancy_detected" && (!restoreAfterEnrollment || !task.window_end || task.window_end >= resumeDate)) ||
         (restoreAfterEnrollment && ["cancelled", "superseded"].includes(task.status) && task.closed_reason === "pregnancy_enrolled" && (!task.window_end || task.window_end >= resumeDate))) {
         Object.assign(task, { status: "planned", lifecycle_status: "planned", closed_reason: null, closed_at: null, updated_at: timestamp });

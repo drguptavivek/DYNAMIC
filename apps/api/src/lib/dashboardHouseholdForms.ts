@@ -1,3 +1,4 @@
+import { isUploadOnlyUuf } from "./ultrasoundFormVariant";
 import { inArray, sql } from "drizzle-orm";
 // @ts-expect-error Reuse the app model factory and its renderer metadata.
 import { createSurveyModel } from "../../../../expo/src/polyfills/surveyCoreNative.js";
@@ -36,7 +37,7 @@ export function householdCompletedFormsSql(scope: DashboardScope, householdId: u
 }
 
 export function buildCompletedFormPreview(form: Record<string, any>, answers: Record<string, unknown>) {
-  const prepared = getPreparedSurveyJson(form);
+  const prepared = getPreparedSurveyJson(form.form_code === "UF" && !isUploadOnlyUuf(answers) ? { ...form, form_code: "UF_LEGACY" } : form);
   const model = createSurveyModel(prepared);
   const locale = getDraftFormLocale({json_payload:answers},model);
   model.locale = locale;

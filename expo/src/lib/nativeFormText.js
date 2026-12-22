@@ -52,7 +52,7 @@ export const NATIVE_FORM_TEXT = {
     "months": "Months",
     "select_weeks_or_months": "Select weeks or months"
   },
-  "PFF": { ...NATIVE_IMAGE_FORM_TEXT, ...NATIVE_ANC_IMAGE_FORM_TEXT },
+  "PFF": { ...NATIVE_IMAGE_FORM_TEXT, ...NATIVE_ANC_IMAGE_FORM_TEXT, pff_pef_ultrasound_image: "PEF ultrasound image", pff_ultrasound_image_unavailable: "Image unavailable. Connect and reopen the form.", pff_ultrasound_image_loading: "Loading ultrasound image...", pff_dating_ultrasound_marked: "Dating ultrasound is already marked.", pff_dating_ultrasound_unmarked: "Ask your scientist to mark the dating ultrasound of this person" },
   "WQ": {
     "entry_years": "Years",
     "wq_alcohol_days_entry": "Days",

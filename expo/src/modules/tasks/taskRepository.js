@@ -1,3 +1,4 @@
+import { isLocalPsfAgeEligible, withdrawAgeIneligiblePsfTasks } from "./psfAgeEligibility.js";
 import { getHhqDwellingExclusion } from "../../../../shared/householdDwellingOutcome.cjs";
 import { stripHouseholdGpsMetadata } from "../../../../shared/householdGpsStorage.cjs";
 import { getAssignedHouseholdIds, householdScopePredicate } from "../sync/householdAssignmentScope.js";
@@ -57,7 +58,34 @@ export function getLocalPregnancyWomanId(pregnancyId) {
   return getDb().getFirstSync("SELECT * FROM pregnancies WHERE pregnancy_id = ?", [pregnancyId])?.woman_id;
 }
 
+function hasFinalizedUufEvidence(db, task) {
+ return Boolean(task.completed_at || db.getFirstSync("SELECT id FROM form_responses WHERE form_code = 'UF' AND (task_id = ? OR (task_key IS NOT NULL AND task_key = ?)) AND COALESCE(server_response_status, '') NOT IN ('held','rejected','duplicate','superseded','invalid_rejected','held_for_review') LIMIT 1", [task.id || task.task_id, task.task_key || null]));
+}
+function hasResumableLegacyUuf(db, task) {
+ if (task.status === 'in_progress' || task.lifecycle_status === 'in_progress') return true;
+ const existing = db.getFirstSync("SELECT status,lifecycle_status FROM follow_up_tasks WHERE id = ?", [task.id || task.task_id]);
+ if (existing?.status === 'in_progress' || existing?.lifecycle_status === 'in_progress') return true;
+ return db.getAllSync("SELECT * FROM questionnaire_drafts WHERE task_id = ? AND UPPER(form_code) = 'UF' AND draft_status = 'active'", [task.id || task.task_id]).some(draft =>
+   (!draft.household_id || draft.household_id === task.household_id) &&
+   (!draft.subject_id || draft.subject_id === task.subject_id) &&
+   (!draft.subject_type || draft.subject_type === task.subject_type));
+}
+function withdrawScheduledUufTasks(db) {
+ for(const task of db.getAllSync("SELECT * FROM follow_up_tasks WHERE UPPER(task_type)='UF' AND status IN ('open','planned','pending','due','urgent','overdue','in_progress','disabled')")) {
+  if(hasFinalizedUufEvidence(db,task))continue;
+  if(hasResumableLegacyUuf(db,task)) {
+   db.runSync("UPDATE follow_up_tasks SET status='in_progress', lifecycle_status='in_progress' WHERE id=?",[task.id]);
+   continue;
+  }
+  db.runSync("UPDATE follow_up_tasks SET status='cancelled', lifecycle_status='cancelled', closed_reason='uuf_contextual_only' WHERE id=?",[task.id]);
+ }
+}
+
 function protectWomanTask(db, task, now) {
+ if(String(task.task_type).toUpperCase()==='UF'&&!['completed','completed_on_time','completed_late','closed','closed_final_reason','missed','cancelled','superseded'].includes(task.status)&&!hasFinalizedUufEvidence(db,task)) {
+  if(hasResumableLegacyUuf(db,task)) task={...task,status:'in_progress',lifecycle_status:'in_progress'};
+  else return {...task,status:'cancelled',lifecycle_status:'cancelled',closed_reason:'uuf_contextual_only',updated_at:now};
+ }
   const excluded = db.getFirstSync(
     "SELECT id, answers_json FROM form_responses WHERE household_id = ? AND form_code = 'HHQ' AND server_response_status = 'household_excluded' LIMIT 1",
     [task.household_id]);
@@ -71,6 +99,12 @@ function protectWomanTask(db, task, now) {
   const pregnancy = db.getFirstSync("SELECT * FROM pregnancies WHERE pregnancy_id = ?",
     [task.pregnancy_id || task.subject_id]);
   const womanId = task.woman_id || pregnancy?.woman_id || task.subject_id;
+  if (String(task.task_type).toUpperCase() === "PSF" &&
+      ["open", "planned", "pending", "due", "overdue", "urgent", "in_progress", "disabled"].includes(task.status || "open") &&
+      !db.getFirstSync("SELECT id FROM form_responses WHERE form_code = 'PSF' AND (task_id = ? OR (task_key IS NOT NULL AND task_key = ?)) AND COALESCE(server_response_status, '') NOT IN ('held', 'rejected', 'duplicate', 'superseded') LIMIT 1", [task.id, task.task_key || null]) &&
+      !isLocalPsfAgeEligible(db, womanId)) return { ...task, status: "cancelled", lifecycle_status: "cancelled",
+        closed_reason: "psf_age_ineligible", updated_at: now };
+
   if (["PSF", "PEF", "PFF", "POF", "BAF", "SBF", "NFF", "CDF"].includes(String(task.task_type).toUpperCase()) &&
       !["completed", "completed_on_time", "completed_late", "missed", "cancelled", "superseded", "closed", "closed_final_reason"].includes(task.status)) {
     const pendingStops = db.getAllSync(`SELECT answers_json, task_id, task_key FROM form_responses WHERE household_id = ? AND subject_id = ?
@@ -130,6 +164,8 @@ export function excludeLocalHousehold({ householdId, currentTaskId, reason, time
 
 export function listTasks(filters = {}) {
   const db = getDb();
+  withdrawAgeIneligiblePsfTasks(db);
+  withdrawScheduledUufTasks(db);
   const { status, task_type, locality_code, overdue } = filters;
 
   let sql = "SELECT * FROM follow_up_tasks WHERE 1=1";
@@ -467,6 +503,8 @@ function buildWorklistWhere(filters = {}) {
  */
 export async function listTasksPage(filters = {}) {
   const db = getDb();
+  withdrawAgeIneligiblePsfTasks(db);
+  withdrawScheduledUufTasks(db);
   const requestedLimit = Number(filters.limit);
   const limit = Number.isFinite(requestedLimit)
     ? Math.max(1, Math.min(WORKLIST_PAGE_SIZE, Math.trunc(requestedLimit)))
@@ -580,6 +618,8 @@ export function getTasksByIdentities(identities) {
 
 export function getTask(id) {
   const db = getDb();
+  withdrawAgeIneligiblePsfTasks(db);
+  withdrawScheduledUufTasks(db);
   try {
     const task = db.getFirstSync("SELECT * FROM follow_up_tasks WHERE id = ?", [id]);
     return task || null;
@@ -592,7 +632,7 @@ export function getTask(id) {
 export function getGeneratedTaskKeys(responseId, completedTaskId, completedTaskKey) {
   if (!responseId) return [];
   return (getDb().getAllSync(
-    "SELECT id, task_key FROM follow_up_tasks WHERE source_form_response_id = ? AND task_key IS NOT NULL AND (closed_reason IS NULL OR closed_reason != 'form_corrected') ORDER BY task_key",
+    "SELECT id, task_key FROM follow_up_tasks WHERE source_form_response_id = ? AND UPPER(task_type) != 'UF' AND task_key IS NOT NULL AND (closed_reason IS NULL OR closed_reason != 'form_corrected') ORDER BY task_key",
     [responseId],
   ) || [])
     .filter((task) => task.id !== completedTaskId && task.task_key !== completedTaskKey)
@@ -945,7 +985,7 @@ export function applyLocalNegativePefOutcome({ womanId, restoreAfterEnrollment =
       [womanId],
     );
     db.runSync("BEGIN TRANSACTION");
-    const restored = db.runSync(
+    const restored = !isLocalPsfAgeEligible(db, womanId) ? { changes: 0 } : db.runSync(
       `UPDATE follow_up_tasks
           SET status = 'planned', lifecycle_status = 'planned',
               closed_reason = NULL, closed_at = NULL, updated_at = ?
@@ -1621,7 +1661,7 @@ export async function countPendingResponses() {
     // fallback remains bounded in practice (browser storage already holds
     // deserialized rows), while native SQLite uses COUNT(*) above.
     return (db.getAllSync(
-      "SELECT * FROM form_responses WHERE sync_status = 'pending' ORDER BY created_at ASC",
+      "SELECT * FROM form_responses WHERE sync_status = 'pending' ORDER BY CASE WHEN UPPER(form_code)='UF' THEN 1 ELSE 0 END, created_at ASC",
       [],
     ) || []).length;
   } catch (error) {
@@ -1640,7 +1680,7 @@ export async function getPendingResponseBatch(limit = FORM_RESPONSE_BATCH_SIZE) 
   const boundedLimit = Math.max(1, Math.min(FORM_RESPONSE_BATCH_SIZE, Math.trunc(Number(limit) || FORM_RESPONSE_BATCH_SIZE)));
   const sql = `SELECT * FROM form_responses
     WHERE sync_status = 'pending'
-    ORDER BY created_at ASC, id ASC
+    ORDER BY CASE WHEN UPPER(form_code)='UF' THEN 1 ELSE 0 END, created_at ASC, id ASC
     LIMIT ?`;
   try {
     const rows = typeof db.getAllAsync === "function"
@@ -1661,7 +1701,7 @@ export function getPendingResponses() {
   const db = getDb();
   try {
     const responses = db.getAllSync(
-      "SELECT * FROM form_responses WHERE sync_status = 'pending' ORDER BY created_at ASC",
+      "SELECT * FROM form_responses WHERE sync_status = 'pending' ORDER BY CASE WHEN UPPER(form_code)='UF' THEN 1 ELSE 0 END, created_at ASC",
       [],
     );
     return responses || [];

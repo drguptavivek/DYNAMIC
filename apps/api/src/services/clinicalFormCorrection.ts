@@ -81,9 +81,10 @@ export async function getClinicalFormCorrectionContext(memberId: string, respons
   return withMemberForms(memberId, actorId, async context => {
     const source = sourceForm(context, responseId);
     const attachments = await getDb().select().from(schema.formAttachments).where(and(eq(schema.formAttachments.form_response_id, responseId), eq(schema.formAttachments.household_id, context.household.household_id), eq(schema.formAttachments.form_code, source.form_code)));
+    const answers = await getEffectiveFormAnswers(source);
     return { form_response_id: source.form_response_id, form_code: source.form_code, household_id: source.household_id, form_version: source.form_version,
       definition_note: "Correction controls use the currently published questionnaire with this submission's recorded answers. Additional legacy fields remain read only.",
-      definition: getClinicalCorrectionDefinition(source.form_code), answers: await getEffectiveFormAnswers(source), locked_fields: clinicalCorrectionLockedFields(source.form_code),
+      definition: getClinicalCorrectionDefinition(source.form_code, answers), answers, locked_fields: clinicalCorrectionLockedFields(source.form_code, answers),
       attachments: attachments.filter(image => image.uploaded_by_user_id === source.submitted_by_user_id).map(image => ({ attachment_id: image.attachment_id, question_name: image.question_name, display_name: image.display_name,
         download_path: `/members/${encodeURIComponent(memberId)}/forms/${encodeURIComponent(responseId)}/attachments/${encodeURIComponent(image.attachment_id)}` })) };
   });
@@ -104,7 +105,7 @@ function questionLabels(definition: Row, labels = new Map<string, string>()) {
 async function plan(context: Context, responseId: string, input: ReturnType<typeof parse>) {
   const source = sourceForm(context, responseId);
   if (input.form_response_id !== source.form_response_id) throw new ClinicalFormCorrectionError(409, "STALE_FORM", "Reload the selected saved questionnaire");
-  const definition = getClinicalCorrectionDefinition(source.form_code), before = await getEffectiveFormAnswers(source);
+  const before = await getEffectiveFormAnswers(source), definition = getClinicalCorrectionDefinition(source.form_code, before);
   let answers: Row;
   try { answers = validateClinicalCorrectionAnswers(source.form_code, definition, before, input.answers); }
   catch (error) { throw new ClinicalFormCorrectionError(400, "INVALID_CORRECTION", error instanceof Error ? error.message : "Invalid corrected answer"); }
@@ -189,6 +190,7 @@ export async function applyClinicalFormCorrection(memberId: string, responseId: 
     }
     for (const task of preview.schedule.withdrawn) await getDb().update(schema.followUpTasks).set({ status: "superseded", closed_at: now, closed_reason: "clinical_form_correction", superseded_by_event_id: eventId, updated_at: now }).where(eq(schema.followUpTasks.task_id, task.task_id));
     for (const item of [...preview.schedule.restored, ...preview.schedule.taskUpdates]) {
+      if (item.descriptor.task_type === "UF") continue;
       const { descriptor, task } = item;
       await getDb().update(schema.followUpTasks).set({ anchor_date: descriptor.anchor_date ?? null, window_start: descriptor.window_start ?? null,
         target_date: descriptor.target_date, deadline_date: descriptor.deadline_date ?? null, status: "planned", action_state: descriptor.action_state,

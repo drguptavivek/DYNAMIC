@@ -29,7 +29,7 @@ test("incorrect old PEF date is replaced by the exact canonical schedule without
 test("completed protocol rounds and ultrasound work never regenerate under date-shifted keys", () => {
   const input = fixture(); input.tasks = scheduled(input);
   const first = input.tasks.find(task => task.form_code === "PFF")!; first.status = "completed";
-  const ultrasound = input.tasks.find(task => task.form_code === "UF")!; ultrasound.status = "completed";
+  const ultrasound = { ...input.tasks[0], task_id: "legacy-uf", task_key: "legacy-uf", task_type: "UF", form_code: "UF", status: "completed" }; input.tasks.push(ultrasound);
   input.responses = [{ form_response_id: "pff-done", form_code: "PFF", task_id: first.task_id, household_id: hh, subject_id: pregnancy, response_status: "primary", answers_json: { pff_visit_date: "2026-11-28" } }];
   const plan = planClinicalCorrectionWorkflow(input);
   assert.deepEqual(plan.warnings, []); assert.ok(!plan.withdrawn.includes(first)); assert.ok(!plan.descriptors.some(task => task.protocol_visit_label === first.protocol_visit_label)); assert.ok(!plan.descriptors.some(task => task.form_code === "UF"));
@@ -70,7 +70,7 @@ test("repeated corrections restore only correction-owned closed tasks and remain
   const independent = { ...oldTasks[0], closed_reason: "refused" }; reverse.tasks[0] = independent; const guarded = planClinicalCorrectionWorkflow(reverse); assert.ok(!guarded.restored.some(task => task.task.task_id === input.tasks[0].task_id));
 });
 test("ultrasound availability corrections affect only unfinished UF tasks", () => {
-  const input = fixture(); input.after = { ...input.before, pef_any_time_during_pregnancy_ultrasound: 2 }; input.tasks = scheduled(input);
+  const input = fixture(); input.after = { ...input.before, pef_any_time_during_pregnancy_ultrasound: 2 }; input.tasks = scheduled(input); input.tasks.push({ ...input.tasks[0], task_id:"legacy-uf",task_key:"legacy-uf",task_type:"UF",form_code:"UF" });
   const plan = planClinicalCorrectionWorkflow(input); assert.equal(plan.descriptors.length, 0); assert.equal(plan.withdrawn.length, 1); assert.equal(plan.withdrawn[0].form_code, "UF");
 });
 test("PEF negative confirmation withdraws pregnancy work and returns canonical PSF work", () => {
@@ -116,4 +116,18 @@ test("task-key drafts and completed semantic duplicate work are preserved withou
   const replacement = canonical(input,input.after).find(task => task.protocol_visit_label === done.protocol_visit_label)!;
   input.tasks.push({ ...replacement, task_id: "duplicate-open", status: "planned" });
   const plan = planClinicalCorrectionWorkflow(input); assert.ok(plan.withdrawn.some(task => task.task_id === "duplicate-open")); assert.ok(!plan.withdrawn.includes(done));
+});
+
+
+test("BWQ age-only correction to45 withdraws unfinished PSF without creating PEF", () => {
+  const input = fixture(); input.source = {...input.source, form_code: "WQ", form_response_id: "wq", subject_id: woman};
+  input.pregnancy = undefined; input.woman!.tracking_status = "not_pregnant";
+  input.before = {wq_interview_date: "2026-11-28", wq_pregnant: 2, wq_age_last_birthday: 44};
+  input.after = {...input.before, wq_age_last_birthday: 45};
+  input.tasks = [{task_id: "psf-age", household_id: hh, subject_id: woman, woman_id: woman, subject_type: "woman", form_code: "PSF", task_type: "PSF", status: "planned", task_key: "psf-age"}];
+  const plan = planClinicalCorrectionWorkflow(input);
+  assert.deepEqual(plan.warnings, []);
+  assert.deepEqual(plan.descriptors, []);
+  assert.deepEqual(plan.withdrawn.map(task => task.task_id), ["psf-age"]);
+  assert.ok(plan.handledFields.includes("wq_age_last_birthday"));
 });

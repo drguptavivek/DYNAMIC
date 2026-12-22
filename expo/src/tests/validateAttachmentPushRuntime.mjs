@@ -26,6 +26,8 @@ try {
   let failing = true;
   let retries = 0;
   let lockUnavailable = false;
+  let parentUnavailable = false;
+  const draftRows = [];
   const editLocks = [];
   const taskRepository = {
     retryAttachmentUploadErrors() {
@@ -51,7 +53,7 @@ try {
       markEventsUploadErrorForResponses(ids) { for (const event of events) if (ids.includes(event.payload.form_response_id)) event.sync_status = "upload_error"; },
       markEventSynced(id) { events.find((row) => row.id === id).sync_status = "synced"; },
     },
-    "../questionnaires/questionnaireDraftRepository.js": { listQuestionnaireDraftsForSync: async () => [] },
+    "../questionnaires/questionnaireDraftRepository.js": { listQuestionnaireDraftsForSync: async () => draftRows, toDraftSyncRecord: draft => draft, removeQuestionnaireDraft: async () => true },
   };
   const context = vm.createContext({
     console, taskRepository, ...workflow, resolveAttachmentWomanId,
@@ -68,6 +70,7 @@ try {
     markAttachmentUploadError: async (id, error) => Object.assign(images.find((row) => row.attachment_id === id), { sync_status: "upload_error", error }),
     uploadAttachment: (parameters) => uploadAttachment({ ...parameters, uploadFile: async ({ attachment }) => {
       timeline.push(`image:${attachment.form_response_id}`);
+      if (attachment.form_code === "UF") assert.equal(responses.find(row => row.id === "PEF-context").sync_status, "synced", "The parent PEF must be accepted before contextual UUF images upload");
       assert.equal(responses.find((row) => row.id === "HHQ").sync_status, "synced", "HHQ must reach the server before image ownership checks");
       assert.deepEqual(await readFile(attachment.local_uri), imageBytes);
       if (failing && attachment.form_code === "PEF") throw new Error("Attachment upload network request failed");
@@ -76,7 +79,13 @@ try {
     fetch: async (_url, options) => {
       assert.ok(editLocks.some(row => row.id === "HHQ" && row.reason === "manual_sync"), "Pending BHQ edits must lock before its upload snapshot is sent");
       const body = JSON.parse(options.body);
+      if (_url.endsWith("/sync/drafts")) {
+        assert.equal(responses.find(row => row.id === "PEF-draft-parent").sync_status, "synced", "A pending parent PEF must sync before its contextual UUF draft backup");
+        timeline.push(`drafts:${body.drafts.map(row => row.draft_id).join(",")}`);
+        return { ok: true, json: async () => ({ data: { synced: body.drafts.length } }) };
+      }
       requests.push(body);
+      if (parentUnavailable && body.records.some(row => row.data.id === "PEF-context")) return { ok: false, statusText: "Offline" };
       timeline.push(`forms:${body.records.filter((row) => row.type === "form_response").map((row) => row.data.id).join(",")}`);
       return { ok: true, json: async () => ({ data: { accepted_records: body.records.map((row) => row.data.id) } }) };
     },
@@ -118,6 +127,28 @@ try {
   assert.equal(requests.length, requestCount, "A failed durable edit lock aborts before any server request");
   assert.equal(responses.find(row => row.id === "HHQ").sync_status, "pending");
   console.log("Validated actual sync push runtime: HHQ first, image failures block owning forms/events, preserve local bytes, and successful retry permits forms.");
+  lockUnavailable = false;
+  responses.find(row => row.id === "HHQ").sync_status = "synced";
+  const parent = { id: "PEF-context", form_code: "PEF", household_id: "2-02-0001-01", subject_id: "pregnancy-context", answers_json: {}, sync_status: "pending" };
+  const uuf = { id: "UF-context", form_code: "UF", household_id: parent.household_id, subject_id: parent.subject_id, answers_json: { uf_upload_only: true }, sync_status: "pending" };
+  responses.push(parent, uuf);
+  images.push({ ...images[0], attachment_id: "image-UF-context", form_response_id: uuf.id, form_code: "UF", question_name: "uf_ultrasound_reports", sync_status: "pending" });
+  parentUnavailable = true;
+  await assert.rejects(context.runPush(), /Push sync failed: Offline/);
+  assert.equal(uuf.sync_status, "pending");
+  assert.ok(!timeline.includes("image:UF-context"), "A failed PEF push must not attempt dependent UUF uploads");
+  parentUnavailable = false;
+  const contextual = await context.runPush();
+  assert.equal(contextual.pushed, 2);
+  assert.equal(contextual.attachments, 1);
+  assert.ok(timeline.indexOf("forms:PEF-context") < timeline.indexOf("image:UF-context"));
+  assert.equal(uuf.task_id, undefined, "Contextual UUF remains taskless");
+  responses.push({ ...parent, id: "PEF-draft-parent", subject_id: "pregnancy-draft", sync_status: "pending" });
+  draftRows.push({ draft_id: "uuf-draft", form_code: "UF", subject_id: "pregnancy-draft", task_id: null });
+  const backup = await context.runPush();
+  assert.equal(backup.drafts, 1);
+  assert.ok(timeline.indexOf("forms:PEF-draft-parent") < timeline.indexOf("drafts:uuf-draft"));
+  console.log("Contextual taskless UUF waits for accepted PEF before image upload/draft backup; failed parent pushes preserve pending work for retry.");
 } finally {
   await rm(root, { recursive: true, force: true });
 }

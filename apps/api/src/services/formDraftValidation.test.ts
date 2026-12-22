@@ -4,6 +4,17 @@ import {correctedDraftLanguage,draftLocale,draftFormCodes,formDraftDefinition,fo
 import {createBhqDraftChanges} from "../../../../shared/bhqDraftCorrections.cjs";
 import {mergeCorrectedDraftBackup} from "./formDraftBackup";
 const hh="2-39-0001-01";
+
+test("UF draft corrections use the saved variant and preserve identity and uploaded recovery data",()=>{
+ const legacy={uf_ultrasound_facility:"Original",uf_pregnancy_id:"p"};
+ assert.equal(validateFormDraftAnswers("UF",legacy,{...legacy,uf_ultrasound_facility:"Verified"},hh).uf_ultrasound_facility,"Verified");
+ assert.throws(()=>validateFormDraftAnswers("UF",legacy,{...legacy,uf_pregnancy_id:"other"},hh),/read.only/);
+ const upload={uf_upload_only:true,uf_ultrasound_reports:{reports:[]},uf_ultrasound_facility:"Preserved"};
+ assert.ok(JSON.stringify(formDraftDefinition("UF",upload)).includes('uf_ultrasound_reports'));
+ assert.equal(JSON.stringify(formDraftDefinition("UF",upload)).includes('uf_ultrasound_facility'),false);
+ assert.throws(()=>validateFormDraftAnswers("UF",upload,{...upload,uf_ultrasound_facility:"Changed"},hh),/read.only|unsupported/);
+ assert.throws(()=>validateFormDraftAnswers("UF",upload,{...upload,uf_ultrasound_reports:{reports:[{}]}},hh),/read.only/);
+});
 test("all catalogue drafts allow unfinished answers and supported language changes",()=>{
  assert.equal(draftFormCodes().length,12);
  for(const code of draftFormCodes()){

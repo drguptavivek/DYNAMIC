@@ -30,7 +30,7 @@ router.get("/config", requireAuth, async (_req: Request, res: Response) => {
  */
 router.get("/forms", requireAuth, async (_req: Request, res: Response) => {
   try {
-    sendSuccess(res, { forms: await getAllEffectiveFormMetadata(_req.user?.site_id ?? undefined) });
+    sendSuccess(res, { forms: await getAllEffectiveFormMetadata(_req.user?.site_id ?? undefined, _req.get("X-Dynamic-UUF") === "1") });
   } catch (error) {
     console.error("Forms metadata error:", error);
     sendError(res, 500, "FORMS_METADATA_ERROR", "Error fetching forms metadata");
@@ -50,7 +50,7 @@ router.get("/forms/batch", requireAuth, async (req: Request, res: Response) => {
       .filter(Boolean);
 
     sendSuccess(res, {
-      forms: await getRequestedEffectiveFormsWithJson(codes, req.user?.site_id ?? undefined),
+      forms: await getRequestedEffectiveFormsWithJson(codes, req.user?.site_id ?? undefined, req.get("X-Dynamic-UUF") === "1"),
     });
   } catch (error) {
     console.error("Forms batch error:", error);
@@ -64,7 +64,7 @@ router.get("/forms/batch", requireAuth, async (req: Request, res: Response) => {
  */
 router.get("/forms/:code/latest", requireAuth, async (req: Request, res: Response) => {
   try {
-    const metadata = await getEffectiveFormMetadata(req.params.code, req.user?.site_id ?? undefined);
+    const metadata = await getEffectiveFormMetadata(req.params.code, req.user?.site_id ?? undefined, req.get("X-Dynamic-UUF") === "1");
 
     if (!metadata) {
       return sendError(res, 404, "FORM_NOT_FOUND", `Form code ${req.params.code} not found`);
@@ -83,7 +83,7 @@ router.get("/forms/:code/latest", requireAuth, async (req: Request, res: Respons
  */
 router.get("/forms/:code/latest/json", requireAuth, async (req: Request, res: Response) => {
   try {
-    const formJson = await getEffectiveFormJson(req.params.code, req.user?.site_id ?? undefined);
+    const formJson = await getEffectiveFormJson(req.params.code, req.user?.site_id ?? undefined, req.get("X-Dynamic-UUF") === "1");
 
     if (!formJson) {
       return sendError(res, 404, "FORM_NOT_FOUND", `Form code ${req.params.code} not found`);
@@ -102,7 +102,7 @@ router.get("/forms/:code/latest/json", requireAuth, async (req: Request, res: Re
  */
 router.get("/forms/:code", requireAuth, async (req: Request, res: Response) => {
   try {
-    const formJson = await getEffectiveFormJson(req.params.code, req.user?.site_id ?? undefined);
+    const formJson = await getEffectiveFormJson(req.params.code, req.user?.site_id ?? undefined, req.get("X-Dynamic-UUF") === "1");
 
     if (!formJson) {
       return sendError(res, 404, "FORM_NOT_FOUND", `Form code ${req.params.code} not found`);
