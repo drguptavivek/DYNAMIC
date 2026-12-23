@@ -264,18 +264,20 @@ assert.equal(buildHouseholdMapsUrl({ latitude: 91, longitude: 2 }), null);
 const compiled = await build({ entryPoints: [fileURLToPath(new URL("../components/forms/renderers/GpsRenderer.js", import.meta.url))],
   bundle: true, write: false, format: "cjs", platform: "node", jsx: "automatic", loader: { ".js": "jsx" },
   plugins: [{ name: "gps-native-mocks", setup(builder) {
-    builder.onResolve({ filter: /^(react|react\/jsx-runtime|react-native|expo-location)$|\/(QuestionFrame|appLockMediaActivity)\.js$/ },
+    builder.onResolve({ filter: /^(react|react\/jsx-runtime|react-native|expo-location|expo)$|\/(QuestionFrame|appLockMediaActivity)\.js$/ },
       args => ({ path: args.path, namespace: "mock" }));
     builder.onLoad({ filter: /.*/, namespace: "mock" }, args => ({ contents:
       args.path === "react" ? 'export default {}; export const useState=x=>globalThis.gpsHarness.state(x),useRef=x=>globalThis.gpsHarness.ref(x),useEffect=(x,deps)=>globalThis.gpsHarness.effect(x,deps);' :
       args.path === "react/jsx-runtime" ? 'export const Fragment="Fragment",jsx=(type,props)=>({type,props}),jsxs=jsx;' :
-      args.path === "react-native" ? 'export const Text="Text",Pressable="Pressable",ActivityIndicator="ActivityIndicator";export const Alert={alert:(...args)=>globalThis.gpsHarness.alert(...args)},Linking={openURL:url=>globalThis.gpsHarness.openURL(url)};' :
+      args.path === "expo" ? 'export const requireOptionalNativeModule=name=>{if(name!=="DynamicLocation")throw Error(name);return globalThis.gpsHarness?.nativeModule;};' :
+      args.path === "react-native" ? 'export const Platform={OS:globalThis.gpsPlatform||"web"};export const Text="Text",Pressable="Pressable",ActivityIndicator="ActivityIndicator";export const Alert={alert:(...args)=>globalThis.gpsHarness.alert(...args)},Linking={openURL:url=>globalThis.gpsHarness.openURL(url)};' :
       args.path === "expo-location" ? 'export const Accuracy={BestForNavigation:6},requestForegroundPermissionsAsync=()=>globalThis.gpsHarness.permission(),hasServicesEnabledAsync=async()=>globalThis.gpsHarness.servicesEnabled,watchPositionAsync=(...a)=>globalThis.gpsHarness.watch(...a);' :
       args.path.endsWith("/appLockMediaActivity.js") ? 'export const beginAppLockMediaActivity=()=>globalThis.gpsHarness.beginPermission(),endAppLockMediaActivity=()=>globalThis.gpsHarness.endPermission();' :
       'export const QuestionFrame="QuestionFrame",controlStyles={};'
     }));
   } }] });
 const module = { exports: {} }; new Function("module", "exports", compiled.outputFiles[0].text)(module, module.exports);
+let renderer = module.exports.GpsRenderer;
 let hooks = [], cursor = 0, cleanup, effectQuestion, changes = 0, requested = 0, removed = 0, callback;
 let urls = [], alerts = [], rendererRemoveError = false, rendererWatchError = null;
 globalThis.gpsHarness = {
@@ -292,7 +294,7 @@ globalThis.gpsHarness = {
 let question = { name: "hhq_gps_latitude", survey: { data: { unrelated_answer: "keep", ...saved }, nativeText: {
   gps_open_google_maps: { hi: "Hindi maps" } }, setValue(name, value) { this.data[name] = value; }, mergeData(values) { Object.assign(this.data, values); } }, value: 0 };
 function nodes(node) { return Array.isArray(node) ? node.flatMap(nodes) : node && typeof node === "object" ? [node, ...nodes(node.props?.children)] : []; }
-function render() { cursor = 0; return nodes(module.exports.GpsRenderer({ question, locale: "hi", onChange: () => changes++ })); }
+function render() { cursor = 0; return nodes(renderer({ question, locale: "hi", onChange: () => changes++ })); }
 const buttons = () => render().filter(n => n.type === "Pressable");
 assert.doesNotMatch(JSON.stringify(render()), /Accuracy \(metres\)|25 metres|25-metre/);
 assert.ok(!render().filter(n => n.type === "Text").some(n => [].concat(n.props.children).includes(25)),
@@ -452,5 +454,53 @@ for (const key of ["gps_latitude", "gps_longitude", "gps_waiting_for_accuracy", 
   "gps_maps_unavailable", "gps_device_settings_required", "capture_gps", "gps_capturing", "gps_checking_services", "gps_precise_location_required", "not_captured", "location_permission_was_not_granted", "requesting_location_permission"]) {
   assert.ok(NATIVE_FORM_TEXT.HHQ[key], key + " must be available for translation/codebook");
 }
+// The Android renderer must use the owned native provider, not the Expo fused watch.
+cleanup(); hooks = []; cleanup = null;
+let nativeResolve, nativeReject, nativeRequest, nativeProgress, nativeCancelled = [], nativeEventsRemoved = 0;
+globalThis.gpsHarness.nativeModule = {
+  addListener(name, listener) { assert.equal(name, "onProgress"); nativeProgress = listener; return { remove() { nativeEventsRemoved++; } }; },
+  captureAsync(id, timeout) {
+    nativeRequest = id; assert.ok(timeout > 0 && timeout <= 60000);
+    return new Promise((resolve, reject) => { nativeResolve = resolve; nativeReject = reject; });
+  },
+  cancelCapture(id) { nativeCancelled.push(id); },
+};
+globalThis.gpsPlatform = "android";
+const androidModule = { exports: {} };
+new Function("module", "exports", compiled.outputFiles[0].text)(androidModule, androidModule.exports);
+renderer = androidModule.exports.GpsRenderer;
+globalThis.gpsHarness.watch = () => { throw new Error("Android must not request Expo's fused watch"); };
+question = { name: "hhq_gps_latitude", survey: { data: { ...saved, unrelated_answer: "keep Android answers" },
+  setValue(name, value) { this.data[name] = value; } } };
+const androidCapture = buttons()[0].props.onPress(); await flush();
+assert.ok(nativeRequest); assert.equal(buttons()[0].props.disabled, true);
+nativeProgress({ requestId: "another-capture", accuracy: 80, provider: "network" });
+assert.doesNotMatch(JSON.stringify(render()), /Best reported accuracy/);
+nativeProgress({ requestId: nativeRequest, accuracy: 80.4, provider: "network" });
+assert.match(JSON.stringify(render()), /81 metres/);
+assert.deepEqual(question.survey.data, { ...saved, unrelated_answer: "keep Android answers" });
+nativeResolve({ requestId: nativeRequest, timestamp: Date.now() - 30000, provider: "gps",
+  coords: { latitude: 28.8, longitude: 77.6, accuracy: 25 } });
+await androidCapture;
+assert.deepEqual(question.survey.data, { hhq_gps_latitude: 28.8, hhq_gps_longitude: 77.6, unrelated_answer: "keep Android answers" },
+  "Native monotonic freshness is authoritative even if JS delivery was delayed");
+assert.equal(buttons()[0].props.disabled, false); assert.ok(nativeCancelled.includes(nativeRequest));
+const keptAndroid = JSON.stringify(question.survey.data);
+for (const [code, message] of [["E_LOCATION_ACCURACY", "did not reach"], ["E_LOCATION_NATIVE", "could not start"]]) {
+  const pending = buttons()[0].props.onPress(); await flush();
+  nativeReject(Object.assign(new Error(code), { code })); await pending;
+  assert.match(JSON.stringify(render()), new RegExp(message));
+  assert.equal(buttons()[0].props.disabled, false);
+  assert.equal(JSON.stringify(question.survey.data), keptAndroid);
+}
+const cancelAndroid = buttons()[0].props.onPress(); await flush();
+const cancelledId = nativeRequest, staleResult = nativeResolve;
+buttons()[1].props.onPress(); await cancelAndroid;
+assert.ok(nativeCancelled.includes(cancelledId));
+staleResult({ requestId: cancelledId, timestamp: Date.now(), provider: "network", coords: { latitude: 1, longitude: 2, accuracy: 5 } });
+await flush(); assert.equal(JSON.stringify(question.survey.data), keptAndroid);
+assert.equal(buttons()[0].props.disabled, false); assert.ok(nativeEventsRemoved >= 4);
+cleanup(); delete globalThis.gpsPlatform;
+
 delete globalThis.gpsHarness;
 console.log("Validated GPS permission/settings app-lock grace, native settings recovery, cleanup failures, cancellation/deadlines, ownership, offline accuracy, saved answers, map links and translation.");

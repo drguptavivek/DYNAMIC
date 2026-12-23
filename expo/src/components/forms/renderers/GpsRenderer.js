@@ -1,15 +1,20 @@
 import React, { useEffect, useRef, useState } from "react";
-import { ActivityIndicator, Alert, Linking, Pressable, Text } from "react-native";
+import { ActivityIndicator, Alert, Linking, Platform, Pressable, Text } from "react-native";
 import * as Location from "expo-location";
+import { requireOptionalNativeModule } from "expo";
+import { createSystemLocationSource } from "../../../lib/systemLocationSource.js";
 
-import { getNativeFormText, NATIVE_FORM_TEXT } from "../../../lib/nativeFormText.js";
+import { formatNativeFormText, getNativeFormText, NATIVE_FORM_TEXT } from "../../../lib/nativeFormText.js";
 import { buildHouseholdMapsUrl, readHouseholdGps } from "../../../lib/householdGps.js";
 import { startHouseholdGpsCapture } from "../../../lib/gpsCapture.js";
 import { QuestionFrame, controlStyles } from "./QuestionFrame.js";
 
+const nativeLocation = Platform.OS === "android" ? requireOptionalNativeModule("DynamicLocation") : null;
+
 export function GpsRenderer({ locale, question, onChange }) {
   const [status, setStatus] = useState("");
   const [capturing, setCapturing] = useState(false);
+  const [bestAccuracy, setBestAccuracy] = useState(null);
   const activeCapture = useRef(null);
   const mounted = useRef(true);
   const currentQuestion = useRef(question);
@@ -23,6 +28,7 @@ export function GpsRenderer({ locale, question, onChange }) {
     mounted.current = true;
     setCapturing(false);
     setStatus("");
+    setBestAccuracy(null);
     return () => {
       mounted.current = false;
       const operation = activeCapture.current;
@@ -35,10 +41,17 @@ export function GpsRenderer({ locale, question, onChange }) {
     if (readOnly || activeCapture.current) return;
     setCapturing(true);
     setStatus("gps_checking_services");
-    const operation = startHouseholdGpsCapture(Location, {
+    setBestAccuracy(null);
+    const source = Platform.OS === "android" ? createSystemLocationSource(Location, nativeLocation) : Location;
+    const operation = startHouseholdGpsCapture(source, {
       onRequestingPermission: () => { if (mounted.current && currentQuestion.current === question) setStatus("requesting_location_permission"); },
       onCheckingSettings: () => { if (mounted.current && currentQuestion.current === question) setStatus("gps_checking_services"); },
-      onWaiting: () => { if (mounted.current && currentQuestion.current === question) setStatus("gps_waiting_for_accuracy"); },
+      onWaiting: progress => {
+        if (mounted.current && currentQuestion.current === question) {
+          setStatus("gps_waiting_for_accuracy");
+          if (Number.isFinite(progress?.accuracy)) setBestAccuracy(Math.ceil(progress.accuracy));
+        }
+      },
     });
     activeCapture.current = operation;
     try {
@@ -93,6 +106,9 @@ export function GpsRenderer({ locale, question, onChange }) {
         <Text style={controlStyles.buttonText}>{text("gps_open_google_maps")}</Text>
       </Pressable> : null}
       {status ? <Text accessibilityLiveRegion="polite" style={controlStyles.status}>{text(status)}</Text> : null}
+      {bestAccuracy !== null && ["gps_waiting_for_accuracy", "gps_accuracy_not_reached"].includes(status) ?
+        <Text accessibilityLiveRegion="polite" style={controlStyles.status}>{formatNativeFormText(question.survey,
+          "gps_reported_accuracy", NATIVE_FORM_TEXT.HHQ.gps_reported_accuracy, { accuracy: bestAccuracy }, locale)}</Text> : null}
     </QuestionFrame>
   );
 }

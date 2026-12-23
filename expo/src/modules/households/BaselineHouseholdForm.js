@@ -433,7 +433,7 @@ export function BaselineHouseholdForm({
         options.value,
       );
       answerSnapshotRef.current = nextSnapshot;
-      setRenderAnswerData(cloneSurveyData(nextSnapshot) || {});
+      setRenderAnswerData(nextSnapshot);
       setPreviewSignature("");
       if (options.name === HOUSEHOLD_CONSENT_FIELD) {
         const consentDeclined = Number(options.value) === 2;

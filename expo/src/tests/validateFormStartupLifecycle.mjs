@@ -95,7 +95,12 @@ const imports = {
 };
 const revisionTimers = new Map();
 let revisionTimerId = 0;
-const context = { exports: {},
+let fullSnapshotClones = 0;
+const countedJson = { ...JSON, parse: JSON.parse, stringify(value, ...args) {
+  if (Array.isArray(value?.hhq_household_members) && value.hhq_household_members.length === 50) fullSnapshotClones++;
+  return JSON.stringify(value, ...args);
+} };
+const context = { exports: {}, JSON: countedJson,
   setTimeout(callback, delay) {
     if (delay !== 250) return setTimeout(callback, delay);
     const id = --revisionTimerId;
@@ -226,6 +231,34 @@ assert.equal(models.length, 2, "restored draft rerenders retain the same model a
 // Exercise the summary and checklist handlers in the same mobile component harness.
 languageStateSlot.value = "locked";
 const rosterModel = models[1];
+// Exercise the actual value-change host with a large roster, not a duplicated merge implementation.
+const largeRoster = Array.from({ length: 50 }, (_, index) => ({ member_name: `Large member ${index + 1}`, member_age_years: 30, member_sex: 2 }));
+rosterModel.setValue("hhq_household_members", largeRoster);
+const retainedRender = currentRenderer().props.answerData;
+const retainedBytes = JSON.stringify(retainedRender);
+fullSnapshotClones = 0;
+const typingStarted = performance.now();
+for (let index = 0; index < 50; index++) rosterModel.setValue("hhq_household_head_name", `Typing ${index}`);
+const typingElapsed = performance.now() - typingStarted;
+assert.equal(fullSnapshotClones, 50, "Each typing update deep-clones the full live answer set once, never twice");
+assert.equal(JSON.stringify(retainedRender), retainedBytes, "Later typing must not mutate the previous render snapshot");
+const typedRender = currentRenderer().props.answerData;
+rosterModel.getQuestionByName("hhq_household_members").panels[0].getQuestionByName("member_name").value = "Changed member";
+assert.equal(typedRender.hhq_household_members[0].member_name, "Large member 1", "Nested roster edits must not mutate prior render data");
+rosterModel.setValue("hhq_gps_longitude", 77.31);
+rosterModel.setValue("hhq_gps_latitude", 28.41);
+const beforeClear = currentRenderer().props.answerData;
+rosterModel.setValue("hhq_household_head_name", "");
+assert.equal(beforeClear.hhq_household_head_name, "Typing 49", "Clearing a field must leave the previous snapshot intact");
+assert.equal(currentRenderer().props.answerData.hhq_household_head_name, undefined);
+assert.equal(typedRender.hhq_gps_latitude, undefined, "A later GPS capture cannot modify a previous renderer snapshot");
+rosterModel.setValue("hhq_household_head_name", "Saved head");
+await currentRenderer().props.onSaveDraft({ manual: true, silent: true });
+assert.equal(savedDrafts.at(-1).payload.hhq_household_members[0].member_name, "Changed member");
+assert.equal(savedDrafts.at(-1).payload.hhq_gps_latitude, 28.41);
+assert.equal(savedDrafts.at(-1).payload.hhq_household_head_name, "Saved head");
+console.log(`BHQ actual host: 50 members / 50 typing changes use 50 full snapshots instead of 100; host ${typingElapsed.toFixed(1)}ms. Earlier nested snapshots, cleared fields, GPS and saved answers remain isolated.`);
+
 rosterModel.setValue("hhq_household_members", Array.from({ length: 20 }, (_, index) => ({
   member_name: `Member ${index + 1}`, member_age_years: 30, member_sex: 2,
 })));
