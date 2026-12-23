@@ -7,7 +7,7 @@ internal data class LocationFix(
 
 internal interface LocationDriver {
   fun nowNanos(): Long
-  fun start(provider: String, receive: (LocationFix) -> Unit, disabled: (String) -> Unit)
+  fun start(provider: String, receive: (LocationFix) -> Unit, availability: (String, Boolean) -> Unit)
   fun stop()
   fun schedule(delayMs: Long, action: () -> Unit): () -> Unit
 }
@@ -21,12 +21,14 @@ internal class LocationCapture(
 ) {
   private val started = driver.nowNanos()
   private val deadline = started + timeoutMs.coerceIn(1, 60_000) * 1_000_000
+  private val registeredProviders = mutableSetOf<String>()
   private val activeProviders = mutableSetOf<String>()
   private var cancelTimer: (() -> Unit)? = null
   private var finished = false
   private var bestAccuracy = Double.POSITIVE_INFINITY
   private var bestProvider = ""
   private var lastProgress = Long.MIN_VALUE
+  private var reportedMetres = Double.POSITIVE_INFINITY
 
   fun start(providers: List<String>) {
     if (finished) return
@@ -40,7 +42,8 @@ internal class LocationCapture(
       if (finished) break
       activeProviders.add(provider)
       try {
-        driver.start(provider, ::receive, ::disabled)
+        driver.start(provider, ::receive, ::providerAvailability)
+        registeredProviders.add(provider)
       } catch (_: SecurityException) {
         permissionDenied = true
         activeProviders.remove(provider)
@@ -63,14 +66,20 @@ internal class LocationCapture(
       fix.elapsedNanos > now + 1_000_000_000 || now - fix.elapsedNanos > 10_000_000_000) return
     if (fix.accuracy <= 25.0) return finish(null, fix)
     if (fix.accuracy < bestAccuracy) { bestAccuracy = fix.accuracy; bestProvider = fix.provider }
-    if (lastProgress == Long.MIN_VALUE || now - lastProgress >= 3_000_000_000) {
+    val metres = kotlin.math.ceil(bestAccuracy)
+    if (metres < reportedMetres && (lastProgress == Long.MIN_VALUE || now - lastProgress >= 3_000_000_000)) {
+      reportedMetres = metres
       lastProgress = now
       safe { progress(bestAccuracy, bestProvider) }
     }
   }
 
-  private fun disabled(provider: String) {
+  private fun providerAvailability(provider: String, enabled: Boolean) {
     if (finished) return
+    if (enabled) {
+      if (provider in registeredProviders) activeProviders.add(provider)
+      return
+    }
     activeProviders.remove(provider)
     if (activeProviders.isEmpty()) finish("E_LOCATION_PROVIDERS")
   }

@@ -95,15 +95,15 @@ class DynamicLocationModule : Module() {
 
 private class AndroidLocationDriver(private val manager: LocationManager, private val handler: Handler) : LocationDriver {
   private var receive: ((LocationFix) -> Unit)? = null
-  private var disabled: ((String) -> Unit)? = null
+  private var availability: ((String, Boolean) -> Unit)? = null
   private val listener = object : LocationListener {
     override fun onLocationChanged(location: Location) {
       receive?.invoke(LocationFix(location.latitude, location.longitude,
         if (location.hasAccuracy()) location.accuracy.toDouble() else Double.NaN,
         location.time.toDouble(), location.elapsedRealtimeNanos, location.provider ?: "unknown"))
     }
-    override fun onProviderDisabled(provider: String) { disabled?.invoke(provider) }
-    override fun onProviderEnabled(provider: String) { }
+    override fun onProviderDisabled(provider: String) { availability?.invoke(provider, false) }
+    override fun onProviderEnabled(provider: String) { availability?.invoke(provider, true) }
     @Deprecated("Legacy Android callback")
     override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) { }
   }
@@ -111,15 +111,15 @@ private class AndroidLocationDriver(private val manager: LocationManager, privat
   override fun nowNanos() = SystemClock.elapsedRealtimeNanos()
 
   @Suppress("MissingPermission")
-  override fun start(provider: String, receive: (LocationFix) -> Unit, disabled: (String) -> Unit) {
+  override fun start(provider: String, receive: (LocationFix) -> Unit, availability: (String, Boolean) -> Unit) {
     this.receive = receive
-    this.disabled = disabled
+    this.availability = availability
     manager.requestLocationUpdates(provider, 1_000L, 0f, listener, Looper.getMainLooper())
   }
 
   override fun stop() {
     receive = null
-    disabled = null
+    availability = null
     manager.removeUpdates(listener)
   }
 

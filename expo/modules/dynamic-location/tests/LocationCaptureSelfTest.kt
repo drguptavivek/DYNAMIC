@@ -3,7 +3,7 @@ package expo.modules.dynamiclocation
 private class FakeDriver : LocationDriver {
   var now = 100_000_000_000L
   var receive: ((LocationFix) -> Unit)? = null
-  var disabled: ((String) -> Unit)? = null
+  var availability: ((String, Boolean) -> Unit)? = null
   var timeout: (() -> Unit)? = null
   val starts = mutableListOf<String>()
   val failures = mutableSetOf<String>()
@@ -14,11 +14,11 @@ private class FakeDriver : LocationDriver {
   var scheduleThrows = false
   var permissionThrows = false
   override fun nowNanos() = now
-  override fun start(provider: String, receive: (LocationFix) -> Unit, disabled: (String) -> Unit) {
+  override fun start(provider: String, receive: (LocationFix) -> Unit, availability: (String, Boolean) -> Unit) {
     starts.add(provider)
     if (permissionThrows) throw SecurityException("permission revoked")
     if (provider in failures) throw IllegalArgumentException("provider failed")
-    this.receive = receive; this.disabled = disabled
+    this.receive = receive; this.availability = availability
     instantFix?.let(receive)
   }
   override fun stop() { stopCount++; if (stopThrows) throw IllegalStateException("native cleanup failed") }
@@ -77,6 +77,12 @@ fun main() {
     check(progress == listOf(80.0 to "network"))
     driver.now += 3_000_000_000; driver.receive!!(driver.fix(60.0))
     check(progress.last() == (60.0 to "gps"))
+    driver.now += 3_000_000_000
+    driver.receive!!(driver.fix(59.5))
+    driver.receive!!(driver.fix(100.0, "network"))
+    check(progress.size == 2)
+    driver.receive!!(driver.fix(40.0))
+    check(progress.size == 3 && progress.last() == (40.0 to "gps"))
     driver.timeout!!(); check(code == "E_LOCATION_ACCURACY")
   }
   for (action in listOf("cancel", "disabled", "timeout", "success")) test {
@@ -84,7 +90,7 @@ fun main() {
     val capture = LocationCapture(driver, 60_000, { _, _ -> settles++ }); capture.start(listOf("gps"))
     when (action) {
       "cancel" -> capture.cancel()
-      "disabled" -> driver.disabled!!("gps")
+      "disabled" -> driver.availability!!("gps", false)
       "timeout" -> driver.timeout!!()
       else -> driver.receive!!(driver.fix())
     }
@@ -122,8 +128,20 @@ fun main() {
   test {
     val driver = FakeDriver(); var result: LocationFix? = null
     LocationCapture(driver, 60_000, { _, fix -> result = fix }).start(listOf("network", "gps"))
-    driver.disabled!!("network"); check(driver.stopCount == 0)
+    driver.availability!!("network", false); check(driver.stopCount == 0)
     driver.receive!!(driver.fix()); check(result != null && driver.stopCount == 1)
+  }
+  test {
+    val driver = FakeDriver()
+    var accepted: LocationFix? = null
+    LocationCapture(driver, 60_000, { code, fix -> check(code == null); accepted = fix }).start(listOf("network", "gps"))
+    driver.receive!!(driver.fix(100.0, "network"))
+    driver.availability!!("gps", false)
+    driver.receive!!(driver.fix(15.0))
+    check(accepted == null)
+    driver.availability!!("gps", true)
+    driver.receive!!(driver.fix(10.0))
+    check(accepted?.accuracy == 10.0 && driver.stopCount == 1 && driver.timerCancelled)
   }
   println("Dynamic native location coordinator: $cases tests passed (strict accuracy, monotonic freshness, provider fallback, cancellation and teardown).")
 }
