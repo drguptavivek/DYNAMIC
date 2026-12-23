@@ -199,14 +199,14 @@ const draft1 = await saveQuestionnaireDraft({
 });
 const save1Selects = selectCallsSince(db, mark);
 assert.ok(
-  save1Selects.length <= 2,
-  `saveQuestionnaireDraft should issue at most 2 SELECTs, got ${save1Selects.length}`,
+  save1Selects.length <= 3,
+  `saveQuestionnaireDraft should issue at most 3 SELECTs, got ${save1Selects.length}`,
 );
 assert.ok(
   save1Selects.every((sql) => !/^SELECT\s+\*/i.test(sql) && !/\bjson_payload\b/i.test(sql)),
   `saveQuestionnaireDraft native matching must not select json_payload: ${save1Selects.join(" | ")}`,
 );
-assert.ok(save1Selects.every((sql) => /\btask_id\b/i.test(sql) && /\bsubject_type\b/i.test(sql)));
+assert.ok(save1Selects.every((sql) => /\btask_id\b/i.test(sql) && /\bsubject_type\b/i.test(sql) || /^SELECT draft_status FROM questionnaire_drafts WHERE draft_id = \?$/i.test(sql)));
 
 assert.equal(draft1.draft_status, "active");
 assert.deepEqual(draft1.json_payload, { hhq_site_id: 1 });
@@ -223,7 +223,7 @@ const directlyResaved = await saveQuestionnaireDraft({
   completionState: { currentPageName: "page_direct" },
 });
 const directSaveSelects = selectCallsSince(db, mark);
-assert.ok(directSaveSelects.length <= 2);
+assert.ok(directSaveSelects.length <= 3);
 assert.ok(
   directSaveSelects.every((sql) => !/^SELECT\s+\*/i.test(sql) && !/\bjson_payload\b/i.test(sql)),
   `direct-ID save must not select json_payload: ${directSaveSelects.join(" | ")}`,
@@ -280,8 +280,8 @@ const draft2 = await saveQuestionnaireDraft({
 });
 const save2Selects = selectCallsSince(db, mark);
 assert.ok(
-  save2Selects.length <= 2,
-  `saveQuestionnaireDraft should issue at most 2 SELECTs, got ${save2Selects.length}`,
+  save2Selects.length <= 3,
+  `saveQuestionnaireDraft should issue at most 3 SELECTs, got ${save2Selects.length}`,
 );
 assert.ok(save2Selects.every((sql) => !/\bjson_payload\b/i.test(sql)));
 

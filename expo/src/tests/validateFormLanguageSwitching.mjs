@@ -55,7 +55,7 @@ for (const form of formCatalog) {
     onLocaleChange(value) { assert.equal(context.formLocaleRef.current, value); },
     isPostSubmitCorrection: false, draftContext: { taskId: "same-task" }, correctionContext: null,
     answerSnapshotRef: { current: { ...model.data } }, setRendererAnswerData() {},
-    draftIdRef: { current: "same-draft" }, startTiming: () => () => {},
+    draftIdRef: { current: "same-draft" }, finalizedResponseRef: { current: null }, startTiming: () => () => {},
     async saveQuestionnaireDraft(input) { saved.push(input); return { draft_id: "same-draft", updated_at: "saved" }; },
     setDraftId() {}, setLastSavedAt() {}, dirtyRef: { current: true }, setDirty() {},
     hasPreviewedRef: { current: true }, setPreviewConfirmed(value) { context.previewConfirmed = value; },
@@ -105,6 +105,11 @@ for (const form of formCatalog) {
   change("te");
   assert.equal(context.memberSummaryConfirmedRef.current, false, "An unconfirmed roster is never confirmed by changing language");
   assert.equal(context.memberSummaryConfirmed, false);
+  const beforeFinalizedSave = saved.length;
+  context.finalizedResponseRef.current = "already-finalized";
+  await save(model, { silent: true });
+  assert.equal(saved.length, beforeFinalizedSave, "Finalized interviews must not create a new active recovery draft");
+  context.finalizedResponseRef.current = null;
   context.isPostSubmitCorrection = true;
   const beforeCorrectionSave = saved.length;
   change("mr");

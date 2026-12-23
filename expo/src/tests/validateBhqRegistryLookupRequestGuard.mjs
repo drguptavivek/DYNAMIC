@@ -23,6 +23,8 @@ const context = {
   offset: 10,
   PAGE_SIZE: 10,
   getAssignedBlbRegistryVillages: () => ["11", "12"],
+  getNativeFormText: (_survey, _key, fallback) => fallback,
+  survey: {},
   searchBlbRegistryPeople: () => new Promise((resolve) => { finishRequest = resolve; }),
   onSelect: (item) => selected.push(item),
 };
@@ -78,5 +80,18 @@ context.search = "Rajat";
 const lastToken = queryToken.current;
 await context.loadResults({ reset: true });
 assert.equal(queryToken.current, lastToken, "name search never bypasses the required village");
+
+context.villageCode = "11";
+context.houseNo = "0011";
+context.getAssignedBlbRegistryVillages = () => [];
+context.searchBlbRegistryPeople = () => assert.fail("An unreadable old/other-site HDSS cache must not be searched.");
+await context.loadResults({ reset: true });
+assert.match(state.error, /not available offline.*assigned village.*Sync Now/,
+  "An unrefreshed scope must prompt Sync instead of claiming a source person does not exist");
+assert.equal(state.rows.length, 0);
+assert.equal(state.busy, false);
+context.getAssignedBlbRegistryVillages = () => ["12"];
+await context.loadResults({ reset: true });
+assert.match(state.error, /Select an assigned village/);
 
 console.log("BHQ lookup input, late-request, and selection guards passed.");

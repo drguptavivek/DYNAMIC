@@ -34,7 +34,6 @@ import {
 import { buildHouseholdMemberSummaryRows } from "../questionnaires/householdMemberSummary.js";
 import {
   getActiveQuestionnaireDraft,
-  getQuestionnaireDraftById,
   markQuestionnaireDraftSubmitted,
   saveQuestionnaireDraft,
 } from "../questionnaires/questionnaireDraftRepository.js";
@@ -267,6 +266,8 @@ export function BaselineHouseholdForm({
   const draftIdRef = useRef(null);
   const answerSnapshotRef = useRef({});
   const dirtyRef = useRef(false);
+  const finalizedResponseRef = useRef(null);
+  const submissionSavingRef = useRef(false);
   const draftPersistenceEnabledRef = useRef(false);
   const isRestoringDraftRef = useRef(false);
   const draftMutationVersionRef = useRef(0);
@@ -333,18 +334,15 @@ export function BaselineHouseholdForm({
 
     async function loadInitialDraft() {
       try {
-        const draft =
-          (draftContext.preferredDraftId
-            ? await getQuestionnaireDraftById(draftContext.preferredDraftId)
-            : null) ||
-          await getActiveQuestionnaireDraft(draftContext);
+        const draft = await getActiveQuestionnaireDraft(draftContext);
         if (!cancelled) {
           setDraftLookup({ key: draftLookupKey, loading: false, draft: draft || null });
         }
       } catch (error) {
         if (!cancelled) {
-          setDraftLookup({ key: draftLookupKey, loading: false, draft: null });
-          setMessage(`Could not restore draft: ${error.message}`);
+          const message = `Could not restore draft: ${error.message}`;
+          setDraftLookup({ key: draftLookupKey, loading: false, draft: null, error: message });
+          setMessage(message);
         }
       }
     }
@@ -358,7 +356,7 @@ export function BaselineHouseholdForm({
   // Refreshed context objects must not replace the live interview with its initial draft.
   const model = useMemo(() => {
     // Resolve recovery data before constructing the expensive Survey Core model.
-    if (draftLookup.key !== draftLookupKey || draftLookup.loading) return null;
+    if (draftLookup.key !== draftLookupKey || draftLookup.loading || draftLookup.error) return null;
     const endOpen = startTiming("form.open", { form: "HHQ" });
     const surveyJson = applyHouseholdMasterChoices(getPreparedSurveyJson(form), {
       user,
@@ -568,7 +566,7 @@ export function BaselineHouseholdForm({
 
   const saveDraft = useCallback(async ({ silent = false, manual = false, reason = "" } = {}) => {
     try {
-      if (correctionContext) return { skipped: true };
+      if (correctionContext || finalizedResponseRef.current) return { skipped: true };
       if (!model) return { skipped: true };
       if (isRestoringDraftRef.current) return null;
       if (!formLocaleRef.current) return { skipped: true };
@@ -663,7 +661,13 @@ export function BaselineHouseholdForm({
           </Text>
         </View>
         <View style={styles.body}>
-          <Text style={styles.message}>Loading saved draft from this device...</Text>
+          <Text style={styles.message}>{draftLookup.error || "Loading saved draft from this device..."}</Text>
+          {draftLookup.error ? <>
+            <Text style={styles.message}>Your saved answers remain on this device. Close and reopen this task to retry.</Text>
+            <Pressable accessibilityLabel="Close questionnaire" onPress={onClose} style={styles.secondaryButton}>
+              <Text style={styles.secondaryButtonText}>Close</Text>
+            </Pressable>
+          </> : null}
         </View>
       </View>
     );
@@ -832,11 +836,13 @@ export function BaselineHouseholdForm({
   }
 
   async function submitFinal() {
+    if (finalizedResponseRef.current || submissionSavingRef.current) return;
     if (previewSignature !== JSON.stringify(model.data || {})) {
       setMessage("Answers changed after preview. Generate the preview again.");
       setView("form");
       return;
     }
+    submissionSavingRef.current = true;
     setSaving(true);
     try {
       if (!(await saveDraft({ silent: true, reason: "final-submit" }))) return;
@@ -883,11 +889,18 @@ export function BaselineHouseholdForm({
         deviceId: user?.device_id || "dev-device",
         userId: user?.user_id || user?.id || null,
       });
+      finalizedResponseRef.current = submission.submission_id;
+      dirtyRef.current = false;
       if (draftIdRef.current) {
-        await markQuestionnaireDraftSubmitted({
-          draftId: draftIdRef.current,
-          submittedFormResponseId: submission.submission_id,
-        });
+        try {
+          await markQuestionnaireDraftSubmitted({
+            draftId: draftIdRef.current,
+            submittedFormResponseId: submission.submission_id,
+          });
+        } catch (error) {
+          // The response is saved; cleanup failure must not invite duplicate evidence.
+          console.warn("Household saved; its recovery draft could not be marked submitted:", error);
+        }
         onDraftSaved?.();
       }
       setMessage(availabilityStop ? getHhqAvailabilityStopMessage(model) : `Saved household ${registryRecord.household_id}`);
@@ -897,6 +910,7 @@ export function BaselineHouseholdForm({
       setMessage(`Could not save household: ${error.message}`);
       setView("form");
     } finally {
+      submissionSavingRef.current = false;
       setSaving(false);
     }
   }

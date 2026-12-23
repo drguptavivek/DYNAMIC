@@ -52,7 +52,6 @@ for (const action of [
   "openTask",
   "closeTaskModal",
   "notifyTaskWorklistChanged",
-  "resolveActiveDraftForTask",
   "openFormFromTask",
 ]) {
   assert.match(providerSource, new RegExp(`const ${action} = useCallback\\(`));

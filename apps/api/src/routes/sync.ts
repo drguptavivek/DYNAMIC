@@ -25,6 +25,7 @@ import { requireSyncedHouseholdBaseline } from "../lib/syncDependencies";
 import { stripHouseholdGpsMetadata } from "../../../../shared/householdGpsStorage.cjs";
 import {bhqDraftLockKey,mergeBhqDraftBackup} from "../services/bhqDraftCorrection";
 import { getEffectiveFormAnswers } from "../services/effectiveFormAnswers";
+import { assertDraftTaskIdentity, canRebindDraftTask, canMigrateLegacyUfDraft, isFinalizedDraftResponse, isStoredDraftRecoveryIdentity } from "../services/formDraftIdentity";
 
 const router = Router();
 const attachmentUpload = multer({
@@ -438,6 +439,7 @@ router.post(
 
       let synced = 0;
       const errors: { id: string; error: string }[] = [];
+      const finalizedDrafts: Record<string, unknown>[] = [];
       for (const incomingDraft of drafts) {
         const draft = {
           ...incomingDraft,
@@ -461,24 +463,77 @@ router.post(
             ...draft,
             answers_json: draft.json_payload,
           };
+          let trustedRecoveryDraft: typeof schema.questionnaireDrafts.$inferSelect | undefined;
+          let ufMigrationContext: Record<string, unknown> | undefined;
           if (draft.task_id) {
-            const [task] = await db
-              .select({ site_id: schema.followUpTasks.site_id, locality_code: schema.followUpTasks.locality_code, household_id: schema.followUpTasks.household_id, task_type:schema.followUpTasks.task_type,subject_id:schema.followUpTasks.subject_id })
+            let [task] = await db
+              .select()
               .from(schema.followUpTasks)
               .where(eq(schema.followUpTasks.task_id, String(draft.task_id)))
               .limit(1);
+            if (!task && draft.task_key) [task] = await db.select().from(schema.followUpTasks)
+              .where(eq(schema.followUpTasks.task_key, String(draft.task_key))).limit(1);
+            if (!task || !draft.household_id || !draft.site_id || !draft.locality_code) {
+              const [saved] = await db.select().from(schema.questionnaireDrafts)
+                .where(eq(schema.questionnaireDrafts.draft_id, draftId)).limit(1);
+              if (saved && !isStoredDraftRecoveryIdentity(saved, draft)) throw new Error("Draft identity belongs to a different workflow context");
+              trustedRecoveryDraft = saved;
+              if (saved) scopeSource = { ...scopeSource, household_id: draft.household_id || saved.household_id,
+                site_id: draft.site_id || saved.site_id, locality_code: draft.locality_code || saved.locality_code };
+              // A submitted server backup retains the exact completed opportunity even
+              // after Pull removes its old local task UUID from this device's cache.
+              if (!task && /^local-task-/.test(String(draft.task_id)) && saved?.draft_status === "submitted" && saved.submitted_form_response_id && saved.task_id) {
+                [task] = await db.select().from(schema.followUpTasks).where(eq(schema.followUpTasks.task_id, saved.task_id)).limit(1);
+              }
+            }
             if (String(draft.form_code).toUpperCase() === "UF" && task && (task.task_type !== "UF" || task.subject_id !== draft.subject_id || (draft.household_id && task.household_id !== draft.household_id))) throw new Error("UUF draft task identity mismatch");
             if (task) {
+              assertDraftTaskIdentity(draft, task);
+              draft.task_id = task.task_id;
               // Task scope is authoritative. A task draft can be saved before
               // the form payload contains household_id, and the same
               // household may legitimately be assigned to multiple users.
               scopeSource = { ...scopeSource, ...task };
             }
+          } else if (String(draft.form_code).toUpperCase() === "UF" && (!draft.household_id || !draft.site_id || !draft.locality_code)) {
+            const [saved] = await db.select().from(schema.questionnaireDrafts).where(eq(schema.questionnaireDrafts.draft_id, draftId)).limit(1);
+            if (saved && !isStoredDraftRecoveryIdentity(saved, draft)) throw new Error("Draft identity belongs to a different workflow context");
+            trustedRecoveryDraft = saved;
+            if (saved) scopeSource = { ...scopeSource, household_id: draft.household_id || saved.household_id,
+              site_id: draft.site_id || saved.site_id, locality_code: draft.locality_code || saved.locality_code };
           }
           if (String(draft.form_code).toUpperCase() === "UF") {
             if (draft.subject_type !== "pregnancy" || !draft.subject_id) throw new Error("UUF draft pregnancy identity mismatch");
-            if(draft.task_id){const context=await assertLegacyUfContext(req.user!,draft.subject_id,scopeSource.household_id,draft.task_key);if(draft.json_payload?.uf_pregnancy_id&&![draft.subject_id,context.answers_json?.pef_pregnancy_id].includes(draft.json_payload.uf_pregnancy_id))throw new Error("Legacy UF draft pregnancy mismatch");}
-            else {if(draft.json_payload?.uf_pregnancy_id&&draft.json_payload.uf_pregnancy_id!==draft.subject_id)throw new Error("UUF draft pregnancy identity mismatch");await assertContextualUufAllowed(req.user!, draft.subject_id, scopeSource.household_id, undefined, draft.submitted_form_response_id);}
+            if(draft.task_id){const context=await assertLegacyUfContext(req.user!,draft.subject_id,scopeSource.household_id,draft.task_key);ufMigrationContext={...context,entry:"legacy"};if(draft.json_payload?.uf_pregnancy_id&&![draft.subject_id,context.answers_json?.pef_pregnancy_id].includes(draft.json_payload.uf_pregnancy_id)){
+              if (!trustedRecoveryDraft) {
+                const [saved] = await db.select().from(schema.questionnaireDrafts).where(eq(schema.questionnaireDrafts.draft_id, draftId)).limit(1);
+                if (isStoredDraftRecoveryIdentity(saved, draft)) trustedRecoveryDraft = saved;
+              }
+              const unchangedClinicalAnswer = trustedRecoveryDraft && draft.json_payload.uf_upload_only !== true &&
+                !Object.prototype.hasOwnProperty.call(draft.json_payload,"uf_ultrasound_reports") &&
+                draft.json_payload.uf_pregnancy_id === (trustedRecoveryDraft.json_payload as Record<string, unknown>)?.uf_pregnancy_id;
+              if (!unchangedClinicalAnswer) throw new Error("Legacy UF draft pregnancy mismatch");
+            }}
+            else {
+              if(draft.json_payload?.uf_pregnancy_id&&draft.json_payload.uf_pregnancy_id!==draft.subject_id)throw new Error("UUF draft pregnancy identity mismatch");
+              let completedUufId: string | undefined;
+              if (draft.draft_status !== "active" && draft.submitted_form_response_id) {
+                const submitted = await db.select().from(schema.formResponses).where(and(
+                  or(eq(schema.formResponses.form_response_id, String(draft.submitted_form_response_id)), eq(schema.formResponses.response_id, String(draft.submitted_form_response_id))),
+                  eq(schema.formResponses.form_code, "UF"), eq(schema.formResponses.submitted_by_user_id, req.user!.sub),
+                  eq(schema.formResponses.household_id, scopeSource.household_id || ""), eq(schema.formResponses.subject_id, draft.subject_id),
+                  or(eq(schema.formResponses.response_status, "primary"), eq(schema.formResponses.response_status, "accepted"), sql`${schema.formResponses.response_status} is null`),
+                )).limit(1);
+                const ownFinal = submitted.find(response => response.form_code === "UF" && response.submitted_by_user_id === req.user!.sub &&
+                  [response.form_response_id,response.response_id].includes(draft.submitted_form_response_id) &&
+                  response.household_id === scopeSource.household_id && response.subject_type === "pregnancy" && response.subject_id === draft.subject_id &&
+                  response.form_version === draft.form_version && Number(response.site_id) === Number(scopeSource.site_id) && String(response.locality_code) === String(scopeSource.locality_code) &&
+                  ["primary","accepted"].includes(response.response_status || "primary"));
+                completedUufId = ownFinal?.form_response_id;
+              }
+              const context=await assertContextualUufAllowed(req.user!, draft.subject_id, scopeSource.household_id, undefined, completedUufId);
+              ufMigrationContext={...context,entry:"contextual"};
+            }
           }
           const scope = resolveRecordScope(scopeSource);
           if (!(await canAccessLocation(req.user!, scope.site_id, scope.locality_code, scope.household_id))) {
@@ -506,7 +561,50 @@ router.post(
           const matchingDrafts = await matchingQuery.for("update");
           const existingByContext = matchingDrafts.find((row) => row.context_key === contextKey);
           const existingById = matchingDrafts.find((row) => row.draft_id === draftId);
-          if(existingById && (existingById.user_id!==req.user!.sub || existingById.context_key!==contextKey)) throw new Error("Draft identity belongs to a different workflow context");
+          const completedResponses = currentTask && (currentTask.status === "completed" || currentTask.completed_at)
+            ? await store.select().from(schema.formResponses).where(and(
+              or(eq(schema.formResponses.task_id, currentTask.task_id), currentTask.task_key ? eq(schema.formResponses.task_id, currentTask.task_key) : sql`false`),
+              eq(schema.formResponses.form_code, String(draft.form_code)),
+              eq(schema.formResponses.form_version, String(draft.form_version || "")),
+              eq(schema.formResponses.submitted_by_user_id, req.user!.sub),
+              eq(schema.formResponses.household_id, scope.household_id || ""),
+              eq(schema.formResponses.site_id, scope.site_id), eq(schema.formResponses.locality_code, scope.locality_code),
+              or(eq(schema.formResponses.response_status, "primary"), eq(schema.formResponses.response_status, "accepted"), sql`${schema.formResponses.response_status} is null`),
+            )).limit(1) : [];
+          const finalized = completedResponses.find(response => isFinalizedDraftResponse({ ...draft, ...scope }, currentTask!, response));
+          const finalizedResponseId = finalized?.response_id || finalized?.form_response_id;
+          let reboundDraft = false;
+          if (existingById && (existingById.user_id !== req.user!.sub || existingById.context_key !== contextKey)) {
+            const [oldTask] = existingById.task_id && existingById.task_id !== draft.task_id
+              ? await store.select().from(schema.followUpTasks).where(eq(schema.followUpTasks.task_id, existingById.task_id)).limit(1) : [];
+            if (!canRebindDraftTask(existingById, { ...draft, ...scope }, currentTask, oldTask, finalizedResponseId) &&
+                !canMigrateLegacyUfDraft(existingById, { ...draft, ...scope }, ufMigrationContext, currentTask, oldTask)) {
+              throw new Error("Draft identity belongs to a different workflow context");
+            }
+            reboundDraft = true;
+          }
+
+          if (finalized) {
+            // Keep recovery answers for review; accepted evidence closes the opportunity.
+            const terminal = { draft_status: "submitted", submitted_form_response_id: finalizedResponseId!, server_updated_at: new Date() };
+            for (const saved of matchingDrafts) if (saved.user_id === req.user!.sub &&
+              (saved.draft_id === draftId || saved.context_key === contextKey) && saved.draft_status === "active") {
+              await store.update(schema.questionnaireDrafts).set(terminal).where(eq(schema.questionnaireDrafts.draft_id, saved.draft_id));
+            }
+            if (!existingById && !existingByContext) await store.insert(schema.questionnaireDrafts).values({
+              draft_id: draftId, context_key: contextKey, form_code: String(draft.form_code), form_version: draft.form_version || null,
+              task_id: currentTask!.task_id, subject_type: draft.subject_type || null, subject_id: draft.subject_id || null,
+              household_id: scope.household_id || null, site_id: scope.site_id, locality_code: scope.locality_code,
+              user_id: req.user!.sub, device_id: deviceId, json_payload: draft.json_payload || {}, completion_state: draft.completion_state || {},
+              client_created_at: clientCreatedAt, client_updated_at: clientUpdatedAt, ...terminal,
+            });
+            finalizedDrafts.push({ draft_id: draftId, client_task_id: incomingDraft.task_id || null, task_id: currentTask!.task_id,
+              task_key: currentTask!.task_key, user_id: req.user!.sub, form_code: draft.form_code, form_version: draft.form_version || null,
+              subject_type: draft.subject_type || null, subject_id: draft.subject_id || null, household_id: scope.household_id || null,
+              site_id: scope.site_id, locality_code: scope.locality_code, submitted_form_response_id: finalizedResponseId });
+            synced += 1;
+            return;
+          }
 
           // A stopped PSF pathway must not be revived by a late offline draft backup.
           if (currentTask?.status === "cancelled" && currentTask.closed_reason?.startsWith("psf_tracking_stopped:")) {
@@ -531,7 +629,9 @@ router.post(
               .where(eq(schema.questionnaireDrafts.draft_id, existingById.draft_id));
           }
 
-          const existing = existingByContext || existingById;
+          const existing = existingByContext || (reboundDraft && existingById
+            ? { ...existingById, task_id: draft.task_id, subject_type: draft.subject_type }
+            : existingById);
           // An admin-reviewed withdrawal is authoritative even when an offline client has a later clock.
           if (existing?.draft_status === "superseded" && (existing.completion_state as Record<string, unknown>)?.admin_workflow_withdrawal) {
             synced += 1;
@@ -579,6 +679,7 @@ router.post(
           synced += 1;
           };
           await db.transaction(async tx => {
+            await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`draft-id|${draftId}`},0))`);
             await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${bhqDraftLockKey(contextKey)},0))`);
             if (scope.household_id) await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`form-opportunity|HHQ|${scope.household_id}`},0))`);
             await persist(tx as unknown as typeof db);
@@ -598,7 +699,7 @@ router.post(
           errors.push({ id: draftId || "unknown", error: message });
         }
       }
-      sendSuccess(res, { synced, errors });
+      sendSuccess(res, { synced, errors, finalized_drafts: finalizedDrafts });
     } catch (error) {
       console.error("Draft push error:", error);
       sendError(res, 500, "DRAFT_PUSH_ERROR", "Error syncing questionnaire drafts");

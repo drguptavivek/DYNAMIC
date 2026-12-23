@@ -1,6 +1,6 @@
 /**
  * Regression guards for the sync/history database hot path. Uploads must
- * consume 100-row response batches, keep events with their response batch, and
+ * consume bounded 20-row response batches, keep events with their response batch, and
  * refuse a server response that classifies none of the rows. History reads
  * must select metadata only (answers_json is intentionally absent).
  */
@@ -45,7 +45,7 @@ for (let offset = 0; offset < pendingIds.length; offset += 100) {
 }
 assert.deepEqual(batches.map((batch) => batch.length), [100, 100, 5]);
 assert.equal(batches.length, 3);
-assert.match(syncServiceSource, /const PUSH_FORM_RESPONSE_BATCH_SIZE = 100/);
+assert.match(syncServiceSource, /const PUSH_FORM_RESPONSE_BATCH_SIZE = 20/);
 assert.match(syncServiceSource, /while \(true\) \{[\s\S]+getPendingResponseBatch\(PUSH_FORM_RESPONSE_BATCH_SIZE\)/);
 assert.match(syncServiceSource, /pendingBatch\.filter\(response => response\.form_code === "HHQ"\)/);
 assert.match(syncServiceSource, /lockBhqEditWindow\(item\.id, "manual_sync"\)[\s\S]+getFormResponseById\(item\.id\)/);

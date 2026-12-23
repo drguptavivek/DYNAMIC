@@ -56,10 +56,12 @@ export async function nativeUploadAttachmentFile({ url, token, attachment, param
   return new Promise((resolve, reject) => {
     const request = new XMLHttpRequest();
     request.open("POST", url);
+    request.timeout = 120_000;
     request.setRequestHeader("Authorization", `Bearer ${token}`);
     request.onload = () => resolve({ status: request.status, body: request.responseText });
     request.onerror = () => reject(new Error("Attachment upload network request failed"));
     request.ontimeout = () => reject(new Error("Attachment upload timed out"));
+    request.onabort = () => reject(new Error("Attachment upload was cancelled; the image remains saved for retry"));
     request.send(body);
   });
 }

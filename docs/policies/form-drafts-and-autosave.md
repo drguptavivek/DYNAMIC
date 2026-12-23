@@ -116,3 +116,5 @@ Final submission must:
 7. link `submitted_form_response_id`
 
 Drafts never complete tasks, generate events, or update projections before finalization.
+
+A stale in-flight autosave cannot revive a submitted/discarded/superseded draft. Successful finalization disables further host autosaves; a recovery-draft cleanup failure must not offer a second final submission after evidence is already saved. Local-to-server task-ID replacement uses the verified deterministic task key and exact participant/owner/area. Legacy baseline BWQ aliases have a narrow same-woman fallback; never merge separate pregnancy episodes or scheduled rounds.

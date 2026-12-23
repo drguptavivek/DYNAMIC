@@ -427,5 +427,28 @@ assert.equal(correctionModel.getValue("hhq_household_head_name"), "Correction he
 assert.equal(currentRenderer().props.onSaveDraft, undefined, "Correction mode must not expose draft saving");
 await languageNodes(render()).find((node) => node.type === "Pressable" && node.props.accessibilityLabel === "Close questionnaire").props.onPress();
 assert.equal(savedDrafts.length, savedBeforeCorrection, "Changing language or leaving a correction must not create a draft");
+// A failed initial recovery read must not silently start a blank household interview.
+props.correctionContext = null;
+render();
+const failedLookupKey = slots.find(slot => typeof slot?.value === "string" && slot.value.includes('"formCode":"HHQ"')).value;
+const loadSource = source.slice(source.indexOf("    async function loadInitialDraft() {"), source.indexOf("\n    loadInitialDraft();"));
+let failureState, closeCalls = 0;
+const loadContext = { cancelled: false, draftContext: {}, draftLookupKey: failedLookupKey,
+  getActiveQuestionnaireDraft: async () => { throw new Error("local recovery read unavailable"); },
+  setDraftLookup: value => { failureState = value; }, setMessage: () => {} };
+vm.runInNewContext(loadSource + "this.load = loadInitialDraft;", loadContext);
+await loadContext.load();
+assert.match(failureState.error, /local recovery read unavailable/);
+assert.equal(failureState.loading, false);
+draftSlot.value = failureState;
+props.onClose = () => { closeCalls++; };
+const modelsBeforeReadFailure = models.length, savesBeforeReadFailure = savedDrafts.length;
+const blockedTree = render();
+assert.equal(models.length, modelsBeforeReadFailure, "Recovery failure cannot construct a blank Survey Core model");
+assert.equal(findNode(blockedTree, "NativeSurveyRenderer"), undefined);
+assert.equal(savedDrafts.length, savesBeforeReadFailure, "Recovery failure cannot save replacement answers");
+assert.match(textContent(blockedTree), /saved answers remain/);
+button(blockedTree, "Close").props.onPress();
+assert.equal(closeCalls, 1, "A failed recovery read remains closable so the worker can reopen and retry");
 models.forEach((model) => model.dispose());
 console.log(`HHQ startup lifecycle passed: 3 initial model builds reduced to 1; host model construction ${timings.map((time) => time.toFixed(1)).join(", ")} ms. No hidden household query during interview.`);

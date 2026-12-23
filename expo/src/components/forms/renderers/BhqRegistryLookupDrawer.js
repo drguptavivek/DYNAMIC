@@ -139,13 +139,18 @@ export function BhqRegistryLookupDrawer({ linkedUids = new Set(), survey, panel,
     else setLoadingMore(true);
     setError("");
     try {
+      const availableVillages = getAssignedBlbRegistryVillages();
+      if (!availableVillages.includes(normalizedVillage)) {
+        throw new Error(getNativeFormText(survey, "hdss_sync_assigned_village_first",
+          "HDSS records for this village are not available offline. Select an assigned village and complete Sync Now, then try again.", survey?.locale));
+      }
       const people = await searchBlbRegistryPeople({
         villageCode: normalizedVillage,
         houseNo: String(houseNo || "").trim(),
         search: String(search || "").trim(),
         offset: nextOffset,
         limit: PAGE_SIZE,
-      }, getAssignedBlbRegistryVillages());
+      }, availableVillages);
       if (token !== queryToken.current) return;
       const nextRows = Array.isArray(people) ? people : [];
       setRows((current) => reset ? nextRows : [...current, ...nextRows]);

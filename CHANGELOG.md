@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.45
+
+- Bound Sync requests and image uploads, renew expired sessions before Sync, preserve offline work on incomplete authentication responses, and send smaller progress-labelled batches.
+- Reconcile verified local-to-server draft task identities without crossing participants or scheduled rounds; preserve completed evidence and prevent late autosave from reopening terminal drafts.
+- Open forms without duplicate draft hydration, show launch failures, and retain successful-submit acknowledgement even if recovery-draft cleanup fails.
+- Search original HDSS UIDs and explain unavailable registry caches; retain exact household suffixes and assigned village scope.
+
 ## 0.2.44
 
 - Accept verified older offline pregnancy queues during the UUF transition without recreating retired tasks; require owned uploads for updated UUF submissions.

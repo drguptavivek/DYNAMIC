@@ -148,3 +148,5 @@ Study-data sync is manual only: use the labelled Sync controls. Startup, login, 
 - Device wall-clock time is audit/fallback metadata, not the only ordering authority.
 - Device ordering uses `device_sequence` locally.
 - Server ordering uses `server_commit_sequence` after sync.
+
+Network requests bound both headers and body decoding. Interrupted or incomplete successful responses retain pending records; only fully decoded server classifications acknowledge evidence. Retry idempotent reads at most once; an uncertain write retries through the next normal idempotent Sync. Refresh the stored session before authenticated Sync requests, show upload/draft batch progress, and keep offline startup checks shorter than bulk downloads. Malformed successful authentication payloads are temporary failures, never proof of session revocation.

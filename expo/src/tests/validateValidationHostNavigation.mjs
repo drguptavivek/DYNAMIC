@@ -71,6 +71,7 @@ const generic = handlers("../modules/questionnaires/QuestionnaireDashboard.js",
     hasWqReproductionComparisonDeficit: () => false,
     WQ_REPRODUCTION_COMPARISON_FIELD: "wq_reproduction_comparison_table",
     memberSummaryConfirmedRef: { current: true },
+    finalizedResponseRef: { current: null }, submissionSavingRef: { current: false },
   });
 model.currentPage = model.pages[2];
 const answersBefore = JSON.stringify(model.data);
@@ -189,6 +190,7 @@ const household = handlers("../modules/households/BaselineHouseholdForm.js",
     applyHhqVisitNo() {}, refreshHouseholdSurveyBehaviors() {},
     taskContext: {}, form: { form_code: "HHQ" }, user: {},
     memberSummaryConfirmedRef: { current: true },
+    finalizedResponseRef: { current: null }, submissionSavingRef: { current: false },
     isHhqAvailabilityStop: () => false, hasDeclinedHouseholdConsent: () => false,
     HOUSEHOLD_SCHEDULE_PAGE_NAME: "page_02_household_schedule",
     hasNativeValidationProblem, validateNativeQuestionTree, getNativeFormText,

@@ -87,7 +87,7 @@ assert.equal(translateFormPopupText({ locale: "hi" }, FINAL_SUBMISSION_CONFIRMAT
 const dashboard = fs.readFileSync(new URL("../modules/questionnaires/QuestionnaireDashboard.js", import.meta.url), "utf8");
 const requestSource = dashboard.slice(dashboard.indexOf("  function blockPsfAnswerConflict("), dashboard.indexOf("  function markDirty("));
 const completionSource = dashboard.slice(dashboard.indexOf("    let submissionStarted = false;"), dashboard.indexOf("    endOpen({ questions:"));
-function host({ failSave = false, special = false } = {}) {
+function host({ failSave = false, failDraft = false, special = false } = {}) {
   const log = { alerts: [], navigations: [], saves: 0, draftSubmitted: 0, previewOpened: 0, invalidFocused: 0 };
   const model = {
     locale: "hi", data: { answer: 1 }, isCompleted: false, valid: true,
@@ -99,6 +99,8 @@ function host({ failSave = false, special = false } = {}) {
   };
   const context = {
     isPostSubmitCorrection: false, correctionSavingRef: { current: false },
+    finalizedResponseRef: { current: null }, dirtyRef: { current: true }, setDirty: () => {},
+    console: { warn: () => {} },
     model, getDataSignature: JSON.stringify,
     hasPreviewedRef: { current: true }, previewSignatureRef: { current: JSON.stringify(model.data) },
     finalConfirmationPendingRef: { current: false },
@@ -114,7 +116,7 @@ function host({ failSave = false, special = false } = {}) {
     openPreviewFromModel: () => { log.previewOpened++; }, startTiming: () => () => {},
     saveQuestionnaireSubmission: async () => { log.saves++; if (failSave && log.saves === 1) throw new Error("disk unavailable"); return { submission_id: "response-1" }; },
     taskContext: null, correctionContext: null, user: {}, draftIdRef: { current: "draft-1" },
-    markQuestionnaireDraftSubmitted: async () => { log.draftSubmitted++; }, onDraftSaved: () => {},
+    markQuestionnaireDraftSubmitted: async () => { log.draftSubmitted++; if (failDraft) throw new Error("draft write unavailable"); }, onDraftSaved: () => {},
     isPregnancySurveillanceForm: () => special, shouldShowPffOutcomeReminder: () => false,
     isWqRevisitStop: () => false, navigateTo: (...args) => log.navigations.push(args),
     ROUTES: { completedForms: "/completed" },
@@ -185,3 +187,15 @@ assert.equal(stopped.log.navigations.length, 0);
 stopped.log.alerts[2][2][0].onPress();
 assert.equal(stopped.log.navigations[0][0], "/completed");
 console.log("All 12 forms expose per-language popup editing/export/import; shared host preserves validation, preview, confirmation, single save and success acknowledgement.");
+
+const cleanupFailed = host({ failDraft: true });
+cleanupFailed.context.request(cleanupFailed.model); cleanupFailed.log.alerts[0][2][1].onPress();
+await nextTurn();
+assert.equal(cleanupFailed.log.saves, 1);
+assert.equal(cleanupFailed.context.finalizedResponseRef.current, "response-1");
+assert.equal(cleanupFailed.context.dirtyRef.current, false, "Successful evidence save must disable unmount autosave even if draft cleanup fails");
+assert.equal(cleanupFailed.log.alerts[1][0], FINAL_SUBMISSION_POPUP_TRANSLATIONS.hi.popup_form_submitted);
+cleanupFailed.log.alerts[1][2][0].onPress(); await cleanupFailed.log.completing;
+cleanupFailed.context.request(cleanupFailed.model);
+assert.equal(cleanupFailed.log.saves, 1, "A draft-cleanup failure cannot offer duplicate final evidence");
+assert.equal(cleanupFailed.log.navigations[0][0], "/completed");

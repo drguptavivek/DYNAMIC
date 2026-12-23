@@ -1,3 +1,4 @@
+import { fetchSyncJson } from "../sync/syncHttp.js";
 import * as Application from "expo-application";
 import { Platform } from "react-native";
 import { getDb } from "../tasks/taskSchema.js";
@@ -14,6 +15,12 @@ const DEVICE_ID_PREFIX = "dynamic-field-device";
 
 function unwrapApiData(payload) {
   return payload && Object.prototype.hasOwnProperty.call(payload, "data") ? payload.data : payload;
+}
+
+function hasUserIdentity(user, expectedUser = null) {
+  const id = user?.user_id ?? user?.id;
+  const expectedId = expectedUser?.user_id ?? expectedUser?.id;
+  return typeof id === "string" && Boolean(id.trim()) && (!expectedId || id === expectedId);
 }
 
 function getMeta(key) {
@@ -141,6 +148,7 @@ export async function login(username, password) {
     const { access_token, refresh_token, user } = data;
 
     const fetchedUser = await fetchCurrentUser(access_token, user);
+    if (!hasUserIdentity(fetchedUser)) throw new Error("The login response was incomplete. Please try again.");
     const { deviceId } = await registerCurrentDevice(access_token, fetchedUser);
     // A fresh login starts from a clean device: drop all locally stored study
     // data and the previous session so only the new user's server-synced scope
@@ -176,6 +184,7 @@ export async function loginWithQrPayload(qrPayload) {
     const { access_token, refresh_token, user } = data;
 
     const fetchedUser = await fetchCurrentUser(access_token, user);
+    if (!hasUserIdentity(fetchedUser)) throw new Error("The login response was incomplete. Please try again.");
     const { deviceId } = await registerCurrentDevice(access_token, fetchedUser);
     // A fresh login starts from a clean device: drop all locally stored study
     // data and the previous session so only the new user's server-synced scope
@@ -203,7 +212,7 @@ export function storeUser(user) {
 export async function fetchCurrentUser(token = getToken(), fallbackUser = null) {
   if (!token) return fallbackUser;
   try {
-    const response = await fetch(`${API_BASE_URL}/users/me`, {
+    const response = await fetchSyncJson(`${API_BASE_URL}/users/me`, {
       method: "GET",
       headers: {
         Authorization: `Bearer ${token}`,
@@ -213,7 +222,8 @@ export async function fetchCurrentUser(token = getToken(), fallbackUser = null) 
     if (!response.ok) {
       return fallbackUser;
     }
-    return unwrapApiData(await response.json());
+    const user = unwrapApiData(await response.json());
+    return hasUserIdentity(user, fallbackUser) ? user : fallbackUser;
   } catch (error) {
     console.error("Fetch current user error:", error);
     return fallbackUser;
@@ -287,11 +297,11 @@ export async function refreshStoredSession(rejectedAccessToken) {
 
 async function rotateStoredSession(refreshToken) {
   try {
-    const response = await fetch(`${API_BASE_URL}/auth/refresh`, {
+    const response = await fetchSyncJson(`${API_BASE_URL}/auth/refresh`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ refresh_token: refreshToken }),
-    });
+    }, { timeoutMs: 15000, retries: 0 });
     if (!response.ok) {
       return {
         ok: false,
@@ -300,8 +310,10 @@ async function rotateStoredSession(refreshToken) {
     }
 
     const data = unwrapApiData(await response.json());
-    if (!data?.access_token) {
-      return { ok: false, definitive: true };
+    if (typeof data?.access_token !== "string" || !data.access_token.trim()
+      || (data.refresh_token != null && typeof data.refresh_token !== "string")) {
+      // Only an explicit rejection invalidates a login; incomplete success must preserve offline work.
+      return { ok: false, definitive: false };
     }
     if (getRefreshToken() !== refreshToken) return { ok: false, definitive: false };
     setMeta("access_token", data.access_token);
@@ -324,21 +336,22 @@ export async function renewSessionAfterUnlock() {
   return refreshStoredSession(accessToken);
 }
 
-async function checkStoredSession(accessToken) {
+async function checkStoredSession(accessToken, expectedUser) {
   if (!accessToken) return { status: "rejected" };
   try {
-    const response = await fetch(`${API_BASE_URL}/users/me`, {
+    const response = await fetchSyncJson(`${API_BASE_URL}/users/me`, {
       method: "GET",
       headers: {
         Authorization: `Bearer ${accessToken}`,
         "Content-Type": "application/json",
       },
-    });
+    }, { timeoutMs: 15000, retries: 0 });
     if (response.status === 401 || response.status === 403) {
       return { status: "rejected" };
     }
     if (response.ok) {
-      return { status: "accepted", user: unwrapApiData(await response.json()) };
+      const user = unwrapApiData(await response.json());
+      return hasUserIdentity(user, expectedUser) ? { status: "accepted", user } : { status: "unavailable" };
     }
     return { status: "unavailable" };
   } catch (error) {
@@ -373,13 +386,13 @@ export async function restoreSession() {
     return null;
   }
 
-  let sessionCheck = await checkStoredSession(accessToken);
+  let sessionCheck = await checkStoredSession(accessToken, restoredUser);
   if (sessionCheck.status === "rejected") {
     // Access tokens are intentionally short lived. Rotate the stored refresh
     // token before treating the saved login as invalid.
     const refreshed = await refreshStoredSession(accessToken);
     if (refreshed.ok) {
-      sessionCheck = await checkStoredSession(refreshed.accessToken);
+      sessionCheck = await checkStoredSession(refreshed.accessToken, restoredUser);
     } else if (refreshed.definitive) {
       await clearLocalDeviceData();
       currentUser = null;

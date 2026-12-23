@@ -214,9 +214,13 @@ async function persistDraft(draft) {
 
   const storage = getWebStorage();
   if (storage) {
-    const rows = await readRows();
+    const savedRows = parseJson(storage.getItem(DRAFT_STORAGE_KEY), []);
+    const rows = Array.isArray(savedRows) ? savedRows : [];
     const enriched = { ...draft, ...derived };
     const index = rows.findIndex((row) => row.draft_id === draft.draft_id);
+    if (index >= 0 && draft.draft_status === "active" && rows[index].draft_status !== "active") {
+      throw new Error("This draft has already ended. Open its current task instead of saving it again.");
+    }
     if (index >= 0) rows[index] = enriched;
     else rows.unshift(enriched);
     storage.setItem(DRAFT_STORAGE_KEY, JSON.stringify(rows));
@@ -224,6 +228,12 @@ async function persistDraft(draft) {
   }
 
   const db = await getNativeDatabase();
+  if (draft.draft_status === "active") {
+    const existing = db.getFirstSync("SELECT draft_status FROM questionnaire_drafts WHERE draft_id = ?", [draft.draft_id]);
+    if (existing && existing.draft_status !== "active") {
+      throw new Error("This draft has already ended. Open its current task instead of saving it again.");
+    }
+  }
   db.runSync(
     `INSERT OR REPLACE INTO questionnaire_drafts (
       draft_id, draft_key, form_code, form_version, task_id, subject_type, subject_id,
@@ -752,6 +762,11 @@ export function toDraftSyncRecord(draft, task = null) {
   const householdId = getDraftHouseholdId({ ...draft, household_id: task?.household_id || draft.household_id }) || null;
   const [siteId, localityCode] = String(householdId || "").split("-");
   const jsonPayload = { ...(draft.json_payload || {}) };
+  // Resumed clinical UF can carry old free text; upload-only lineage comes from its context.
+  if (draft.form_code === "UF" && (jsonPayload.uf_upload_only || jsonPayload.uf_ultrasound_reports)) {
+    const pregnancyId = task?.pregnancy_id || (draft.subject_type === "pregnancy" && draft.subject_id);
+    if (pregnancyId) jsonPayload.uf_pregnancy_id = pregnancyId;
+  }
   for (const reportsField of ["uf_ultrasound_reports", "pef_ultrasound_reports", "pff_first_ultrasound_report_image", "pff_additional_ultrasound_reports"]) {
     const reports = jsonPayload[reportsField];
     if (!reports?.reports) continue;
@@ -792,6 +807,7 @@ export function toDraftSyncRecord(draft, task = null) {
     form_code: draft.form_code,
     form_version: draft.form_version,
     task_id: draft.task_id,
+    task_key: task?.task_key || null,
     subject_type: draft.subject_type,
     subject_id: draft.subject_id,
     household_id: householdId,
@@ -1032,6 +1048,46 @@ export async function saveQuestionnaireDraft({
     await supersedeDuplicateActiveDrafts(draft, candidateRows);
   }
   return draft;
+}
+
+/** Apply exact server finalization proof without replacing any local recovery answers. */
+export async function reconcileFinalizedQuestionnaireDrafts(acknowledgements, { userId } = {}) {
+  if (!userId || !Array.isArray(acknowledgements) || !acknowledgements.length) return 0;
+  const storage = getWebStorage();
+  const db = storage ? null : await getNativeDatabase();
+  let finalized = 0;
+  for (const proof of acknowledgements) {
+    if (!proof?.draft_id || !proof.submitted_form_response_id || String(proof.user_id) !== String(userId)) continue;
+    const storedRows = storage ? parseJson(storage.getItem(DRAFT_STORAGE_KEY), []) : null;
+    const rows = storage ? (Array.isArray(storedRows) ? storedRows : []) : null;
+    const draft = storage ? rows.find(row => row.draft_id === proof.draft_id)
+      : decodeNativeRow(db.getFirstSync("SELECT * FROM questionnaire_drafts WHERE draft_id = ?", [proof.draft_id]) || {});
+    const subjectType = (code, value) => code === "WQ" && ["woman", "person"].includes(value) ? "person" : value;
+    const same = (left, right) => String(left ?? "") === String(right ?? "");
+    const householdId = draft && getDraftHouseholdId(draft);
+    const [siteId, localityCode] = String(householdId || "").split("-");
+    if (!draft || draft.draft_status !== "active" || draft.submitted_form_response_id ||
+        !same(draft.user_id, userId) || !same(draft.form_code, proof.form_code) ||
+        !same(draft.form_version, proof.form_version) || !draft.subject_id || !same(draft.subject_id, proof.subject_id) ||
+        !same(subjectType(draft.form_code, draft.subject_type), subjectType(proof.form_code, proof.subject_type)) ||
+        !householdId || !same(householdId, proof.household_id) || !same(siteId || draft.site_id, proof.site_id) ||
+        !same(localityCode || draft.locality_code, proof.locality_code) ||
+        (draft.task_id
+          ? ![proof.client_task_id, proof.task_id].some(taskId => same(draft.task_id, taskId))
+          : Boolean(proof.client_task_id || proof.task_id))) continue;
+    const updatedAt = nowIso();
+    if (storage) {
+      storage.setItem(DRAFT_STORAGE_KEY, JSON.stringify(rows.map(row => row.draft_id === draft.draft_id
+        ? { ...row, draft_status: "submitted", submitted_form_response_id: proof.submitted_form_response_id, updated_at: updatedAt }
+        : row)));
+    } else {
+      // Change lifecycle only: an autosave that finished before this proof keeps every answer/page.
+      db.runSync("UPDATE questionnaire_drafts SET draft_status = ?, submitted_form_response_id = ?, updated_at = ? WHERE draft_id = ? AND draft_status = ?",
+        ["submitted", proof.submitted_form_response_id, updatedAt, draft.draft_id, "active"]);
+    }
+    finalized += 1;
+  }
+  return finalized;
 }
 
 export async function markQuestionnaireDraftSubmitted({ draftId, submittedFormResponseId }) {

@@ -42,7 +42,7 @@ const unavailableGuard = createGuard({
 });
 await assert.rejects(() => unavailableGuard({ task, user: { user_id: "worker" } }), /Could not check/);
 const provider = fs.readFileSync(new URL("../shell/FieldAppProvider.js", import.meta.url), "utf8");
-assert.ok(provider.indexOf("await confirmBhqDownstreamStart") < provider.indexOf("router.push(getRouteForTaskForm"));
+assert.ok(provider.indexOf("await confirmBhqDownstreamStart") < provider.indexOf("const route = getRouteForTaskForm"));
 const households = fs.readFileSync(new URL("../modules/households/HouseholdModule.js", import.meta.url), "utf8");
 assert.ok(households.indexOf("await confirmBhqDownstreamStart") < households.indexOf("await createDirectPefTask"));
 console.log("BHQ downstream guard: Cancel/dismiss preserve edits, confirmed WQ/PEF locks once before entry, household/owner isolation passed.");

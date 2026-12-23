@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import vm from "node:vm";
 import { transformSync } from "@babel/core";
+import { fetchSyncJson } from "../modules/sync/syncHttp.js";
 
 const compiled = transformSync(fs.readFileSync(new URL("../modules/auth/authStore.js", import.meta.url), "utf8"), {
   babelrc: false, configFile: false, plugins: ["@babel/plugin-transform-modules-commonjs"],
@@ -11,7 +12,7 @@ const user = { user_id: "worker-1", username: "worker", device_id: "device-1", s
 const response = (status, data) => ({ status, ok: status >= 200 && status < 300, json: async () => ({ data }) });
 const deferred = () => { let resolve; const promise = new Promise(done => { resolve = done; }); return { promise, resolve }; };
 
-function setup(fetch) {
+function setup(fetch, timeoutMs = 1000) {
   const meta = new Map([
     ["access_token", "old-access"], ["refresh_token", "old-refresh"], ["auth_user", JSON.stringify(user)],
     ["device_id", "device-1"], ["study_rows", "drafts-and-finalized-outbox"],
@@ -27,6 +28,7 @@ function setup(fetch) {
     "../tasks/taskRepository.js": { clearSyncedTaskCache() {} },
     "../households/householdRepository.js": { clearHouseholdCacheForSync() {} },
     "../sync/apiConfig.js": { API_BASE_URL: "https://example.invalid/api/v1" },
+    "../sync/syncHttp.js": { fetchSyncJson: (url, options) => fetchSyncJson(url, options, { fetchImpl: fetch, timeoutMs }) },
     "../storage/localDeviceDataReset.js": { async clearLocalDeviceData() { clears++; meta.clear(); } },
     "./deviceIdentity.js": { formatAndroidDeviceId: value => value },
     "../../lib/networkErrors.js": {},
@@ -82,6 +84,29 @@ for (const unavailable of ["offline", 500]) {
   const cached = setup(async () => { if (unavailable === "offline") throw Error("No network"); return response(unavailable); });
   assert.equal((await cached.auth.restoreSession()).user_id, user.user_id);
   assert.equal(cached.clears(), 0, "Network failures must retain PIN-protected offline work");
+}
+for (const incomplete of [null, {}, [], "wrong", { access_token: "" }, { access_token: 42 },
+  { access_token: "new-access", refresh_token: {} }]) {
+  const cached = setup(async url => url.endsWith("/auth/refresh") ? response(200, incomplete) : response(401));
+  assert.equal((await cached.auth.restoreSession()).user_id, user.user_id);
+  assert.equal(cached.clears(), 0, "Incomplete refresh success must never clear drafts or finalized outbox");
+  assert.equal(cached.meta.get("study_rows"), "drafts-and-finalized-outbox");
+  assert.equal(cached.meta.get("refresh_token"), "old-refresh");
+}
+for (const incomplete of [null, {}, [], "wrong", { user_id: "other-worker" }]) {
+  const cached = setup(async () => response(200, incomplete));
+  assert.equal((await cached.auth.restoreSession()).user_id, user.user_id);
+  assert.equal(cached.clears(), 0, "Invalid or mismatched /users/me must retain the original protected user and answers");
+  assert.equal(JSON.parse(cached.meta.get("auth_user")).user_id, user.user_id);
+}
+for (const phase of ["startup", "refresh", "body"]) {
+  const cached = setup(async url => {
+    if (phase === "refresh" && !url.endsWith("/auth/refresh")) return response(401);
+    if (phase === "body") return { ok: true, status: 200, text: () => new Promise(() => {}) };
+    return new Promise(() => {});
+  }, 15);
+  assert.equal((await cached.auth.restoreSession()).user_id, user.user_id);
+  assert.equal(cached.clears(), 0, "Stalled startup/refresh/body reads must time out without deleting study data");
 }
 for (const unavailable of ["offline", 500]) {
   const cached = setup(async url => {

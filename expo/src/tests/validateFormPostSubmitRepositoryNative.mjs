@@ -118,7 +118,8 @@ for (const [code, payload] of variants) for (const mode of routingFor(code, payl
   const actual = readProjection();
   assert.ok(db.getFirstSync("SELECT * FROM form_responses WHERE id = ?", [response.id]), `Native response saved for ${code}: ${JSON.stringify(response)}`);
   const routing = routingFor(code, payload);
-  const input = { responseId: response.id, payload: mode === "routing" ? routing : { ...payload, verified_note: "ordinary correction" }, userId: user };
+  if (code === "UF") assert.equal(response.answers_json.uf_pregnancy_id, pregnancy, "Upload-only UF pins its saved pregnancy identity to the task context");
+  const input = { responseId: response.id, payload: mode === "routing" ? routing : { ...response.answers_json, verified_note: "ordinary correction" }, userId: user };
   const preview = await repo.preview(input);
   assert.equal(preview.canApply, true, `${code} ${mode}: ${preview.warnings}`);
   const beforeFailure = JSON.stringify({ projection: readProjection(), response: db.getFirstSync("SELECT * FROM form_responses WHERE id = ?", [response.id]) });

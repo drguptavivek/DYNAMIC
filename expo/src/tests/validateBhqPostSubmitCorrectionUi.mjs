@@ -30,6 +30,7 @@ async function exercise({ confirm = true, expired = false, blocked = false, corr
     correctionContext: correction ? { responseId: "original" } : null,
     user: { user_id: "worker" }, form: { form_code: "HHQ", version: "1" }, taskContext: {},
     draftIdRef: { current: null }, dirtyRef: { current: true },
+    finalizedResponseRef: { current: null }, submissionSavingRef: { current: false },
     setSaving: value => calls.push(["saving", value]), setView: value => calls.push(["view", value]), setMessage: value => calls.push(["message", value]),
     saveDraft: async () => ({ skipped: true }), applyHhqVisitNo() {}, revealValidationError() {},
     isHhqAvailabilityStop: () => false,

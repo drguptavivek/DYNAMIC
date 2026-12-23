@@ -421,6 +421,7 @@ export function QuestionnaireDashboard({
   const draftIdRef = useRef(null);
   const restoredDraftKeyRef = useRef(null);
   const dirtyRef = useRef(false);
+  const finalizedResponseRef = useRef(null);
   const hasPreviewedRef = useRef(false);
   const previewSignatureRef = useRef("");
   const finalConfirmationPendingRef = useRef(false);
@@ -609,7 +610,7 @@ export function QuestionnaireDashboard({
   }
 
   async function saveDraftFromModel(model, { silent = false, manual = false } = {}) {
-    if (isPostSubmitCorrection) return { skipped: true };
+    if (isPostSubmitCorrection || finalizedResponseRef.current) return { skipped: true };
     if (!model || !draftContext || !formLocaleRef.current) return null;
     const payload = {
       ...(answerSnapshotRef.current || {}),
@@ -1273,11 +1274,19 @@ export function QuestionnaireDashboard({
         return;
       }
       endSubmit();
+      finalizedResponseRef.current = submission.submission_id;
+      dirtyRef.current = false;
+      setDirty(false);
       if (draftIdRef.current) {
-        await markQuestionnaireDraftSubmitted({
-          draftId: draftIdRef.current,
-          submittedFormResponseId: submission.submission_id,
-        });
+        try {
+          await markQuestionnaireDraftSubmitted({
+            draftId: draftIdRef.current,
+            submittedFormResponseId: submission.submission_id,
+          });
+        } catch (error) {
+          // Finalized evidence is already durable; never offer a second submission.
+          console.warn("Form saved; its recovery draft could not be marked submitted:", error);
+        }
         onDraftSaved?.();
       }
       setSaveMessage(`Finalized ${submission.submission_id}`);

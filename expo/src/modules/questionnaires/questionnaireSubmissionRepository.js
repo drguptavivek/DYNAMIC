@@ -1299,6 +1299,7 @@ export async function saveQuestionnaireSubmission({
     const error = validatePefUltrasoundReports(finalizedUufReports);
     if (error) throw new Error(error);
     finalPayload = { ...finalPayload, uf_upload_only: true,
+      uf_pregnancy_id: taskContext?.pregnancy_id || taskContext?.subject_id || finalPayload.uf_pregnancy_id,
       uf_ultrasound_reports: sanitizePefUltrasoundReports(finalizedUufReports) };
   }
   let finalizedUltrasoundReports = null;

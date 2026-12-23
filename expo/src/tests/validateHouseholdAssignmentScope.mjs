@@ -1,3 +1,4 @@
+import { fetchSyncJson } from "../modules/sync/syncHttp.js";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { stubOfflineDatabase } from "./helpers/stubOfflineDatabase.mjs";
@@ -162,6 +163,7 @@ const context = vm.createContext({
     return { ok: Boolean(page), statusText: "Failed", json: async () => page };
   },
 });
+context.fetchSyncJson = (url, options) => fetchSyncJson(url, options, { fetchImpl: context.fetch, retries: 0 });
 vm.runInContext(`${pullSource}\nglobalThis.pullSync = pullSync;`, context);
 pages = [{ next_page_token: "page2", assigned_household_ids: ["2-39-0002-01"] }, null];
 await assert.rejects(context.pullSync(), /Pull sync failed/);

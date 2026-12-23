@@ -94,3 +94,5 @@ const syncAllBody = syncSource.slice(syncSource.indexOf("export async function s
 assert.ok(syncAllBody.indexOf("await freezePendingBhqEdits()") < syncAllBody.indexOf("await refreshServerClock()"),
   "pressing Sync closes the window before a network/clock failure can occur");
 console.log("Manual Sync only: lifecycle callers cannot sync; worklist refresh reloads local tasks; labelled Sync actions remain.");
+
+assert.ok(syncAllBody.indexOf("await refreshAssignments()") < syncAllBody.indexOf("await refreshServerClock()"), "renew session before authenticated clock request");

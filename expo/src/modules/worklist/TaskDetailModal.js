@@ -28,6 +28,7 @@ const STATUS_COLORS = {
 export function TaskDetailModal({ visible, task, onClose, onOpenForm, onTaskChanged }) {
   const [attempts, setAttempts] = useState([]);
   const [loading, setLoading] = useState(false);
+  const [opening, setOpening] = useState(false);
   const [showCloseForm, setShowCloseForm] = useState(false);
   const [selectedCloseReason, setSelectedCloseReason] = useState("");
 
@@ -144,9 +145,15 @@ export function TaskDetailModal({ visible, task, onClose, onOpenForm, onTaskChan
 
             {canOpenForm && (
               <Pressable
-                onPress={() => {
-                  onClose();
-                  onOpenForm(task);
+                disabled={opening}
+                onPress={async () => {
+                  if (opening) return;
+                  setOpening(true);
+                  try {
+                    await onOpenForm(task);
+                  } finally {
+                    setOpening(false);
+                  }
                 }}
                 style={({ pressed }) => [
                   styles.button,
@@ -154,7 +161,7 @@ export function TaskDetailModal({ visible, task, onClose, onOpenForm, onTaskChan
                   pressed && styles.buttonPressed,
                 ]}
               >
-                <Text style={styles.buttonText}>Open Form</Text>
+                <Text style={styles.buttonText}>{opening ? "Opening form..." : "Open Form"}</Text>
               </Pressable>
             )}
 

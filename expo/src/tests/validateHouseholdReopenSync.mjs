@@ -1,3 +1,4 @@
+import { fetchSyncJson } from "../modules/sync/syncHttp.js";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { DatabaseSync } from "node:sqlite";
@@ -52,6 +53,7 @@ try {
     reconcilePulledTasks: rows => { calls.push("tasks"); return reconcile(rows); },
     countOpenPulledTasks, selectNextPullCursor, refreshProtocolForms: async () => ({ formsUpdated: 0 }), saveAssignedHouseholdIds: () => {},
   };
+  dependencies.fetchSyncJson = (url, options) => fetchSyncJson(url, options, { fetchImpl: dependencies.fetch, retries: 0 });
   const pull = new Function(...Object.keys(dependencies), `return (${pullSource});`)(...Object.values(dependencies));
   const result = await pull();
   assert.deepEqual(calls, ["responses", "tasks"]);

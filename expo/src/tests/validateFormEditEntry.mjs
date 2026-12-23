@@ -125,6 +125,7 @@ for (const taskChanges of [null, { status: "completed" }, { status: "closed" },
     confirmBhqDownstreamStart: async () => { routeWarnings++; return false; } };
   await vm.runInNewContext(`(${checkDownstream})`, routeContext)();
   await vm.runInNewContext(`(${openFormFromTask})`, {
+    openingTaskFormRef: { current: false }, startTiming: () => () => {},
     refreshClockGuard: async () => ({ status: "ok" }), getTask: () => task,
     getTaskOpenBlockReason, normalizeEditableFormCode,
     getRuntimeFormByCode: code => codes.includes(code) ? {} : null,

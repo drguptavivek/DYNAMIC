@@ -103,7 +103,7 @@ const saveSource = dashboard.slice(dashboard.indexOf("async function saveDraftFr
 const navigations = [];
 const context = {
   draftContext: {}, formLocaleRef: { current: "hi" }, answerSnapshotRef: { current: {} },
-  draftIdRef: { current: null }, dirtyRef: { current: true }, form: { form_code: "WQ" },
+  draftIdRef: { current: null }, dirtyRef: { current: true }, finalizedResponseRef: { current: null }, form: { form_code: "WQ" },
   correctionContext: null, isPostSubmitCorrection: false, activeLocale: "hi", onDraftSaved: () => {},
   setRendererAnswerData: () => {}, startTiming: () => () => {},
   saveQuestionnaireDraft: async () => ({ draft_id: "draft-1", updated_at: "now" }),

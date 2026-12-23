@@ -14,9 +14,6 @@ import {
 } from "../modules/auth/appLockMediaActivity.js";
 import * as authStore from "../modules/auth/authStore.js";
 import { initializeHouseholdRepository, listLocalities } from "../modules/households/householdRepository.js";
-import {
-  getActiveQuestionnaireDraft,
-} from "../modules/questionnaires/questionnaireDraftRepository.js";
 import * as syncService from "../modules/sync/syncService.js";
 import { initTaskDb } from "../modules/tasks/taskSchema.js";
 import { getTask } from "../modules/tasks/taskRepository.js";
@@ -49,6 +46,7 @@ export function FieldAppProvider({ children }) {
   const [selectedTask, setSelectedTask] = useState(null);
   const [showTaskModal, setShowTaskModal] = useState(false);
   const openTaskIdRef = useRef(null);
+  const openingTaskFormRef = useRef(false);
   const [taskWorklistRevision, setTaskWorklistRevision] = useState(0);
   const [currentTaskContext, setCurrentTaskContext] = useState(null);
   const [prefillData, setPrefillData] = useState(null);
@@ -289,22 +287,6 @@ export function FieldAppProvider({ children }) {
     setTaskWorklistRevision((revision) => revision + 1);
   }, []);
 
-  const resolveActiveDraftForTask = useCallback(async (task) => {
-    if (!task) return null;
-    return getActiveQuestionnaireDraft({
-      formCode: task.task_type,
-      formVersion: task.form_version || task.questionnaire_version || "9 MAY 2026",
-      taskId: task.id || task.task_id || task.task_key || null,
-      keyTaskId: String(task.task_type || "").toUpperCase() === "HHQ" ? null : undefined,
-      subjectType: task.subject_type || (task.household_id ? "household" : "locality"),
-      subjectId: task.subject_id || task.household_id || task.task_key || "unselected",
-      householdId: task.household_id,
-      preferredDraftId: task.active_draft_id,
-      deviceId: user?.device_id || "dev-device",
-      userId: user?.user_id || user?.id || user?.username || "dev-user",
-    });
-  }, [user]);
-
   const openContextualUuf = useCallback(async (pregnancyId) => {
     const row=listPregnantWomen(user).find(row=>row.pregnancy_id===pregnancyId&&!row.has_ultrasound_images);
     if(!row){Alert.alert("UUF unavailable","Sync and refresh the pregnant women list.");return;}
@@ -317,67 +299,44 @@ export function FieldAppProvider({ children }) {
   },[user,refreshClockGuard,router,locale]);
 
   const openFormFromTask = useCallback(async (task) => {
-    if (!task) return;
-    const guard = await refreshClockGuard();
-    if (guard.status === "blocked") {
-      Alert.alert("Correct device date and time", guard.message);
-      return;
-    }
-    const latestTask = getTask(task.id || task.task_id || task.task_key) || task;
-    const blockReason = getTaskOpenBlockReason(latestTask) ||
-      (!getRuntimeFormByCode(normalizeEditableFormCode(latestTask.task_type)) ? "This form is not available on this device." : null);
-    if (blockReason) {
-      Alert.alert("Cannot open form", blockReason);
-      return;
-    }
+    if (!task || openingTaskFormRef.current) return;
+    openingTaskFormRef.current = true;
+    const endOpen = startTiming("task.open", { form: task.task_type });
     try {
+      const guard = await refreshClockGuard();
+      if (guard.status === "blocked") throw new Error(guard.message);
+      const latestTask = getTask(task.id || task.task_id || task.task_key) || task;
+      const blockReason = getTaskOpenBlockReason(latestTask) ||
+        (!getRuntimeFormByCode(normalizeEditableFormCode(latestTask.task_type)) ? "This form is not available on this device." : null);
+      if (blockReason) throw new Error(blockReason);
       if (!await confirmBhqDownstreamStart({ task: latestTask, user, locale })) return;
-    } catch (error) {
-      Alert.alert("Could not open form", error.message);
-      return;
-    }
-    setShowTaskModal(false);
-    setSelectedTask(null);
-    openTaskIdRef.current = null;
 
-    const freshTask = getTask(task.id || task.task_id || task.task_key) || task;
-    const activeDraft = await resolveActiveDraftForTask({
-      ...freshTask,
-      active_draft_id: task.active_draft_id,
-    });
-    const taskForOpen = {
-      ...freshTask,
-      active_draft_id: activeDraft?.draft_id || null,
-    };
-    if (taskForOpen.household_id) {
-      try {
-        const memberId = taskForOpen.household_member_id
-          || taskForOpen.woman_id
-          || taskForOpen.subject_id;
+      // Restore the validated draft once in the destination, not before navigation too.
+      const taskForOpen = { ...latestTask, active_draft_id: task.active_draft_id || latestTask.active_draft_id || null };
+      let prefill = null, roFields = null;
+      if (taskForOpen.household_id) {
+        const memberId = taskForOpen.household_member_id || taskForOpen.woman_id || taskForOpen.subject_id;
         const context = getHouseholdContextSync(taskForOpen.household_id, memberId);
-        const { prefill, readOnlyFields: roFields } = buildPrefillForTask(
-          taskForOpen,
-          context.household,
-          context.member,
-        );
-
-        setCurrentTaskContext(taskForOpen);
-        setPrefillData(prefill);
-        setReadOnlyFields(roFields);
-      } catch (error) {
-        console.error("Error fetching task context:", error);
-        setCurrentTaskContext(taskForOpen);
-        setPrefillData(null);
-        setReadOnlyFields(null);
+        const result = buildPrefillForTask(taskForOpen, context.household, context.member);
+        prefill = result.prefill;
+        roFields = result.readOnlyFields;
       }
-    } else {
+      const route = getRouteForTaskForm(taskForOpen);
       setCurrentTaskContext(taskForOpen);
-      setPrefillData(null);
-      setReadOnlyFields(null);
+      setPrefillData(prefill);
+      setReadOnlyFields(roFields);
+      setShowTaskModal(false);
+      setSelectedTask(null);
+      openTaskIdRef.current = null;
+      router.push(route);
+      endOpen({ ok: true });
+    } catch (error) {
+      endOpen({ ok: false, error: error?.message });
+      Alert.alert("Could not open form", error?.message || "Please try opening this task again. Your saved answers remain on this device.");
+    } finally {
+      openingTaskFormRef.current = false;
     }
-
-    router.push(getRouteForTaskForm(taskForOpen));
-  }, [refreshClockGuard, resolveActiveDraftForTask, router, user, locale]);
+  }, [refreshClockGuard, router, user, locale]);
 
   useEffect(() => {
     setNavigationHandler((route, options = {}) => {

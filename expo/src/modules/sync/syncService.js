@@ -1,3 +1,4 @@
+import { fetchSyncJson } from "./syncHttp.js";
 import { selectProtocolFormRefreshCodes, validateProtocolFormRefresh } from "./protocolFormRefresh.js";
 import { saveAssignedHouseholdIds } from "./householdAssignmentScope.js";
 import { recordServerTime } from "./trustedClock.js";
@@ -107,7 +108,7 @@ export async function refreshAssignments() {
   }
 
   const requestAssignments = (accessToken) =>
-    fetch(`${API_BASE_URL}/users/me`, {
+    fetchSyncJson(`${API_BASE_URL}/users/me`, {
       method: "GET",
       headers: {
         Authorization: `Bearer ${accessToken}`,
@@ -147,6 +148,12 @@ export async function refreshAssignments() {
   }
 
   const user = unwrapApiData(await response.json());
+  const userId = user?.user_id || user?.id;
+  const current = authStore.getUser();
+  const currentId = current?.user_id || current?.id;
+  if (!userId || (currentId && userId !== currentId)) {
+    throw new Error("Assignment refresh returned an incomplete login identity. Please retry Sync; saved work is preserved.");
+  }
   authStore.storeUser(user);
   const localityCodes = collectAssignedLocalityCodes(user);
   setAssignedLocalities(localityCodes);
@@ -218,10 +225,10 @@ export async function pullBlbRegistry({ fetchImpl = fetch, token = authStore.get
         const params = new URLSearchParams({ limit: String(BLB_REGISTRY_PAGE_SIZE) });
         if (cursor) params.set("cursor", cursor);
         else if (canReuseCache) params.set("known_registry_version", cached.version);
-        const response = await fetchImpl(`${API_BASE_URL}/masters/blb-registry?${params.toString()}`, {
+        const response = await fetchSyncJson(`${API_BASE_URL}/masters/blb-registry?${params.toString()}`, {
           headers: { Authorization: `Bearer ${token}` },
           signal: sessionSignal,
-        });
+        }, { fetchImpl });
         if (!response.ok) throw new Error(`BLB registry pull failed: ${response.status}`);
         const payload = unwrapApiData(await response.json());
         if (!payload || !Array.isArray(payload.households) || !Array.isArray(payload.individuals)) {
@@ -393,7 +400,7 @@ export async function refreshServerClock() {
 
   const clientTimeUtc = new Date().toISOString();
   const params = new URLSearchParams({ device_time_utc: clientTimeUtc });
-  const response = await fetch(`${API_BASE_URL}/sync/time?${params.toString()}`, {
+  const response = await fetchSyncJson(`${API_BASE_URL}/sync/time?${params.toString()}`, {
     method: "GET",
     headers: {
       Authorization: `Bearer ${token}`,
@@ -524,7 +531,7 @@ export async function refreshProtocolForms(formVersions = []) {
   }
 
   const params = new URLSearchParams({ codes: changedCodes.join(",") });
-  const response = await fetch(`${API_BASE_URL}/protocol/forms/batch?${params.toString()}`, {
+  const response = await fetchSyncJson(`${API_BASE_URL}/protocol/forms/batch?${params.toString()}`, {
     method: "GET",
     headers: {
       Authorization: `Bearer ${token}`,
@@ -617,7 +624,7 @@ export async function pullSync(options = {}) {
         params.set("page_token", nextPageToken);
       }
 
-      const response = await fetch(`${API_BASE_URL}/sync/pull?${params.toString()}`, {
+      const response = await fetchSyncJson(`${API_BASE_URL}/sync/pull?${params.toString()}`, {
         method: "GET",
         headers: {
           Authorization: `Bearer ${token}`,
@@ -830,7 +837,7 @@ export async function pullSync(options = {}) {
 
 async function pullMembersForHouseholds(token, householdIds) {
   if (!Array.isArray(householdIds) || householdIds.length === 0) return [];
-  const response = await fetch(`${API_BASE_URL}/sync/pull/members`, {
+  const response = await fetchSyncJson(`${API_BASE_URL}/sync/pull/members`, {
     method: "POST",
     headers: {
       Authorization: `Bearer ${token}`,
@@ -847,7 +854,7 @@ async function pullMembersForHouseholds(token, householdIds) {
   return Array.isArray(data.household_members) ? data.household_members : [];
 }
 
-const PUSH_FORM_RESPONSE_BATCH_SIZE = 100;
+const PUSH_FORM_RESPONSE_BATCH_SIZE = 20;
 
 async function pushAttachmentsForResponses({ token, deviceId, formResponses }) {
   const attachments = await listPendingAttachmentsForResponses(formResponses.map((response) => response.id));
@@ -942,7 +949,7 @@ async function pushRecordBatch({ token, deviceId, formResponses = [], domainEven
     };
   }
 
-  const response = await fetch(`${API_BASE_URL}/sync/push`, {
+  const response = await fetchSyncJson(`${API_BASE_URL}/sync/push`, {
     method: "POST",
     headers: {
       Authorization: `Bearer ${token}`,
@@ -1094,7 +1101,7 @@ async function freezePendingBhqEdits() {
   }
 }
 
-export async function pushSync() {
+export async function pushSync({ onProgress } = {}) {
   const token = authStore.getToken();
   if (!token) {
     throw new Error("Not authenticated");
@@ -1115,6 +1122,7 @@ export async function pushSync() {
     listQuestionnaireDraftsForSync,
     removeQuestionnaireDraft,
     toDraftSyncRecord,
+    reconcileFinalizedQuestionnaireDrafts,
   } = await import("../questionnaires/questionnaireDraftRepository.js");
   const user = authStore.getUser();
   const drafts = await listQuestionnaireDraftsForSync(user?.user_id || user?.id);
@@ -1128,9 +1136,11 @@ export async function pushSync() {
     let syncedDrafts = 0;
     let staleDraftsRemoved = 0;
     let draftSyncErrors = [];
-    const syncDraftBatch = async (draftsToPush) => {
-      if (!draftsToPush.length) return;
-      const draftResponse = await fetch(`${API_BASE_URL}/sync/drafts`, {
+    const syncDraftBatch = async (allDrafts) => {
+      for (let offset = 0; offset < allDrafts.length; offset += 25) {
+      const draftsToPush = allDrafts.slice(offset, offset + 25);
+      emitProgress(onProgress, { stage: "push-drafts", message: `Backing up drafts ${offset + 1}-${offset + draftsToPush.length} of ${allDrafts.length}` });
+      const draftResponse = await fetchSyncJson(`${API_BASE_URL}/sync/drafts`, {
         method: "POST",
         headers: {
           Authorization: `Bearer ${token}`,
@@ -1148,6 +1158,7 @@ export async function pushSync() {
         throw new Error(`Draft sync failed: ${draftResponse.statusText}`);
       }
       const draftResult = unwrapApiData(await draftResponse.json());
+      await reconcileFinalizedQuestionnaireDrafts(draftResult.finalized_drafts, { userId: user?.user_id || user?.id });
       const draftErrors = Array.isArray(draftResult.errors) ? draftResult.errors : [];
       const { staleDraftIds, blockingErrors } = classifyDraftSyncErrors(draftErrors);
       for (const draftId of staleDraftIds) {
@@ -1162,6 +1173,7 @@ export async function pushSync() {
         draftSyncErrors.push(...blockingErrors);
       }
       syncedDrafts += Number(draftResult.synced || 0);
+      }
     };
     const uufDrafts = drafts.filter(draft => String(draft.form_code).toUpperCase() === "UF");
     await syncDraftBatch(drafts.filter(draft => String(draft.form_code).toUpperCase() !== "UF"));
@@ -1213,6 +1225,7 @@ export async function pushSync() {
       const eventPartition = partitionDomainEventsForResponses(remainingPendingEvents, responsesToPush);
       remainingPendingEvents = eventPartition.remaining;
 
+      emitProgress(onProgress, { stage: "push-forms", message: `Uploading ${responsesToPush.length} forms (${pushed} confirmed)` });
       const batchResult = await pushRecordBatch({
         token,
         deviceId,
@@ -1256,24 +1269,18 @@ export async function syncAll(options = {}) {
   await freezePendingBhqEdits();
   const endSync = startTiming("sync.all");
   try {
-    emitProgress(onProgress, {
-      stage: "clock-check",
-      message: "Checking server time",
-    });
-    const clockStatus = await refreshServerClock();
-    emitProgress(onProgress, {
-      stage: "assignments",
-      message: "Refreshing assigned localities",
-      clockStatus,
-    });
+    // Renew an expired access token before any authenticated Sync request.
+    emitProgress(onProgress, { stage: "assignments", message: "Refreshing login and assigned localities" });
     const assignmentResult = await refreshAssignments();
+    emitProgress(onProgress, { stage: "clock-check", message: "Checking server time" });
+    const clockStatus = await refreshServerClock();
     emitProgress(onProgress, {
       stage: "push",
       message: "Uploading pending records",
       localities: assignmentResult.localityCodes.length,
       clockStatus,
     });
-    const pushResult = await pushSync();
+    const pushResult = await pushSync({ onProgress });
     emitProgress(onProgress, {
       stage: "pull-start",
       message: "Starting household sync batches",
@@ -1322,7 +1329,8 @@ export async function syncAll(options = {}) {
     const draftParams = new URLSearchParams({
       device_id: getMeta("device_id") || "unregistered-device",
     });
-    const draftResponse = await fetch(`${API_BASE_URL}/sync/drafts?${draftParams.toString()}`, {
+    emitProgress(onProgress, { stage: "pull-drafts", message: "Restoring backed-up drafts" });
+    const draftResponse = await fetchSyncJson(`${API_BASE_URL}/sync/drafts?${draftParams.toString()}`, {
       headers: { Authorization: `Bearer ${authStore.getToken()}` },
     });
     if (!draftResponse.ok) {

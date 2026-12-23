@@ -1,3 +1,4 @@
+import { fetchSyncJson } from "../modules/sync/syncHttp.js";
 import assert from "node:assert/strict";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
@@ -53,10 +54,11 @@ try {
       markEventsUploadErrorForResponses(ids) { for (const event of events) if (ids.includes(event.payload.form_response_id)) event.sync_status = "upload_error"; },
       markEventSynced(id) { events.find((row) => row.id === id).sync_status = "synced"; },
     },
-    "../questionnaires/questionnaireDraftRepository.js": { listQuestionnaireDraftsForSync: async () => draftRows, toDraftSyncRecord: draft => draft, removeQuestionnaireDraft: async () => true },
+    "../questionnaires/questionnaireDraftRepository.js": { listQuestionnaireDraftsForSync: async () => draftRows, toDraftSyncRecord: draft => draft, reconcileFinalizedQuestionnaireDrafts: async () => 0, removeQuestionnaireDraft: async () => true },
   };
   const context = vm.createContext({
     console, taskRepository, ...workflow, resolveAttachmentWomanId,
+    emitProgress: (fn, p) => fn?.(p),
     lockBhqEditWindow: async (id, reason) => {
       editLocks.push({ id, reason });
       return { eligible: false, reason: lockUnavailable ? "storage_unavailable" : reason };
@@ -90,6 +92,7 @@ try {
       return { ok: true, json: async () => ({ data: { accepted_records: body.records.map((row) => row.data.id) } }) };
     },
   });
+  context.fetchSyncJson = (url, options) => fetchSyncJson(url, options, { fetchImpl: context.fetch, retries: 0 });
   const source = await readFile(fileURLToPath(new URL("../modules/sync/syncService.js", import.meta.url)), "utf8");
   // Run production push functions unchanged except native-only dynamic imports use fixture modules.
   const pushSource = source.slice(source.indexOf("const PUSH_FORM_RESPONSE_BATCH_SIZE"), source.indexOf("export async function syncAll"))

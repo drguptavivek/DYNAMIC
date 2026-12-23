@@ -46,8 +46,9 @@ const draftContext={formCode:'UF',formVersion:'11 MAY 2026',subjectType:'pregnan
 const draft=await drafts.saveQuestionnaireDraft({...draftContext,payload});
 assert.equal((await drafts.getActiveQuestionnaireDraft(draftContext)).draft_id,draft.draft_id);
 assert.equal(db.getAllSync('SELECT * FROM follow_up_tasks').length,0,'Saving a contextual draft creates no task');
-const result=await saveQuestionnaireSubmission({formCode:'UF',formVersion:'11 MAY 2026',deviceId:'device',userId:'owner',taskContext:entry,payload});
+const result=await saveQuestionnaireSubmission({formCode:'UF',formVersion:'11 MAY 2026',deviceId:'device',userId:'owner',taskContext:entry,payload:{...payload,uf_pregnancy_id:'legacy-unlisted-text'}});
 const responses=db.getAllSync('SELECT * FROM form_responses');
+assert.equal(JSON.parse(responses[0].answers_json).uf_pregnancy_id,'p','Resumed legacy UF hidden text cannot replace trusted pregnancy context');
 assert.equal(responses.length,1);assert.equal(responses[0].task_id,null);assert.equal(responses[0].subject_id,'p');
 assert.equal(db.getAllSync('SELECT * FROM follow_up_tasks').length,0);assert.equal(db.getAllSync('SELECT * FROM form_attachments').length,1);
 assert.equal(selectPregnantWomen({...opts,responses})[0].has_ultrasound_images,true);

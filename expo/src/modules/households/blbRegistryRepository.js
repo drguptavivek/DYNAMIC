@@ -458,10 +458,11 @@ export async function searchBlbRegistryPeople({
         const pattern = `%${escapeLikePattern(searchTerms[0])}%`;
         sql += ` AND (
           lower(COALESCE(name, '')) LIKE ? ESCAPE '\\'
+          OR lower(COALESCE(uid, '')) LIKE ? ESCAPE '\\'
           OR lower(trim(village_code) || '-' || trim(COALESCE(hh_list_no, '')) || '-' ||
             trim(COALESCE(family_no, '')) || '-' || trim(COALESCE(ind_no, ''))) LIKE ? ESCAPE '\\'
         )`;
-        values.push(pattern, pattern);
+        values.push(pattern, pattern, pattern);
       }
     }
     sql += " ORDER BY family_no COLLATE BINARY, ind_no COLLATE BINARY, uid COLLATE BINARY LIMIT ? OFFSET ?";
@@ -489,6 +490,7 @@ export async function searchBlbRegistryPeople({
     matches = scopedRows.filter((individual) => {
       if (!searchTerms.length) return true;
       return normalizeSearchValue(individual.name).includes(searchTerms[0])
+        || normalizeSearchValue(individual.uid).includes(searchTerms[0])
         || normalizeSearchValue(buildOriginalId(individual.village_code, individual.hh_list_no,
           individual.family_no, individual.ind_no)).includes(searchTerms[0]);
     });

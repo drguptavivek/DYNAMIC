@@ -1,3 +1,4 @@
+import { fetchSyncJson } from "../modules/sync/syncHttp.js";
 /** Behavioral checks for the synthetic-only BLB registry cache and pull path. */
 import assert from "node:assert/strict";
 import { normalizeHdssHouseNumber } from "../../../shared/hdssHouseNumber.cjs";
@@ -224,6 +225,7 @@ async function runPull(responses, options = {}) {
   const urls = [];
   const events = [];
   const context = {
+    fetchSyncJson,
     API_BASE_URL: "https://example.test/api",
     URLSearchParams,
     getRegistrySessionGeneration: () => options.generation ?? 0,
@@ -258,7 +260,7 @@ async function runPull(responses, options = {}) {
   const fetchImpl = async (url, request) => {
     events.push("fetch");
     urls.push(url);
-    assert.equal(request.signal, options.signal);
+    assert.ok(request.signal instanceof AbortSignal);
     options.beforeResponse?.(options, index);
     if (options.awaitAbort) {
       return new Promise((_resolve, reject) => request.signal.addEventListener("abort", () => reject(new Error("request aborted")), { once: true }));
@@ -292,7 +294,7 @@ const pendingController = new AbortController();
 const aborted = await runPull([], { signal: pendingController.signal, awaitAbort: true,
   beforeResponse: () => queueMicrotask(() => pendingController.abort()),
 }).catch((error) => error);
-assert.match(aborted.message, /request aborted/);
+assert.match(aborted.message, /Sync was cancelled/);
 assert.equal(aborted.replaceArgs, null, "cancelled requests cannot activate a cache");
 
 const versionA = "a".repeat(64);
@@ -599,6 +601,10 @@ for (const api of [webApi, realSqlApi]) {
   assert.equal((await lookup({ search: " , , " })).length, 0);
   assert.deepEqual(ids(await lookup({ search: " , final unique marker, " })), ["last-name-record"], "empty comma terms do not force household mode");
   assert.deepEqual(ids(await lookup({ search: "11-99999-99-01" })), ["last-name-record"], "single original-ID search works without a house filter");
+  assert.deepEqual(ids(await lookup({ search: "LAST-NAME-RECORD" })), ["last-name-record"], "imported source UID is searchable, case-insensitively, as promised by the control");
+  assert.equal((await lookup({ houseNo: "0011", search: "last-name-record" })).length, 0, "source UID cannot bypass an entered household");
+  assert.equal((await lookup({ villageCode: "71", search: "last-name-record" })).length, 0, "source UID cannot bypass the selected village");
+  assert.equal((await lookup({ search: "last-name-record" }, ["71"])).length, 0, "source UID cannot bypass area authorization");
   assert.ok(ids(await lookup({ search: "Rajat" })).includes("unknown-house-a"), "single-name search retains people with incomplete address keys");
   assert.deepEqual(ids(await lookup({ houseNo: "0012", search: "Ankit" })), ["different-house"], "single-name search honors an entered house");
   for (const literal of ["100%", "A_B", "\\", "O'Neil"]) {
@@ -671,6 +677,21 @@ for (const api of [webApi, realSqlApi]) {
     const people = await api.searchBlbRegistryPeople({ villageCode: "10", houseNo }, ["10"]);
     assert.equal(people[0].hh_list_no, houseNo);
   }
+}
+// Exact field-reported addresses retain alphanumeric suffixes and match source case.
+for (const api of [webApi, realSqlApi]) {
+  await api.replaceBlbRegistry({ households: [], individuals: [
+    { uid: "incident-a", village_code: "30", hh_list_no: "0353a", family_no: "01", ind_no: "01", name: "VINEETI" },
+    { uid: "incident-b", village_code: "30", hh_list_no: "0353B", family_no: "01", ind_no: "01", name: "SAT BIR" },
+    { uid: "incident-a-other-village", village_code: "31", hh_list_no: "0353a", family_no: "01", ind_no: "01", name: "VINEETI" },
+    { uid: "incident-plain-house", village_code: "30", hh_list_no: "0353", family_no: "01", ind_no: "01", name: "VINEETI" },
+  ] });
+  for (const [houseNo, search, uid] of [["0353A", "VINEETI", "incident-a"], ["0353B", "SAT BIR", "incident-b"]]) {
+    const matches = await api.searchBlbRegistryPeople({ villageCode: "30", houseNo, search }, ["30"]);
+    assert.deepEqual(Array.from(matches, row => row.uid), [uid], "Reported household/name matches the complete downloaded source");
+  }
+  assert.equal((await api.searchBlbRegistryPeople({ villageCode: "30", houseNo: "0353B", search: "VINEETI" }, ["30"])).length, 0,
+    "Neighboring suffixed households must never be mixed");
 }
 sqlite.close();
 
