@@ -274,6 +274,7 @@ export function BaselineHouseholdForm({
   const postRestoreDraftKeyRef = useRef(null);
   const draftLookupStartedKeyRef = useRef(null);
   const messageTimerRef = useRef(null);
+  const delayedRevisionTimerRef = useRef(null);
 
   const draftContext = useMemo(() => ({
     formCode: form.form_code,
@@ -484,7 +485,11 @@ export function BaselineHouseholdForm({
         }
       }
       setRevision((value) => value + 1);
-      setTimeout(() => setRevision((value) => value + 1), 250);
+      if (delayedRevisionTimerRef.current !== null) clearTimeout(delayedRevisionTimerRef.current);
+      delayedRevisionTimerRef.current = setTimeout(() => {
+        delayedRevisionTimerRef.current = null;
+        setRevision((value) => value + 1);
+      }, 250);
     });
     survey.onCurrentPageChanging.add((sender, options) => {
       if (
@@ -502,6 +507,11 @@ export function BaselineHouseholdForm({
     endOpen({ questions: survey.getAllQuestions().length });
     return survey;
   }, [draftLookup, draftLookupKey]);
+
+  useEffect(() => () => {
+    if (delayedRevisionTimerRef.current !== null) clearTimeout(delayedRevisionTimerRef.current);
+    delayedRevisionTimerRef.current = null;
+  }, [model]);
 
   useEffect(() => {
     if (draftLookup.key !== draftLookupKey || draftLookup.loading) return;

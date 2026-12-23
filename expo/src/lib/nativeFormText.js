@@ -176,6 +176,7 @@ export const NATIVE_FORM_TEXT = {
     "capture_gps": "Capture GPS",
     "gps_capturing": "Capturing GPS...",
     "gps_checking_services": "Checking device Location/GPS...",
+    "gps_device_settings_required": "Android location accuracy settings are not ready. Allow the device's location-accuracy prompt if offered, or check Location services in device Settings, then try again. Any saved location has been kept.",
     "gps_precise_location_required": "Enable Precise location for this app in device Settings > Apps > DYNAMIC Field App > Permissions > Location, then try again.",
     "requesting_location_permission": "Requesting location permission...",
     "location_permission_was_not_granted": "Location permission was not granted.",

@@ -130,6 +130,32 @@ assert.equal(locked, true, "leaving the app during GPS watch must still lock imm
 capture.cancel();
 await cancelled;
 
+// Android can show an accuracy-settings dialog even after Location and Precise permission are enabled.
+locked = false;
+changeAppState("active");
+let resolveSettingsWatch;
+const settingsCapture = startHouseholdGpsCapture({
+  ...location,
+  requestForegroundPermissionsAsync: async () => ({ granted: true, android: { accuracy: "fine" } }),
+  watchPositionAsync: async options => {
+    assert.equal(options.mayShowUserSettingsDialog, true);
+    return new Promise(resolve => { resolveSettingsWatch = resolve; });
+  },
+}, { schedule: () => 1, unschedule() {} });
+const settingsCancelled = assert.rejects(settingsCapture.promise, /gps_capture_cancelled/);
+await new Promise(resolve => setImmediate(resolve));
+changeAppState("inactive");
+assert.equal(locked, false, "An actual Android settings-resolution prompt uses bounded app-lock grace");
+assert.equal(pendingLocks.size, 1);
+assert.equal(lastLockDelay, 60000);
+changeAppState("active");
+resolveSettingsWatch({ remove() {} });
+await new Promise(resolve => setImmediate(resolve));
+assert.equal(isAppLockMediaActivityActive(), false);
+changeAppState("background");
+assert.equal(locked, true, "After settings resolve, waiting for satellites must lock normally");
+settingsCapture.cancel(); await settingsCancelled;
+
 locked = false;
 const stalledCapture = startHouseholdGpsCapture(location, { schedule: () => 1, unschedule() {} });
 const stalledCancelled = assert.rejects(stalledCapture.promise, /gps_capture_cancelled/);

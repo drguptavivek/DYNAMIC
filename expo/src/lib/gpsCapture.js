@@ -3,27 +3,35 @@ import { beginAppLockMediaActivity, endAppLockMediaActivity } from "../modules/a
 
 /** A fresh GPS watch works offline; only an acceptable fix completes capture. */
 export function startHouseholdGpsCapture(location, { now = Date.now, schedule = setTimeout,
-  unschedule = clearTimeout, onWaiting = () => {}, onRequestingPermission = () => {} } = {}) {
+  unschedule = clearTimeout, onWaiting = () => {}, onRequestingPermission = () => {}, onCheckingSettings = () => {} } = {}) {
   let finished = false;
   let subscription;
   let resolveResult;
   let rejectResult;
-  let permissionPromptActive = false;
+  let systemPromptActive = false;
   let servicesTimer;
   const started = now();
   const promise = new Promise((resolve, reject) => { resolveResult = resolve; rejectResult = reject; });
-  function endPermissionPrompt() {
-    if (!permissionPromptActive) return;
-    permissionPromptActive = false;
+  function endSystemPrompt() {
+    if (!systemPromptActive) return;
+    systemPromptActive = false;
     endAppLockMediaActivity();
+  }
+  function safelyCleanUp(action) {
+    try { action(); } catch { /* Native teardown must never strand the capture promise. */ }
+  }
+  function removeWatch(watch) { safelyCleanUp(() => watch?.remove()); }
+  function captureError(error) {
+    return error?.code === "ERR_LOCATION_SETTINGS_UNSATISFIED" || /unsatisfied device settings/i.test(String(error?.message || error || ""))
+      ? "gps_device_settings_required" : "gps_capture_failed";
   }
   function finish(code, gps) {
     if (finished) return;
     finished = true;
-    endPermissionPrompt();
-    unschedule(timer);
-    if (servicesTimer !== undefined) unschedule(servicesTimer);
-    subscription?.remove();
+    safelyCleanUp(endSystemPrompt);
+    safelyCleanUp(() => unschedule(timer));
+    if (servicesTimer !== undefined) safelyCleanUp(() => unschedule(servicesTimer));
+    removeWatch(subscription);
     if (code) rejectResult(new Error(code));
     else resolveResult(gps);
   }
@@ -40,13 +48,13 @@ export function startHouseholdGpsCapture(location, { now = Date.now, schedule = 
     if (!enabled) return finish("gps_services_disabled");
     onRequestingPermission();
     // Android's location permission dialog can temporarily background the app.
+    systemPromptActive = true;
     beginAppLockMediaActivity();
-    permissionPromptActive = true;
     let permission;
     try {
       permission = await location.requestForegroundPermissionsAsync();
     } finally {
-      endPermissionPrompt();
+      safelyCleanUp(endSystemPrompt);
     }
     if (finished) return;
     if (!permission.granted) return finish("location_permission_was_not_granted");
@@ -54,10 +62,14 @@ export function startHouseholdGpsCapture(location, { now = Date.now, schedule = 
     const stillEnabled = await location.hasServicesEnabledAsync();
     if (finished) return;
     if (!stillEnabled) return finish("gps_services_disabled");
-    onWaiting();
-    servicesTimer = schedule(() => checkServices().catch(() => finish("gps_capture_failed")), 2000);
-    const watch = await location.watchPositionAsync({ accuracy: location.Accuracy.BestForNavigation,
-      timeInterval: 1000, distanceInterval: 0, mayShowUserSettingsDialog: false }, (position) => {
+    onCheckingSettings();
+    // Location/Precise permission alone can leave Android's fused provider settings unsatisfied.
+    systemPromptActive = true;
+    beginAppLockMediaActivity();
+    let watch;
+    try {
+      watch = await location.watchPositionAsync({ accuracy: location.Accuracy.BestForNavigation,
+      timeInterval: 1000, distanceInterval: 0, mayShowUserSettingsDialog: true }, (position) => {
       if (finished || !Number.isFinite(position?.timestamp) || position.timestamp < started - 1000 ||
           position.timestamp < now() - 10000 || position.timestamp > now() + 1000) return;
       const accuracy = position.coords?.accuracy;
@@ -65,9 +77,16 @@ export function startHouseholdGpsCapture(location, { now = Date.now, schedule = 
       const gps = readHouseholdGps({ hhq_gps_latitude: position.coords?.latitude,
         hhq_gps_longitude: position.coords?.longitude });
       if (gps) finish(null, gps);
-    }, () => finish("gps_capture_failed"));
-    if (finished) watch.remove();
-    else subscription = watch;
-  })().catch(() => finish("gps_capture_failed"));
+      }, (error) => finish(captureError(error)));
+    } finally {
+      safelyCleanUp(endSystemPrompt);
+    }
+    if (finished) removeWatch(watch);
+    else {
+      subscription = watch;
+      onWaiting();
+      servicesTimer = schedule(() => checkServices().catch(() => finish("gps_capture_failed")), 2000);
+    }
+  })().catch((error) => finish(captureError(error)));
   return { promise, cancel: () => finish("gps_capture_cancelled") };
 }

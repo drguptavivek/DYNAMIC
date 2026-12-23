@@ -47,7 +47,14 @@ const react = {
     return slots[index].value;
   },
   useCallback(callback, deps) { return this.useMemo(callback, deps); },
-  useEffect() { cursor++; },
+  useEffect(callback, deps) {
+    const index = cursor++;
+    if (!callback.toString().includes("delayedRevisionTimerRef")) return;
+    if (!slots[index] || !sameDeps(slots[index].deps, deps)) {
+      slots[index]?.cleanup?.();
+      slots[index] = { deps, cleanup: callback() };
+    }
+  },
 };
 react.useCallback = (callback, deps) => react.useMemo(() => callback, deps);
 const imports = {
@@ -86,7 +93,17 @@ const imports = {
     return model;
   } },
 };
-const context = { exports: {}, setTimeout, clearTimeout, require: (id) => imports[id] || {} };
+const revisionTimers = new Map();
+let revisionTimerId = 0;
+const context = { exports: {},
+  setTimeout(callback, delay) {
+    if (delay !== 250) return setTimeout(callback, delay);
+    const id = --revisionTimerId;
+    revisionTimers.set(id, callback);
+    return id;
+  },
+  clearTimeout(id) { if (!revisionTimers.delete(id)) clearTimeout(id); },
+  require: (id) => imports[id] || {} };
 vm.runInNewContext(transformSync(source, { babelrc: false, configFile: false, plugins: ["@babel/plugin-transform-react-jsx", "@babel/plugin-transform-modules-commonjs"] }).code, context);
 const props = { form, locale: "default", user: { user_id: "worker", site_id: 2, area_assignments: [{ site_id: 2, locality_code: "11" }] }, localities: [{ site_id: 2, locality_code: "11", locality_name: "Dayalpur" }], selectedLocalityCode: "11" };
 const render = () => { cursor = 0; return context.exports.BaselineHouseholdForm(props); };
@@ -112,6 +129,15 @@ liveModel.setValue("hhq_household_head_name", "Live household head");
 liveModel.setValue("hhq_contact_mobile_numbers", [{ mobile_holder_name: "Live household head", mobile_number: "9876543210" }]);
 liveModel.setValue("hhq_gps_longitude", 77.3);
 liveModel.setValue("hhq_gps_latitude", 28.4);
+for (let index = 0; index < 20; index++) liveModel.setValue("hhq_household_head_name", `Typed head ${index}`);
+assert.equal(revisionTimers.size, 1, "Typing must retain only one trailing household refresh, not twenty delayed full-form rerenders");
+const pendingRefresh = [...revisionTimers.values()][0];
+revisionTimers.clear();
+pendingRefresh();
+assert.equal(revisionTimers.size, 0);
+assert.equal(liveModel.getValue("hhq_household_head_name"), "Typed head 19", "Immediate answer/validation flow remains live while display refreshes coalesce");
+liveModel.setValue("hhq_household_head_name", "Live household head");
+
 function assertContextRefreshRetainsInterview(liveModel) {
   const count = models.length;
   const liveAnswers = JSON.stringify(liveModel.data);
@@ -399,7 +425,10 @@ for (const changeInterview of [
   const previousModel = models.at(-1);
   previousModel.setValue(consentField, 1);
   const count = models.length;
+  previousModel.setValue("hhq_household_head_name", `Pending old model ${count}`);
+  assert.equal(revisionTimers.size, 1);
   changeInterview(); render();
+  assert.equal(revisionTimers.size, 0, "Replacing a model cancels its queued trailing display update");
   assert.equal(models.length, count, "A different interview must wait for its draft lookup");
   const nextKey = slots.find((slot) => typeof slot?.value === "string" && slot.value.includes('"formCode":"HHQ"')).value;
   assert.notEqual(nextKey, draftSlot.value.key);
@@ -445,6 +474,7 @@ props.onClose = () => { closeCalls++; };
 const modelsBeforeReadFailure = models.length, savesBeforeReadFailure = savedDrafts.length;
 const blockedTree = render();
 assert.equal(models.length, modelsBeforeReadFailure, "Recovery failure cannot construct a blank Survey Core model");
+assert.equal(revisionTimers.size, 0, "Replacing/closing the household model cancels its pending display refresh");
 assert.equal(findNode(blockedTree, "NativeSurveyRenderer"), undefined);
 assert.equal(savedDrafts.length, savesBeforeReadFailure, "Recovery failure cannot save replacement answers");
 assert.match(textContent(blockedTree), /saved answers remain/);

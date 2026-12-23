@@ -243,8 +243,7 @@ export function buildSurveySections(model, options = {}) {
   return sections;
 }
 
-export function calculateSurveyProgress(model) {
-  const sections = buildSurveySections(model);
+export function calculateSurveyProgress(model, sections = buildSurveySections(model)) {
   const totals = sections.reduce(
     (summary, section) => ({
       answered: summary.answered + section.answered,

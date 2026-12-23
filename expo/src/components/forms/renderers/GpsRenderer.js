@@ -12,6 +12,8 @@ export function GpsRenderer({ locale, question, onChange }) {
   const [capturing, setCapturing] = useState(false);
   const activeCapture = useRef(null);
   const mounted = useRef(true);
+  const currentQuestion = useRef(question);
+  currentQuestion.current = question;
   const isCaptureControl = question.name === "hhq_gps_latitude";
   const readOnly = Boolean(question.isReadOnly || question.readOnly);
   const gps = readHouseholdGps(question.survey?.data);
@@ -19,38 +21,48 @@ export function GpsRenderer({ locale, question, onChange }) {
 
   useEffect(() => {
     mounted.current = true;
-    return () => { mounted.current = false; activeCapture.current?.cancel(); };
-  }, []);
+    setCapturing(false);
+    setStatus("");
+    return () => {
+      mounted.current = false;
+      const operation = activeCapture.current;
+      activeCapture.current = null;
+      operation?.cancel();
+    };
+  }, [question]);
 
   async function capture() {
     if (readOnly || activeCapture.current) return;
     setCapturing(true);
     setStatus("gps_checking_services");
     const operation = startHouseholdGpsCapture(Location, {
-      onRequestingPermission: () => { if (mounted.current) setStatus("requesting_location_permission"); },
-      onWaiting: () => { if (mounted.current) setStatus("gps_waiting_for_accuracy"); },
+      onRequestingPermission: () => { if (mounted.current && currentQuestion.current === question) setStatus("requesting_location_permission"); },
+      onCheckingSettings: () => { if (mounted.current && currentQuestion.current === question) setStatus("gps_checking_services"); },
+      onWaiting: () => { if (mounted.current && currentQuestion.current === question) setStatus("gps_waiting_for_accuracy"); },
     });
     activeCapture.current = operation;
     try {
       const result = await operation.promise;
-      if (!mounted.current || question.isReadOnly || question.readOnly || question.isVisible === false) return;
+      if (!mounted.current || currentQuestion.current !== question || activeCapture.current !== operation || question.isReadOnly || question.readOnly || question.isVisible === false) return;
       // Update only GPS answers in one synchronous turn; bulk merges reload every question and bypass draft events.
       question.survey.setValue("hhq_gps_longitude", result.longitude);
       question.survey.setValue("hhq_gps_latitude", result.latitude);
       setStatus("gps_captured_from_this_device");
       onChange?.();
     } catch (error) {
-      if (mounted.current) {
+      if (mounted.current && currentQuestion.current === question && activeCapture.current === operation) {
         setStatus(NATIVE_FORM_TEXT.HHQ[error.message] ? error.message : "gps_capture_failed");
-        if (["gps_services_disabled", "gps_precise_location_required"].includes(error.message)) {
+        if (["gps_services_disabled", "gps_precise_location_required", "gps_device_settings_required"].includes(error.message)) {
           Alert.alert(text("capture_gps"), text(error.message), [
             { text: getNativeFormText(question.survey, "popup_ok", "OK", locale) },
           ]);
         }
       }
     } finally {
-      activeCapture.current = null;
-      if (mounted.current) setCapturing(false);
+      if (activeCapture.current === operation) {
+        activeCapture.current = null;
+        if (mounted.current && currentQuestion.current === question) setCapturing(false);
+      }
     }
   }
 

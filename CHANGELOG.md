@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.46
+
+- Settle GPS capture even when native cleanup fails, preserve the last valid location, and safely resolve Android location settings before waiting for a fresh accurate fix.
+- Reuse current section results for progress and coalesce delayed BHQ refreshes, reducing repeated work on low-spec tablets without changing questions, validation or task rules.
+
 ## 0.2.45
 
 - Bound Sync requests and image uploads, renew expired sessions before Sync, preserve offline work on incomplete authentication responses, and send smaller progress-labelled batches.

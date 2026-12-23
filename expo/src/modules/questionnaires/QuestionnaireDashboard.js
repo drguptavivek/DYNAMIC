@@ -469,8 +469,9 @@ export function QuestionnaireDashboard({
     const nextData = { ...(model?.data || {}) };
     answerSnapshotRef.current = nextData;
     setRendererAnswerData(nextData);
-    setSections(buildSurveySections(model));
-    setProgress(calculateSurveyProgress(model));
+    const sections = buildSurveySections(model);
+    setSections(sections);
+    setProgress(calculateSurveyProgress(model, sections));
   }
 
   function revealValidationError(model, question = getSurveyValidationQuestion(model)) {

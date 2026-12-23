@@ -10,18 +10,18 @@ import { prepareQuestionnaireSurveyJson } from "../modules/questionnaires/questi
 import { attachHouseholdSurveyBehaviors } from "../lib/householdSurveyBehaviors.js";
 import { setNativeQuestionValue } from "../components/forms/nativeSurveyModel.js";
 import { beginAppLockMediaActivity, endAppLockMediaActivity, isAppLockMediaActivityActive,
-  resetAppLockMediaActivityForTests } from "../modules/auth/appLockMediaActivity.js";
+  resetAppLockMediaActivityForTests, subscribeAppLockMediaActivity } from "../modules/auth/appLockMediaActivity.js";
 
 const timestamp = Date.parse("2026-10-19T10:00:00.000Z");
 const flush = async () => { for (let i = 0; i < 10; i++) await Promise.resolve(); };
 function fixture({ granted = true, enabled = true, synchronous, delayed = false,
-  delayedPermission = false, delayedServices = false, permissionError, androidAccuracy } = {}) {
-  let callback, errorCallback, timeout, resolveWatch, resolvePermission, rejectPermission, resolveServices;
+  delayedPermission = false, delayedServices = false, permissionError, androidAccuracy, removeError = false, watchError } = {}) {
+  let callback, errorCallback, timeout, resolveWatch, rejectWatch, resolvePermission, rejectPermission, resolveServices;
   let removed = 0, watches = 0, waiting = 0, cleared = 0, requested = 0, requesting = 0, serviceChecks = 0;
   let enabledNow = enabled, delayNextCheck = false;
   const timers = new Map();
   let timerId = 0;
-  const subscription = { remove: () => removed++ };
+  const subscription = { remove: () => { removed++; if (removeError) throw new Error("native watcher disposal failed"); } };
   const permission = { granted, ...(androidAccuracy ? { android: { accuracy: androidAccuracy } } : {}) };
   const location = {
     Accuracy: { BestForNavigation: 6 },
@@ -42,9 +42,11 @@ function fixture({ granted = true, enabled = true, synchronous, delayed = false,
     },
     watchPositionAsync: async (options, receive, fail) => {
       watches++; callback = receive; errorCallback = fail;
-      assert.deepEqual(options, { accuracy: 6, timeInterval: 1000, distanceInterval: 0, mayShowUserSettingsDialog: false });
+      assert.equal(isAppLockMediaActivityActive(), true, "Android settings resolution is protected only until native watch startup settles");
+      assert.deepEqual(options, { accuracy: 6, timeInterval: 1000, distanceInterval: 0, mayShowUserSettingsDialog: true });
+      if (watchError) return Promise.reject(watchError);
       if (synchronous) receive(synchronous);
-      return delayed ? new Promise(resolve => { resolveWatch = resolve; }) : subscription;
+      return delayed ? new Promise((resolve, reject) => { resolveWatch = resolve; rejectWatch = reject; }) : subscription;
     },
   };
   const operation = startHouseholdGpsCapture(location, { now: () => timestamp,
@@ -53,7 +55,7 @@ function fixture({ granted = true, enabled = true, synchronous, delayed = false,
     onRequestingPermission: () => requesting++ });
   const outcome = operation.promise.then(gps => ({ gps }), error => ({ error: error.message }));
   return { operation, outcome, emit: p => callback(p), fail: () => errorCallback("native error"),
-    expire: () => timeout(), resolveWatch: () => resolveWatch(subscription),
+    expire: () => timeout(), resolveWatch: () => resolveWatch(subscription), rejectWatch: error => rejectWatch(error),
     resolvePermission: () => resolvePermission(permission), rejectPermission: () => rejectPermission(new Error("permission failed")),
     resolveServices: () => resolveServices(enabledNow), setEnabled: value => { enabledNow = value; },
     delayNextServices: () => { delayNextCheck = true; },
@@ -85,8 +87,9 @@ for (const permissionError of ["throw", "reject"]) {
   const f = fixture({ delayedServices: true, delayed: true }); await flush();
   assert.equal(isAppLockMediaActivityActive(), false, "Checking enabled services must not inherit the permission exception");
   f.resolveServices(); await flush();
-  assert.equal(isAppLockMediaActivityActive(), false, "Starting a GPS watch must not inherit the permission exception");
+  assert.equal(isAppLockMediaActivityActive(), true, "Android settings resolution may temporarily background the app before the watch starts");
   f.resolveWatch(); await flush();
+  assert.equal(isAppLockMediaActivityActive(), false, "The system-settings exception ends before waiting for satellites");
   f.operation.cancel(); await f.outcome;
 }
 for (const action of ["cancel", "expire"]) {
@@ -192,6 +195,64 @@ for (const action of ["expire", "fail"]) {
   const f = fixture(); f.operation.cancel(); assert.equal((await f.outcome).error, "gps_capture_cancelled");
   await flush(); assert.equal(f.counts().watches, 0);
 }
+// Location and Precise can already be on while Android still needs its accuracy settings resolved.
+{
+  const f = fixture({ enabled: true, granted: true, androidAccuracy: "fine", delayed: true });
+  await flush();
+  assert.equal(f.counts().watches, 1); assert.equal(f.counts().waiting, 0);
+  assert.equal(isAppLockMediaActivityActive(), true, "The OS settings dialog must not trigger PIN locking");
+  f.resolveWatch(); await flush();
+  assert.equal(isAppLockMediaActivityActive(), false, "Satellite waiting has no app-lock exemption");
+  assert.equal(f.counts().waiting, 1);
+  f.emit(fix(20)); assert.ok((await f.outcome).gps);
+  assert.equal(f.counts().watches, 1, "Only one native watch is needed after settings approval");
+}
+{
+  const f = fixture({ delayed: true }); await flush();
+  f.rejectWatch(Object.assign(new Error("Location request failed due to unsatisfied device settings"), { code: "ERR_LOCATION_SETTINGS_UNSATISFIED" }));
+  assert.equal((await f.outcome).error, "gps_device_settings_required");
+  assert.equal(isAppLockMediaActivityActive(), false); assert.equal(f.counts().pendingTimers, 0);
+}
+for (const action of ["cancel", "expire"]) {
+  const f = fixture({ delayed: true }); await flush();
+  if (action === "cancel") f.operation.cancel(); else f.expire();
+  assert.equal((await f.outcome).error, action === "cancel" ? "gps_capture_cancelled" : "gps_timeout");
+  assert.equal(isAppLockMediaActivityActive(), false);
+  beginAppLockMediaActivity();
+  f.resolveWatch(); await flush();
+  assert.equal(isAppLockMediaActivityActive(), true, "A late settings approval cannot end a newer camera operation");
+  assert.equal(f.counts().removed, 1); assert.equal(f.counts().waiting, 0);
+  endAppLockMediaActivity();
+}
+// A native cleanup exception previously set finished=true but never settled the promise.
+for (const action of ["expire", "cancel", "success"]) {
+  const f = fixture({ removeError: true }); await flush();
+  if (action === "success") f.emit(fix());
+  else if (action === "cancel") f.operation.cancel();
+  else f.expire();
+  const result = await f.outcome;
+  if (action === "success") assert.deepEqual(result.gps, { latitude: 0, longitude: 0 });
+  else assert.equal(result.error, action === "cancel" ? "gps_capture_cancelled" : "gps_timeout");
+  assert.equal(f.counts().pendingTimers, 0);
+  assert.equal(f.counts().removed, 1);
+}
+for (const options of [{ delayedServices: true }, { delayedPermission: true }, { delayed: true }]) {
+  const f = fixture({ ...options, removeError: true }); await flush();
+  f.expire(); assert.equal((await f.outcome).error, "gps_timeout", "Every native startup stage shares the capture deadline");
+  if (options.delayedServices) f.resolveServices();
+  if (options.delayedPermission) f.resolvePermission();
+  if (options.delayed) f.resolveWatch();
+  await flush(); assert.equal(f.counts().pendingTimers, 0);
+}
+{
+  const f = fixture({ delayedPermission: true }); await flush();
+  const unsubscribe = subscribeAppLockMediaActivity(() => { throw new Error("disposed app-lock listener"); });
+  f.operation.cancel();
+  assert.equal((await f.outcome).error, "gps_capture_cancelled");
+  assert.equal(isAppLockMediaActivityActive(), false);
+  unsubscribe(); f.resolvePermission(); await flush();
+  assert.equal(f.counts().pendingTimers, 0);
+}
 const saved = { hhq_gps_latitude: 0, hhq_gps_longitude: 0 };
 assert.equal(buildHouseholdMapsUrl(readHouseholdGps(saved)), "https://www.google.com/maps/dir/?api=1&destination=0,0");
 assert.equal(readHouseholdGps({ ...saved, hhq_gps_latitude: 91 }), null);
@@ -206,7 +267,7 @@ const compiled = await build({ entryPoints: [fileURLToPath(new URL("../component
     builder.onResolve({ filter: /^(react|react\/jsx-runtime|react-native|expo-location)$|\/(QuestionFrame|appLockMediaActivity)\.js$/ },
       args => ({ path: args.path, namespace: "mock" }));
     builder.onLoad({ filter: /.*/, namespace: "mock" }, args => ({ contents:
-      args.path === "react" ? 'export default {}; export const useState=x=>globalThis.gpsHarness.state(x),useRef=x=>globalThis.gpsHarness.ref(x),useEffect=x=>globalThis.gpsHarness.effect(x);' :
+      args.path === "react" ? 'export default {}; export const useState=x=>globalThis.gpsHarness.state(x),useRef=x=>globalThis.gpsHarness.ref(x),useEffect=(x,deps)=>globalThis.gpsHarness.effect(x,deps);' :
       args.path === "react/jsx-runtime" ? 'export const Fragment="Fragment",jsx=(type,props)=>({type,props}),jsxs=jsx;' :
       args.path === "react-native" ? 'export const Text="Text",Pressable="Pressable",ActivityIndicator="ActivityIndicator";export const Alert={alert:(...args)=>globalThis.gpsHarness.alert(...args)},Linking={openURL:url=>globalThis.gpsHarness.openURL(url)};' :
       args.path === "expo-location" ? 'export const Accuracy={BestForNavigation:6},requestForegroundPermissionsAsync=()=>globalThis.gpsHarness.permission(),hasServicesEnabledAsync=async()=>globalThis.gpsHarness.servicesEnabled,watchPositionAsync=(...a)=>globalThis.gpsHarness.watch(...a);' :
@@ -215,15 +276,15 @@ const compiled = await build({ entryPoints: [fileURLToPath(new URL("../component
     }));
   } }] });
 const module = { exports: {} }; new Function("module", "exports", compiled.outputFiles[0].text)(module, module.exports);
-let hooks = [], cursor = 0, cleanup, changes = 0, requested = 0, removed = 0, callback;
-let urls = [], alerts = [];
+let hooks = [], cursor = 0, cleanup, effectQuestion, changes = 0, requested = 0, removed = 0, callback;
+let urls = [], alerts = [], rendererRemoveError = false, rendererWatchError = null;
 globalThis.gpsHarness = {
   beginPermission: beginAppLockMediaActivity, endPermission: endAppLockMediaActivity,
   state(value) { const slot = cursor++; if (!(slot in hooks)) hooks[slot] = value; return [hooks[slot], next => { hooks[slot] = next; }]; },
   ref(value) { const slot = cursor++; return hooks[slot] ||= { current: value }; },
-  effect(fn) { if (!cleanup) cleanup = fn(); },
+  effect(fn, deps) { if (!cleanup || effectQuestion !== deps[0]) { cleanup?.(); cleanup = fn(); effectQuestion = deps[0]; } },
   permission: async () => { requested++; return { granted: true }; },
-  watch: async (_options, receive) => { callback = receive; return { remove: () => removed++ }; },
+  watch: async (_options, receive) => { if (rendererWatchError) throw rendererWatchError; callback = receive; return { remove: () => { removed++; if (rendererRemoveError) throw new Error("native watcher disposal failed"); } }; },
   openURL: async url => { urls.push(url); },
   servicesEnabled: true,
   alert: (...args) => alerts.push(args),
@@ -342,10 +403,54 @@ callback({ timestamp: Date.now(), coords: { latitude: 29.4, longitude: 78.3, acc
 await lateCapture;
 assert.equal(JSON.stringify(bhq.data), declinedData, "A late GPS fix cannot change answers after consent is withdrawn");
 cleanup(); bhq.dispose();
+// A throwing Android watcher removal must not leave the actual capture button disabled.
+hooks = []; cleanup = null; rendererRemoveError = true;
+question = { name: "hhq_gps_latitude", survey: { data: { ...saved }, setValue(name, value) { this.data[name] = value; } } };
+const throwingCapture = buttons()[0].props.onPress(); await flush();
+buttons()[1].props.onPress(); await throwingCapture;
+assert.equal(render().filter(n => n.type === "ActivityIndicator").length, 0);
+assert.equal(buttons()[0].props.disabled, false, "A native cleanup failure leaves capture retryable");
+assert.deepEqual(question.survey.data, saved);
+rendererRemoveError = false; cleanup();
+
+hooks = []; cleanup = null;
+rendererWatchError = Object.assign(new Error("Location request failed due to unsatisfied device settings"), { code: "ERR_LOCATION_SETTINGS_UNSATISFIED" });
+question = { name: "hhq_gps_latitude", survey: { data: { ...saved }, nativeText: {
+  gps_device_settings_required: { hi: "Hindi Android accuracy settings need approval" },
+}, setValue(name, value) { this.data[name] = value; } } };
+await buttons()[0].props.onPress();
+assert.equal(alerts.at(-1)[1], "Hindi Android accuracy settings need approval");
+assert.equal(buttons()[0].props.disabled, false);
+assert.equal(render().filter(n => n.type === "ActivityIndicator").length, 0);
+assert.deepEqual(question.survey.data, saved, "A rejected settings dialog must retain the previous good location");
+rendererWatchError = null; cleanup();
+
+// Switching form models must cancel the old watch without letting its finally clear a new capture.
+hooks = []; cleanup = null;
+question = { name: "hhq_gps_latitude", survey: { data: { unrelated_answer: "first model" },
+  setValue(name, value) { this.data[name] = value; } } };
+const previousQuestion = question;
+const oldCapture = buttons()[0].props.onPress(); await flush();
+const previousCallback = callback;
+question = { name: "hhq_gps_latitude", survey: { data: { unrelated_answer: "next model" },
+  setValue(name, value) { this.data[name] = value; } } };
+render();
+const nextCapture = buttons()[0].props.onPress(); await flush();
+await oldCapture;
+assert.equal(render().filter(n => n.type === "ActivityIndicator").length, 1, "Old capture completion must not clear the next model's busy state");
+previousCallback({ timestamp: Date.now(), coords: { latitude: 10, longitude: 20, accuracy: 5 } });
+assert.deepEqual(previousQuestion.survey.data, { unrelated_answer: "first model" });
+assert.deepEqual(question.survey.data, { unrelated_answer: "next model" });
+callback({ timestamp: Date.now(), coords: { latitude: 28.5, longitude: 77.4, accuracy: 10 } });
+await nextCapture;
+assert.deepEqual(question.survey.data, { unrelated_answer: "next model", hhq_gps_latitude: 28.5, hhq_gps_longitude: 77.4 });
+assert.equal(render().filter(n => n.type === "ActivityIndicator").length, 0);
+cleanup();
+
 for (const key of ["gps_latitude", "gps_longitude", "gps_waiting_for_accuracy", "gps_timeout",
   "gps_services_disabled", "gps_capture_failed", "gps_capture_cancelled", "gps_cancel_capture", "gps_open_google_maps",
-  "gps_maps_unavailable", "capture_gps", "gps_capturing", "gps_checking_services", "gps_precise_location_required", "not_captured", "location_permission_was_not_granted", "requesting_location_permission"]) {
+  "gps_maps_unavailable", "gps_device_settings_required", "capture_gps", "gps_capturing", "gps_checking_services", "gps_precise_location_required", "not_captured", "location_permission_was_not_granted", "requesting_location_permission"]) {
   assert.ok(NATIVE_FORM_TEXT.HHQ[key], key + " must be available for translation/codebook");
 }
 delete globalThis.gpsHarness;
-console.log("Validated GPS permission-only app-lock exception, cancellation/timeout/nested operation cleanup, offline accuracy, fresh fixes, draft preservation, map links, translation, and read-only UI.");
+console.log("Validated GPS permission/settings app-lock grace, native settings recovery, cleanup failures, cancellation/deadlines, ownership, offline accuracy, saved answers, map links and translation.");
