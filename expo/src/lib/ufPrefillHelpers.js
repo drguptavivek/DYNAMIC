@@ -57,6 +57,19 @@ function womanSourceMatches(response, context, pregnancyId = "") {
   return !pregnancyId || !pregnancies.some(id => id !== pregnancyId);
 }
 
+/** Read the newest eligible BWQ only. Clearing a number must not expose an older one. */
+export function resolveBwqWomanMobile(responses, context) {
+  if (!context.household_id || !text(context.woman_id).startsWith(`${context.household_id}-`)) return "";
+  const row = responses.find(response =>
+    ["WQ", "BWQ"].includes(String(response.form_code).toUpperCase()) &&
+    womanSourceMatches(response, context, context.pregnancy_id));
+  const answers = sourceAnswers(row);
+  const numbers = Array.isArray(answers.wq_woman_mobile_numbers)
+    ? answers.wq_woman_mobile_numbers.map(entry => entry?.wq_woman_mobile)
+    : [answers.wq_woman_mobile];
+  return [...new Set(numbers.map(value => String(value ?? "").trim()).filter(value => /^\d{10}$/.test(value)))].join(", ");
+}
+
 function womanRecordedName(response) {
   const code = String(response?.form_code || "").toUpperCase();
   const answers = sourceAnswers(response);

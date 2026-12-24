@@ -9,7 +9,7 @@ const db = {
   getAllSync(sql, params = []) { return sqlite.prepare(sql).all(...params); },
 };
 const require = stubOfflineDatabase(db, import.meta.url);
-const { buildPffPrefill, buildPrefillForTask, mergePrefillIntoBlankValues } = require("../lib/prefillMapper.js");
+const { buildPffPrefill, buildPrefillForTask, getBwqWomanMobile, mergePrefillIntoBlankValues } = require("../lib/prefillMapper.js");
 sqlite.exec(`CREATE TABLE form_responses (id TEXT PRIMARY KEY, form_code TEXT, household_id TEXT, site_id INTEGER,
  subject_type TEXT, subject_id TEXT, sync_status TEXT, server_response_status TEXT, submitted_at TEXT, created_at TEXT, answers_json TEXT);
  CREATE TABLE pregnancies (pregnancy_id TEXT, woman_id TEXT);`);
@@ -114,5 +114,32 @@ assert.equal(buildPffPrefill(null, household, { ...task, woman_id: null, pff_pef
  "", "A snapshot cannot invent its own target woman without an independent identity");
 assert.equal(buildPffPrefill(member, household, { ...task, woman_id: null, pff_pef_snapshot_json: snapshot }, today).prefill.pff_husband_name,
  "Retained PEF Husband", "A matching roster identity can independently verify a retained snapshot");
+const phoneTask = { ...task, task_type: "PSF", subject_type: "woman", subject_id: womanId, pregnancy_id: null };
+const phoneWq = { ...wq, answers_json: { ...wq.answers_json, wq_woman_mobile_numbers: [
+  { wq_woman_mobile: "9876543210" }, { wq_woman_mobile: "9876543210" }, { wq_woman_mobile: "9123456789" },
+], wq_husband_partner_mobile: "9000000000" } };
+const otherId = household.household_id + "-03";
+for (const active of [task, phoneTask]) {
+  for (const sync_status of ["pending", "synced"]) {
+    seed([{ ...phoneWq, sync_status, server_response_status: sync_status === "pending" ? null : "primary" }]);
+    assert.equal(getBwqWomanMobile(active), "9876543210, 9123456789");
+    assert.equal(JSON.stringify(buildPrefillForTask(active, household, member)).includes("9876543210"), false);
+  }
+  seed([{ ...phoneWq, form_code: "BWQ", answers_json: { wq_woman_mobile: "9000000001" } }]);
+  assert.equal(getBwqWomanMobile(active), "9000000001");
+  seed([phoneWq, { ...wq, id: "cleared", submitted_at: "2026-12-15T10:00:00Z",
+    answers_json: { wq_woman_mobile_numbers: [], wq_husband_partner_mobile: "9000000000" } }]);
+  assert.equal(getBwqWomanMobile(active), "");
+  for (const mismatch of [{ site_id: 3 }, { household_id: "other" }, { subject_id: otherId },
+    { server_response_status: "rejected" }, { answers_json: { ...phoneWq.answers_json, wq_enter_structure_id_woman: otherId } }]) {
+    seed([{ ...phoneWq, ...mismatch }]);
+    assert.equal(getBwqWomanMobile(active), "");
+  }
+}
+seed([phoneWq]);
+db.runSync("INSERT INTO pregnancies (pregnancy_id, woman_id) VALUES (?,?)", [pregnancyId, womanId]);
+assert.equal(getBwqWomanMobile({ ...task, woman_id: null }), "9876543210, 9123456789");
+assert.equal(getBwqWomanMobile({ ...task, woman_id: otherId }), "");
 sqlite.close();
+console.log("PSF and PFF display-only BWQ mobile lookup passed for pending, synced, legacy and conflicting records.");
 console.log("PFF husband prefill: exact source, retained snapshot, verified prior records, isolation and draft preservation passed.");

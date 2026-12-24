@@ -1,7 +1,8 @@
 import { showFormAlert } from "../../../lib/nativeFormPopups.js";
 /** Renders a single-line native text question with blur-time validation. */
 import React, { useRef } from "react";
-import { Alert, TextInput } from "react-native";
+import { Alert, Text, TextInput } from "react-native";
+import { getNativeFormText } from "../../../lib/nativeFormText.js";
 
 import { getNativeQuestionValue, setNativeQuestionValue } from "../nativeSurveyModel.js";
 import { QuestionFrame, controlStyles } from "./QuestionFrame.js";
@@ -59,6 +60,11 @@ export function TextRenderer({ answerData, locale, question, onChange }) {
         }}
         style={[controlStyles.input, question.isReadOnly && controlStyles.readOnly]}
       />
+      {["psf_woman_name", "pff_woman_name"].includes(question.name) ? (
+        <Text selectable style={{ color: "#164873", fontWeight: "700", fontSize: 16 }}>
+          {getNativeFormText(question.survey, "bwq_woman_mobile", "Mobile number (BWQ)", locale)}: {question.survey?.bwqWomanMobile || "—"}
+        </Text>
+      ) : null}
     </QuestionFrame>
   );
 }

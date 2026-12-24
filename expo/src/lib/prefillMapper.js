@@ -5,7 +5,7 @@
 
 import { getFormResponseById, getLocalPregnancyWomanId, listFormResponses } from "../modules/tasks/taskRepository.js";
 import { getHouseholdMemberSync } from "./householdSync.js";
-import { buildUfIdentityPrefill, findUfSourceResponse, resolvePregnancyHusbandName, resolveWomanHusbandName } from "./ufPrefillHelpers.js";
+import { buildUfIdentityPrefill, findUfSourceResponse, resolveBwqWomanMobile, resolvePregnancyHusbandName, resolveWomanHusbandName } from "./ufPrefillHelpers.js";
 import { getSavedHouseholdGps } from "../modules/households/householdGpsRepository.js";
 import {
   buildPefSourcePrefill,
@@ -281,6 +281,19 @@ export function buildUfPrefill(member, household, task = {}, today = new Date())
   const identity = buildUfIdentityPrefill(linked ? [linked, ...responses] : responses, context, rosterMember);
   return { prefill: { ...identity.prefill, uf_form_completed_date: formatLocalIsoDate(today) },
     readOnlyFields: identity.readOnlyFields };
+}
+
+/** Display only. Keep contact details out of form answers and drafts. */
+export function getBwqWomanMobile(task) {
+  if (!task?.household_id || !["PSF", "PFF"].includes(task.task_type)) return "";
+  const pregnancyId = task.task_type === "PFF" ? task.pregnancy_id || task.subject_id : "";
+  if (pregnancyId && task.subject_type === "pregnancy" && task.subject_id && pregnancyId !== task.subject_id) return "";
+  const ids = [task.woman_id, task.household_member_id,
+    task.task_type === "PSF" ? task.subject_id : null,
+    pregnancyId ? getLocalPregnancyWomanId(pregnancyId) : null].filter(Boolean);
+  if (!ids.length || ids.some(id => id !== ids[0])) return "";
+  const responses = listFormResponses({ household_id: task.household_id, subject_id: ids[0] });
+  return resolveBwqWomanMobile(responses, { ...task, woman_id: ids[0], pregnancy_id: pregnancyId });
 }
 
 /** Build prefill for Pregnancy Surveillance Form without applying task flow. */

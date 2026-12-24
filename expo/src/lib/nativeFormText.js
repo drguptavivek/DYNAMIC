@@ -20,9 +20,14 @@ export const LMP_TIMING_TEXT = {
   year: "YYYY",
   relative_value: "Two digit relative time",
 };
+const bwqWomanMobile = {
+  default: "Mobile number (BWQ)", hi: "मोबाइल नंबर (BWQ)", kn: "ಮೊಬೈಲ್ ಸಂಖ್ಯೆ (BWQ)",
+  mr: "मोबाईल क्रमांक (BWQ)", ta: "கைபேசி எண் (BWQ)", te: "మొబైల్ నంబర్ (BWQ)", ur: "موبائل نمبر (BWQ)",
+};
 /** Questionnaire content rendered by native widgets outside SurveyJS JSON. */
 export const NATIVE_FORM_TEXT = {
   "PSF": {
+    bwq_woman_mobile: bwqWomanMobile,
     psf_marital_status_hrf_reminder: "IF THE WOMEN REPORTED DIFFERENT MARITAL STATUS IN BHQ AND BWQ AND REPORTS A DIFFERENT MARITAL STATUS HERE, WE SHOULD CHANGE THE STATUS IN THE HRF FORM AS WELL.",
     popup_psf_answer_conflict_title: {
       default: NATIVE_FORM_POPUP_TEXT.PSF.popup_psf_answer_conflict_title,
@@ -52,7 +57,7 @@ export const NATIVE_FORM_TEXT = {
     "months": "Months",
     "select_weeks_or_months": "Select weeks or months"
   },
-  "PFF": { ...NATIVE_IMAGE_FORM_TEXT, ...NATIVE_ANC_IMAGE_FORM_TEXT, pff_pef_ultrasound_image: "PEF ultrasound image", pff_ultrasound_image_unavailable: "Image unavailable. Connect and reopen the form.", pff_ultrasound_image_loading: "Loading ultrasound image...", pff_dating_ultrasound_marked: "Dating ultrasound is already marked.", pff_dating_ultrasound_unmarked: "Ask your scientist to mark the dating ultrasound of this person" },
+  "PFF": { bwq_woman_mobile: bwqWomanMobile, ...NATIVE_IMAGE_FORM_TEXT, ...NATIVE_ANC_IMAGE_FORM_TEXT, pff_pef_ultrasound_image: "PEF ultrasound image", pff_ultrasound_image_unavailable: "Image unavailable. Connect and reopen the form.", pff_ultrasound_image_loading: "Loading ultrasound image...", pff_dating_ultrasound_marked: "Dating ultrasound is already marked.", pff_dating_ultrasound_unmarked: "Ask your scientist to mark the dating ultrasound of this person" },
   "WQ": {
     "entry_years": "Years",
     "wq_alcohol_days_entry": "Days",

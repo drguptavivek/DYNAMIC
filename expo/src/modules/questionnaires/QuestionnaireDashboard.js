@@ -57,7 +57,7 @@ import {
   normalizeQuestionnaireSurveyData,
 } from "./questionnaireSurveyJsonTransforms";
 import { applyReadOnlyFields } from "./questionnaireReadOnlyFields.js";
-import { mergePrefillIntoBlankValues } from "../../lib/prefillMapper.js";
+import { getBwqWomanMobile, mergePrefillIntoBlankValues } from "../../lib/prefillMapper.js";
 import {
   PEF_NEGATIVE_UPT_VALUE,
   PEF_ON_SPOT_UPT_RESULT_FIELD,
@@ -764,6 +764,9 @@ export function QuestionnaireDashboard({
     const surveyJson = getPreparedSurveyJson(form);
     if (isWomanQuestionnaire(form)) applyWqVisitorSurveyRouting(surveyJson);
     const model = createSurveyModel(surveyJson);
+    if (isPregnancySurveillanceForm(form) || isPregnancyFollowupForm(form)) {
+      model.bwqWomanMobile = getBwqWomanMobile(taskContext);
+    }
     if (String(form?.form_code || "").toUpperCase() === "UF") {
       model.onValidateQuestion.add((sender, options) => {
         if (options.name === "uf_ultrasound_reports") {

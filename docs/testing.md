@@ -1,5 +1,9 @@
 Pregnant Women registry: run `node --import tsx --test apps/api/src/routes/pregnant-women.test.ts`. Require completed PEF enrollment alongside active pregnancy status in both list and search/count queries. Pending PEFs must not contribute to pagination totals; preserve assigned-area predicates and PII redaction. Check the portal count identifies completed PEFs and each listed row shows Completed.
 
+## BWQ contact display
+
+Open PSF and PFF for two women in one household with distinct BWQ numbers. Check the contact when choosing a telephone visit, reopening a draft and switching languages. Repeat offline and after Sync. A missing or ambiguous BWQ must never substitute a household or partner number. Check that the display adds no answer, validation or call permission.
+
 ## Repeat Sync and low-memory tablets
 
 Run the API `syncMemberScope.test.ts` and Expo `validateHouseholdAssignmentScope.mjs`, `validateBlbRegistryRepository.mjs`, `validateHouseholdReopenSync.mjs` and `validateLowSpecFormUpdates.mjs`. Check scoped page rosters, older-server fallback, unchanged and corrected rows, late transaction failure and form navigation. On a 1 GB Android device compare first Sync and three repeat syncs with the same assignment. Time cold and warm BHQ and BWQ opening, typing, roster review and draft resume. Record device, network, row counts and peak memory separately from host test timings.
