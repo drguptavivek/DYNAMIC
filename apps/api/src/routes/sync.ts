@@ -707,6 +707,13 @@ router.post(
   },
 );
 
+async function membersForHouseholds(user: JwtPayload, householdIds: string[]) {
+  if (!householdIds.length) return [];
+  const conditions = [inArray(schema.householdMembers.household_id, householdIds)];
+  await appendAreaScopeCondition(user, schema.householdMembers, conditions);
+  return db.select().from(schema.householdMembers).where(and(...conditions));
+}
+
 /**
  * GET /api/v1/sync/pull
  * Pull data for offline sync
@@ -749,8 +756,9 @@ router.get(
       localityCodes = (localityCodesStr as string).split(",").map((c) => c.trim());
     }
 
-    let pageSize = Math.min(1000, Math.max(1, parseInt(pageSizeStr as string, 10) || 500));
-    const includeMembers = includeMembersStr !== "false";
+    const membersByHouseholdPage = includeMembersStr === "household_page";
+    const pageSize = Math.min(membersByHouseholdPage ? 500 : 1000, Math.max(1, parseInt(pageSizeStr as string, 10) || 500));
+    const paginateMembers = !membersByHouseholdPage && includeMembersStr !== "false";
     let offset = 0;
     const initialSyncCursor = new Date().toISOString();
     let syncCursor = initialSyncCursor;
@@ -854,24 +862,25 @@ router.get(
     }));
     const hasMoreHouseholds = householdsData.length > pageSize;
 
-    // Query household members only when requested. Large offline sync pulls
-    // households first, then pulls members for each household page.
-    const memberConditions: any[] = [
-      gt(schema.householdMembers.updated_at, entitySinceDate),
-      lte(schema.householdMembers.updated_at, syncCursorDate),
-      ...buildLocationConditions(schema.householdMembers, siteId, localityCodes),
-    ];
-    await appendAreaScopeCondition(req.user!, schema.householdMembers, memberConditions);
-
-    const householdMembers = includeMembers
-      ? await db
+    // Inline complete rosters for the returned households only, excluding the lookahead row.
+    let householdMembers: (typeof schema.householdMembers.$inferSelect)[] = [];
+    if (membersByHouseholdPage) {
+      householdMembers = await membersForHouseholds(req.user!, householdsResult.map(row => row.household_id));
+    } else if (paginateMembers) {
+      const memberConditions: any[] = [
+        gt(schema.householdMembers.updated_at, entitySinceDate),
+        lte(schema.householdMembers.updated_at, syncCursorDate),
+        ...buildLocationConditions(schema.householdMembers, siteId, localityCodes),
+      ];
+      await appendAreaScopeCondition(req.user!, schema.householdMembers, memberConditions);
+      householdMembers = await db
           .select()
           .from(schema.householdMembers)
           .where(and(...memberConditions))
           .orderBy(schema.householdMembers.household_id, schema.householdMembers.member_number)
           .limit(pageSize)
-          .offset(offset)
-      : [];
+          .offset(offset);
+    }
 
     // Query eligible women
     const womenConditions: any[] = [
@@ -1035,14 +1044,16 @@ router.get(
     const pefUltrasoundContext=await buildPefUltrasoundContext(pefContextRows);
     const pregnantRows = await ownedEnrolledPefs(req.user!,pageSize,offset);
     const pregnantWomen = await buildPregnantWomen(pregnantRows);
-    const formVersions = await getEffectiveFormVersionManifest(req.user?.site_id ?? undefined, req.get("X-Dynamic-UUF") === "1");
+    const formVersions = membersByHouseholdPage && offset > 0
+      ? []
+      : await getEffectiveFormVersionManifest(req.user?.site_id ?? undefined, req.get("X-Dynamic-UUF") === "1");
 
     // Determine if there are more pages
     const hasMore =
       pregnantRows.length >= pageSize ||
       pefContextRows.length >= pageSize ||
       hasMoreHouseholds ||
-      (includeMembers && householdMembers.length >= pageSize) ||
+      (paginateMembers && householdMembers.length >= pageSize) ||
       eligibleWomenData.length >= pageSize ||
       pregnanciesData.length >= pageSize ||
       childrenData.length >= pageSize ||
@@ -1074,6 +1085,7 @@ router.get(
       total_household_batches: totalHouseholdBatches,
       household_batch_number: Math.floor(offset / pageSize) + 1,
       households: householdsResult,
+      ...(membersByHouseholdPage ? { members_by_household_page: true } : {}),
       household_members: householdMembers,
       eligible_women: eligibleWomenData,
       pregnancies: pregnanciesData,
@@ -1123,12 +1135,7 @@ router.post(
       );
     }
 
-    const memberConditions = [inArray(schema.householdMembers.household_id, householdIds)];
-    await appendAreaScopeCondition(req.user!, schema.householdMembers, memberConditions);
-    const householdMembers = await db
-      .select()
-      .from(schema.householdMembers)
-      .where(and(...memberConditions));
+    const householdMembers = await membersForHouseholds(req.user!, householdIds);
 
     sendSuccess(res, { household_members: householdMembers });
   } catch (error) {

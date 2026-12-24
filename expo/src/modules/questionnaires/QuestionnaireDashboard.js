@@ -1562,7 +1562,7 @@ export function QuestionnaireDashboard({
 
   const displayedSections = useMemo(
     () =>
-      survey
+      survey && languageState === "locked"
         ? buildSurveySections(survey, {
             includeHouseholdMemberSummary: isHouseholdQuestionnaire(form),
             includeCompactPreview: true,
@@ -1575,11 +1575,11 @@ export function QuestionnaireDashboard({
             compactPreviewConfirmed: previewConfirmed,
           })
         : sections,
-    [survey, form, memberSummaryOpen, previewOpen, memberSummaryConfirmed, previewConfirmed, sections],
+    [survey, languageState, form, memberSummaryOpen, previewOpen, memberSummaryConfirmed, previewConfirmed, sections],
   );
   const memberSummaryRows = useMemo(
-    () => (survey ? buildHouseholdMemberSummaryRows(survey.data || {}, form, activeLocale) : []),
-    [survey, form, activeLocale, rendererAnswerData],
+    () => (memberSummaryOpen && survey ? buildHouseholdMemberSummaryRows(survey.data || {}, form, activeLocale) : []),
+    [memberSummaryOpen, survey, form, activeLocale, rendererAnswerData],
   );
   const hideDashboardShell = showForm && compact;
   const activeRendererAnswerData = useMemo(

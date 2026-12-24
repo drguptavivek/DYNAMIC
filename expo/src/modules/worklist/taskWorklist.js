@@ -540,7 +540,7 @@ export function reconcilePulledTasks(tasks = [], repository) {
   );
   const merged = mergeTaskWorklist({ existingTasks, incomingTasks: tasksToSave });
 
-  repository.saveTaskBatch(tasksToSave);
+  repository.saveTaskBatch(tasksToSave, existingTasks);
 
   return {
     saved: incomingTasks.length,

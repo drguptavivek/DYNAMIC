@@ -683,23 +683,6 @@ export function BaselineHouseholdForm({
     );
   }
 
-  const signature = JSON.stringify(model.data || {});
-  const sections = buildSurveySections(model, {
-    includeHouseholdMemberSummary: true,
-    includeCompactPreview: true,
-    currentSectionName:
-      view === "member-summary"
-        ? HOUSEHOLD_MEMBER_SUMMARY_SECTION_NAME
-        : view === "preview"
-          ? COMPACT_PREVIEW_SECTION_NAME
-          : null,
-    householdMemberSummaryConfirmed: memberSummaryConfirmed,
-    compactPreviewConfirmed: previewSignature === signature,
-  });
-  const memberRows = buildHouseholdMemberSummaryRows(model.data || {}, form, locale);
-  const previewHouseholdId =
-    taskContext?.household_id || buildHouseholdIdFromHhqData(model.data || {});
-
   async function openPreview({ final = false } = {}) {
     applyHhqVisitNo(model, taskContext);
     refreshHouseholdSurveyBehaviors(model, form);
@@ -949,6 +932,25 @@ export function BaselineHouseholdForm({
       onLocaleChange?.(selectedLocale);
     }} />;
   }
+
+  const sections = buildSurveySections(model, {
+    includeHouseholdMemberSummary: true,
+    includeCompactPreview: true,
+    currentSectionName:
+      view === "member-summary"
+        ? HOUSEHOLD_MEMBER_SUMMARY_SECTION_NAME
+        : view === "preview"
+          ? COMPACT_PREVIEW_SECTION_NAME
+          : null,
+    householdMemberSummaryConfirmed: memberSummaryConfirmed,
+    compactPreviewConfirmed: !!previewSignature && previewSignature === JSON.stringify(model.data || {}),
+  });
+  const memberRows = view === "member-summary"
+    ? buildHouseholdMemberSummaryRows(model.data || {}, form, locale)
+    : [];
+  const previewHouseholdId = view === "preview" && finalReview
+    ? taskContext?.household_id || buildHouseholdIdFromHhqData(model.data || {})
+    : null;
 
   function confirmFinalSubmission() {
     if (saving) return;

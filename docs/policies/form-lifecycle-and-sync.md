@@ -1,5 +1,9 @@
 # Form Lifecycle And Sync Policy
 
+## Repeat pull performance
+
+With `include_members=household_page`, only a response confirming `members_by_household_page: true` with a member array provides the complete scoped roster for that household page. Otherwise request members separately. Grouped pulls return the form manifest on the first page and check it again on every new Sync. Keep full field assignment reconciliation. Skip unchanged local task writes only after local workflow protections run. Compare household and member values even when timestamps match, and keep each page's roster writes atomic.
+
 This policy defines how SurveyJS forms become evidence and how Expo reconciles with the backend.
 
 ## Drafts

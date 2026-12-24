@@ -1142,105 +1142,113 @@ export async function saveSyncedHouseholdsAndMembers(households = [], members = 
 }
 
 async function saveHouseholdsAndMembersInTransaction(db, mappedHouseholds, mappedMembers) {
-  for (const household of mappedHouseholds) {
-      await db.runAsync(
-        `INSERT INTO households (
-           household_id, site_id, locality_code, locality_name, locality_type,
-           structure_number, household_number, address, household_head_name,
-           consent_status, interview_date, result_interview, language_questionnaire,
-           mobile_number, sync_status, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(household_id) DO UPDATE SET
-           site_id = excluded.site_id,
-           locality_code = excluded.locality_code,
-           locality_name = excluded.locality_name,
-           locality_type = excluded.locality_type,
-           structure_number = excluded.structure_number,
-           household_number = excluded.household_number,
-           address = excluded.address,
-           household_head_name = excluded.household_head_name,
-           consent_status = excluded.consent_status,
-           interview_date = excluded.interview_date,
-           result_interview = excluded.result_interview,
-           language_questionnaire = excluded.language_questionnaire,
-           mobile_number = excluded.mobile_number,
-           sync_status = excluded.sync_status,
-           updated_at = excluded.updated_at`,
-        [
-          household.household_id,
-          household.site_id,
-          household.locality_code,
-          household.locality_name,
-          household.locality_type,
-          household.structure_number,
-          household.household_number,
-          household.address,
-          household.household_head_name,
-          household.consent_status,
-          household.interview_date,
-          household.result_interview,
-          household.language_questionnaire,
-          household.mobile_number,
-          household.sync_status,
-          household.updated_at
-        ]
-      );
-    }
-    for (const member of mappedMembers) {
-      await db.runAsync(
-        `INSERT INTO household_members (
-           individual_id, household_id, line_number, member_name,
-           relationship_to_head, sex, last_residence_place,
-           residence_months, residence_years, age_years, marital_status,
-           woman_questionnaire_eligible, birth_registration_status,
-           ever_attended_school, highest_grade_completed,
-           registry_individual_id, registry_uid, registry_status,
-           sync_status, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(individual_id) DO UPDATE SET
-           household_id = excluded.household_id,
-           line_number = excluded.line_number,
-           member_name = excluded.member_name,
-           relationship_to_head = excluded.relationship_to_head,
-           sex = excluded.sex,
-           last_residence_place = excluded.last_residence_place,
-           residence_months = excluded.residence_months,
-           residence_years = excluded.residence_years,
-           age_years = excluded.age_years,
-           marital_status = excluded.marital_status,
-           woman_questionnaire_eligible = excluded.woman_questionnaire_eligible,
-           birth_registration_status = excluded.birth_registration_status,
-           ever_attended_school = excluded.ever_attended_school,
-           highest_grade_completed = excluded.highest_grade_completed,
-           registry_individual_id = excluded.registry_individual_id,
-           registry_uid = excluded.registry_uid,
-           registry_status = excluded.registry_status,
-           sync_status = excluded.sync_status,
-           updated_at = excluded.updated_at`,
-        [
-          member.individual_id,
-          member.household_id,
-          member.line_number,
-          member.member_name,
-          member.relationship_to_head,
-          member.sex,
-          member.last_residence_place,
-          member.residence_months,
-          member.residence_years,
-          member.age_years,
-          member.marital_status,
-          member.woman_questionnaire_eligible,
-          member.birth_registration_status,
-          member.ever_attended_school,
-          member.highest_grade_completed,
-          member.registry_individual_id,
-          member.registry_uid,
-          member.registry_status,
-          member.sync_status,
-          member.updated_at
-        ]
-      );
-    }
+  // Both fixed mappers above contain only local column names. Compare every
+  // value (including NULLs), since corrections can retain the timestamp.
+  const changedColumns = row => Object.keys(row).map(key => `${key} IS NOT excluded.${key}`).join(" OR ");
+  const batchSize = 40; // At most 800 binds, below Android SQLite's legacy 999 limit.
+  for (let start = 0; start < mappedHouseholds.length; start += batchSize) {
+    const batch = mappedHouseholds.slice(start, start + batchSize);
+    await db.runAsync(
+      `INSERT INTO households (
+         household_id, site_id, locality_code, locality_name, locality_type,
+         structure_number, household_number, address, household_head_name,
+         consent_status, interview_date, result_interview, language_questionnaire,
+         mobile_number, sync_status, updated_at
+       ) VALUES ${batch.map(() => "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").join(",")}
+       ON CONFLICT(household_id) DO UPDATE SET
+         site_id = excluded.site_id,
+         locality_code = excluded.locality_code,
+         locality_name = excluded.locality_name,
+         locality_type = excluded.locality_type,
+         structure_number = excluded.structure_number,
+         household_number = excluded.household_number,
+         address = excluded.address,
+         household_head_name = excluded.household_head_name,
+         consent_status = excluded.consent_status,
+         interview_date = excluded.interview_date,
+         result_interview = excluded.result_interview,
+         language_questionnaire = excluded.language_questionnaire,
+         mobile_number = excluded.mobile_number,
+         sync_status = excluded.sync_status,
+         updated_at = excluded.updated_at
+       WHERE ${changedColumns(batch[0])}`,
+      batch.flatMap(household => [
+        household.household_id,
+        household.site_id,
+        household.locality_code,
+        household.locality_name,
+        household.locality_type,
+        household.structure_number,
+        household.household_number,
+        household.address,
+        household.household_head_name,
+        household.consent_status,
+        household.interview_date,
+        household.result_interview,
+        household.language_questionnaire,
+        household.mobile_number,
+        household.sync_status,
+        household.updated_at
+      ])
+    );
+  }
+  for (let start = 0; start < mappedMembers.length; start += batchSize) {
+    const batch = mappedMembers.slice(start, start + batchSize);
+    await db.runAsync(
+      `INSERT INTO household_members (
+         individual_id, household_id, line_number, member_name,
+         relationship_to_head, sex, last_residence_place,
+         residence_months, residence_years, age_years, marital_status,
+         woman_questionnaire_eligible, birth_registration_status,
+         ever_attended_school, highest_grade_completed,
+         registry_individual_id, registry_uid, registry_status,
+         sync_status, updated_at
+       ) VALUES ${batch.map(() => "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").join(",")}
+       ON CONFLICT(individual_id) DO UPDATE SET
+         household_id = excluded.household_id,
+         line_number = excluded.line_number,
+         member_name = excluded.member_name,
+         relationship_to_head = excluded.relationship_to_head,
+         sex = excluded.sex,
+         last_residence_place = excluded.last_residence_place,
+         residence_months = excluded.residence_months,
+         residence_years = excluded.residence_years,
+         age_years = excluded.age_years,
+         marital_status = excluded.marital_status,
+         woman_questionnaire_eligible = excluded.woman_questionnaire_eligible,
+         birth_registration_status = excluded.birth_registration_status,
+         ever_attended_school = excluded.ever_attended_school,
+         highest_grade_completed = excluded.highest_grade_completed,
+         registry_individual_id = excluded.registry_individual_id,
+         registry_uid = excluded.registry_uid,
+         registry_status = excluded.registry_status,
+         sync_status = excluded.sync_status,
+         updated_at = excluded.updated_at
+       WHERE ${changedColumns(batch[0])}`,
+      batch.flatMap(member => [
+        member.individual_id,
+        member.household_id,
+        member.line_number,
+        member.member_name,
+        member.relationship_to_head,
+        member.sex,
+        member.last_residence_place,
+        member.residence_months,
+        member.residence_years,
+        member.age_years,
+        member.marital_status,
+        member.woman_questionnaire_eligible,
+        member.birth_registration_status,
+        member.ever_attended_school,
+        member.highest_grade_completed,
+        member.registry_individual_id,
+        member.registry_uid,
+        member.registry_status,
+        member.sync_status,
+        member.updated_at
+      ])
+    );
+  }
 }
 
 export async function saveHousehold(record) {

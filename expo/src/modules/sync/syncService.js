@@ -579,7 +579,7 @@ export async function pullSync(options = {}) {
     baseParams.append("locality_codes", localities.join(","));
   }
   baseParams.append("client_time_utc", new Date().toISOString());
-  baseParams.append("include_members", "false");
+  baseParams.append("include_members", "household_page");
   baseParams.append("page_size", "500");
 
   try {
@@ -593,6 +593,8 @@ export async function pullSync(options = {}) {
     let pulledPregnancies = 0;
     let pulledFormResponses = 0;
     let formsUpdated = 0;
+    let verifiedManifest = null;
+    let savedProtocolVersion = getMeta("protocol_config_version");
     let lastData = null;
     const pregnantWomen = [];
     let hasPregnantWomen = false;
@@ -682,8 +684,12 @@ export async function pullSync(options = {}) {
         });
       }
 
+      // Older servers page members independently. Only trust a complete
+      // household group when the server explicitly confirms that contract.
+      const groupedMembers = data.members_by_household_page === true && Array.isArray(data.household_members);
+      if (!groupedMembers) baseParams.set("include_members", "false");
       if (households.length > 0) {
-        if (showReceivedProgress) {
+        if (!groupedMembers && showReceivedProgress) {
           emitProgress(onProgress, {
             stage: "pull-members",
             message: `Fetching members for batch ${householdBatchNumber} of ${totalHouseholdBatches || "?"}`,
@@ -700,7 +706,7 @@ export async function pullSync(options = {}) {
             formsUpdated,
           });
         }
-        const householdMembers = await pullMembersForHouseholds(
+        const householdMembers = groupedMembers ? data.household_members : await pullMembersForHouseholds(
           token,
           households.map((household) => household.household_id),
         );
@@ -749,13 +755,19 @@ export async function pullSync(options = {}) {
         });
         pulledPregnancies += pregnancies.length;
       }
-
-
-
-      const formRefresh = await refreshProtocolForms(formVersions);
-      formsUpdated += formRefresh.formsUpdated;
-      if (protocol_config_version) {
+      // Recheck durable forms once per pull, including when a legacy server
+      // repeats the same manifest on every page. Never reuse across syncs.
+      if (Array.isArray(formVersions) && formVersions.length) {
+        const manifest = JSON.stringify(formVersions);
+        if (manifest !== verifiedManifest) {
+          const formRefresh = await refreshProtocolForms(formVersions);
+          formsUpdated += formRefresh.formsUpdated;
+          verifiedManifest = manifest;
+        }
+      }
+      if (protocol_config_version && protocol_config_version !== savedProtocolVersion) {
         setMeta("protocol_config_version", protocol_config_version);
+        savedProtocolVersion = protocol_config_version;
       }
 
       nextPageToken = data.next_page_token || null;

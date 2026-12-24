@@ -81,14 +81,15 @@ function withdrawScheduledUufTasks(db) {
  }
 }
 
-function protectWomanTask(db, task, now) {
+function protectWomanTask(db, task, now, exclusions) {
  if(String(task.task_type).toUpperCase()==='UF'&&!['completed','completed_on_time','completed_late','closed','closed_final_reason','missed','cancelled','superseded'].includes(task.status)&&!hasFinalizedUufEvidence(db,task)) {
   if(hasResumableLegacyUuf(db,task)) task={...task,status:'in_progress',lifecycle_status:'in_progress'};
   else return {...task,status:'cancelled',lifecycle_status:'cancelled',closed_reason:'uuf_contextual_only',updated_at:now};
  }
-  const excluded = db.getFirstSync(
+  const excluded = exclusions?.has(task.household_id) ? exclusions.get(task.household_id) : db.getFirstSync(
     "SELECT id, answers_json FROM form_responses WHERE household_id = ? AND form_code = 'HHQ' AND server_response_status = 'household_excluded' LIMIT 1",
     [task.household_id]);
+  exclusions?.set(task.household_id, excluded);
   if (excluded && ["open", "planned", "pending", "due", "overdue", "in_progress", "disabled"].includes(task.status || "open")) {
     const answers = typeof excluded.answers_json === "string" ? JSON.parse(excluded.answers_json) : excluded.answers_json;
     const exclusion = getHhqDwellingExclusion(answers);
@@ -807,14 +808,31 @@ export function saveTask(task) {
   }
 }
 
-export function saveTaskBatch(tasks) {
+const batchTaskColumns = `id, task_key, household_id, subject_type, subject_id, woman_id, pregnancy_id, child_id,
+        subject_name, task_type,
+        protocol_visit_label, default_expected_mode, target_date, window_start, window_end, status,
+        lifecycle_status, failed_attempt_count, max_failed_attempts, requires_final_close_reason,
+        closed_reason, closed_at,
+        form_availability, disabled_reason, assigned_locality_code, rules_version,
+        generation_source, source_event_id, source_form_response_id, pff_pef_snapshot_json,
+        pff_last_visit_date,
+        sync_status, server_commit_sequence,
+        created_at, updated_at`.split(",").map(column => column.trim());
+const batchTaskInsert = `INSERT OR REPLACE INTO follow_up_tasks
+  (${batchTaskColumns.join(", ")}) VALUES (${batchTaskColumns.map(() => "?").join(", ")})`;
+
+export function saveTaskBatch(tasks, existingTasks = []) {
+  // The worklist has already loaded these rows synchronously for reconciliation.
+  const previous = new Map(existingTasks.map(row => [row.id, row]));
+  const writtenKeys = new Set();
+  const exclusions = new Map();
   const db = getDb();
   const now = new Date().toISOString();
 
   try {
     db.runSync("BEGIN TRANSACTION");
     for (let task of tasks) {
-      task = protectWomanTask(db, task, now);
+      task = protectWomanTask(db, task, now, exclusions);
       const {
         id,
         task_key,
@@ -852,57 +870,53 @@ export function saveTaskBatch(tasks) {
         created_at = now,
       } = task;
 
-      db.runSync(
-        `INSERT OR REPLACE INTO follow_up_tasks
-         (id, task_key, household_id, subject_type, subject_id, woman_id, pregnancy_id, child_id,
-          subject_name, task_type,
-          protocol_visit_label, default_expected_mode, target_date, window_start, window_end, status,
-          lifecycle_status, failed_attempt_count, max_failed_attempts, requires_final_close_reason,
-          closed_reason, closed_at,
-          form_availability, disabled_reason, assigned_locality_code, rules_version,
-          generation_source, source_event_id, source_form_response_id, pff_pef_snapshot_json,
-          pff_last_visit_date,
-          sync_status, server_commit_sequence,
-          created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [
-          id,
-          task_key,
-          household_id,
-          subject_type,
-          subject_id,
-          woman_id,
-          pregnancy_id,
-          child_id,
-          subject_name,
-          task_type,
-          protocol_visit_label,
-          default_expected_mode ?? null,
-          target_date,
-          window_start,
-          window_end,
-          status,
-          lifecycle_status,
-          failed_attempt_count,
-          max_failed_attempts,
-          requires_final_close_reason ? 1 : 0,
-          closed_reason,
-          closed_at,
-          form_availability,
-          disabled_reason,
-          assigned_locality_code,
-          rules_version,
-          generation_source,
-          source_event_id,
-          source_form_response_id,
-          pff_pef_snapshot_json,
-          pff_last_visit_date,
-          sync_status,
-          server_commit_sequence,
-          created_at,
-          now,
-        ],
-      );
+      const values = [
+        id,
+        task_key,
+        household_id,
+        subject_type,
+        subject_id,
+        woman_id,
+        pregnancy_id,
+        child_id,
+        subject_name,
+        task_type,
+        protocol_visit_label,
+        default_expected_mode ?? null,
+        target_date,
+        window_start,
+        window_end,
+        status,
+        lifecycle_status,
+        failed_attempt_count,
+        max_failed_attempts,
+        requires_final_close_reason ? 1 : 0,
+        closed_reason,
+        closed_at,
+        form_availability,
+        disabled_reason,
+        assigned_locality_code,
+        rules_version,
+        generation_source,
+        source_event_id,
+        source_form_response_id,
+        pff_pef_snapshot_json,
+        pff_last_visit_date,
+        sync_status,
+        server_commit_sequence,
+        created_at,
+        now,
+      ];
+      const prior = previous.get(id);
+      // Always apply local stop/exclusion rules above. Ignore only the local
+      // write timestamp and an absent creation timestamp on repeat pulls.
+      if (prior && !writtenKeys.has(task_key) && batchTaskColumns.every((column, index) =>
+        column === "updated_at" || (column === "created_at" && task.created_at === undefined) ||
+        (prior[column] ?? null) === (values[index] ?? null)
+      )) continue;
+      previous.delete(id);
+      if (task_key != null) writtenKeys.add(task_key);
+      db.runSync(batchTaskInsert, values);
     }
     removePsfStoppedTaskDrafts(db, tasks);
     db.runSync("COMMIT");

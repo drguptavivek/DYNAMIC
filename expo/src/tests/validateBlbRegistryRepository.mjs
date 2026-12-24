@@ -625,10 +625,16 @@ const pulledMember = {
   registry_individual_id: "01-0001-01-02", registry_status: "2",
   updated_at: "2026-10-14T12:00:00Z",
 };
+const syncWrites = [];
 const mapperContext = {
   getDatabase: async () => ({
     ...db,
-    runAsync: async (sql, params = []) => sqlite.prepare(sql).run(...params.map((value) => value ?? null)),
+    runAsync: async (sql, params = []) => {
+      assert.ok(params.length <= 999);
+      const result = sqlite.prepare(sql).run(...params.map((value) => value ?? null));
+      syncWrites.push(result.changes);
+      return result;
+    },
   }),
   ensureSqliteInitialized: async () => {},
   normalizeWomanQuestionnaireEligible: (value) => value === true || value === 1 || value === "1" ? 1 : 0,
@@ -640,6 +646,22 @@ const retainedLink = sqlite.prepare("SELECT registry_uid, registry_individual_id
 assert.equal(retainedLink.registry_uid, pulledMember.registry_uid);
 assert.equal(retainedLink.registry_individual_id, pulledMember.registry_individual_id);
 assert.equal(retainedLink.registry_status, pulledMember.registry_status);
+const batchHouses = Array.from({ length: 81 }, (_, i) => ({ household_id: `test-house-${i}`, locality_type: "urban" }));
+const batchPeople = batchHouses.map(({ household_id }, i) => ({ ...pulledMember, household_id, household_member_id: `test-member-${i}` }));
+syncWrites.length = 0;
+await mapperContext.savePull(batchHouses, batchPeople);
+assert.deepEqual(syncWrites, [40, 40, 1, 40, 40, 1]);
+syncWrites.length = 0;
+await mapperContext.savePull(batchHouses, batchPeople);
+assert.deepEqual(syncWrites, [0, 0, 0, 0, 0, 0], "unchanged repeat pull skips row updates");
+batchPeople[80].name = "Corrected name";
+batchHouses[80].locality_type = null;
+await mapperContext.savePull(batchHouses, batchPeople);
+assert.equal(sqlite.prepare("SELECT locality_type FROM households WHERE household_id='test-house-80'").get().locality_type, null);
+assert.equal(sqlite.prepare("SELECT member_name FROM household_members WHERE individual_id='test-member-80'").get().member_name, "Corrected name");
+mapperContext.console = { error() {} };
+await assert.rejects(mapperContext.savePull([{ household_id: "rollback" }], [...batchPeople, { ...pulledMember, household_member_id: null }]), /NOT NULL/);
+assert.equal(sqlite.prepare("SELECT 1 FROM households WHERE household_id='rollback'").get(), undefined, "a late member error rolls back the whole page");
 const webValues = new Map();
 const storage = { getItem: (key) => webValues.get(key) ?? null, setItem: (key, value) => webValues.set(key, value) };
 Object.assign(mapperContext, {

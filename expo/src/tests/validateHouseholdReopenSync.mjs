@@ -28,6 +28,17 @@ const reset = () => { sqlite.exec("delete from form_responses; delete from follo
 const localTask = () => database.getFirstSync("select * from follow_up_tasks where id=?", [task.id]);
 const reconcile = tasks => reconcilePulledTasks(tasks, repository);
 try {
+  const changes = () => database.getFirstSync("SELECT total_changes() AS n").n;
+  const repeatPage = Array.from({ length: 500 }, (_, index) => ({
+    ...task, id: String(index), task_key: "repeat-" + index, household_id: "hh-" + index,
+    subject_id: "hh-" + index, target_date: "2026-12-10",
+  }));
+  reconcile(repeatPage);
+  const beforeRepeat = changes();
+  reconcile(repeatPage);
+  assert.equal(changes(), beforeRepeat, "unchanged page must not rewrite tasks");
+  reconcile([{ ...repeatPage[0], target_date: "2026-12-15" }, ...repeatPage.slice(1)]);
+  assert.equal(changes(), beforeRepeat + 1, "only the corrected task is rewritten");
   reset();
   // Released 0.2.42 applies tasks first. Its first pull is cancelled by stale exclusion evidence.
   reconcile([task]);

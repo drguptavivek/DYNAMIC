@@ -37,7 +37,8 @@ export function getLogicalSurveySectionPosition(model, page = model?.currentPage
 
 function getQuestionValue(model, question) {
   if (!question?.name) return undefined;
-  if (question.value !== undefined) return question.value;
+  const value = question.value;
+  if (value !== undefined) return value;
   return model.getValue(question.name);
 }
 
@@ -51,7 +52,8 @@ function getPageQuestions(page) {
   if (typeof page.getAllQuestions === "function") {
     return page.getAllQuestions();
   }
-  return Array.isArray(page.questions) ? page.questions : [];
+  const questions = page.questions;
+  return Array.isArray(questions) ? questions : [];
 }
 
 function isAnswerableQuestion(question) {
@@ -66,8 +68,8 @@ function isAnswerableQuestion(question) {
   );
 }
 
-function getSectionQuestions(page) {
-  return getPageQuestions(page).flatMap((question) => {
+function getSectionQuestions(pageQuestions) {
+  return pageQuestions.flatMap((question) => {
     const type = question?.getType?.() || question?.type;
     if (type !== "paneldynamic") return isAnswerableQuestion(question) ? [question] : [];
     if (question?.isVisible === false) return [];
@@ -132,9 +134,10 @@ export function buildSurveySections(model, options = {}) {
       page.name === "page_04_husband_background_woman_work"
     )
   )).map((page, index) => {
-    const questions = getSectionQuestions(page);
+    const pageQuestions = getPageQuestions(page);
+    const questions = getSectionQuestions(pageQuestions);
     const answered = questions.filter((question) => hasAnswer(getQuestionValue(model, question))).length;
-    const hasErrors = getPageQuestions(page).some(hasReportedValidationError);
+    const hasErrors = pageQuestions.some(hasReportedValidationError);
     const applicable = page.isVisible !== false && questions.length > 0;
 
     return {

@@ -13,7 +13,7 @@ test("member batch pull intersects requested households with field-worker assign
   let assignedIds: string[] = [];
   const dialect = new PgDialect();
   let memberQuery: ReturnType<PgDialect["sqlToQuery"]> | undefined;
-  (db as any).select = () => ({ from: (table: unknown) => ({ where: async (condition: SQL) => {
+  (db as any).select = () => ({ from: (table: unknown) => ({ innerJoin() { return this; }, where: async (condition: SQL) => {
     if (table === schema.fieldWorkerHouseholdAssignments) {
       return assignedIds.map((household_id) => ({ household_id }));
     }
@@ -61,4 +61,61 @@ test("member batch pull intersects requested households with field-worker assign
     await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
     db.select = originalSelect;
   }
+});
+
+test("household_page returns complete rosters without paging members or repeating form versions", async (t) => {
+  const households = ["a", "b"].map(household_id => ({ household_id, site_id: 2, locality_code: "11" }));
+  const original = { select: db.select, update: db.update, execute: db.execute };
+  t.after(() => { Object.assign(db, original); });
+  (db as any).update = () => ({ set: () => ({ where: async () => [] }) });
+  (db as any).execute = async () => ({ rows: [] });
+  const memberQueries: unknown[][] = [];
+  (db as any).select = (fields: any) => ({ from: (table: unknown) => {
+    let start = 0, size = Infinity, condition: SQL;
+    const query: any = {
+      where(value: SQL) { condition = value; return query; },
+      orderBy: () => query, innerJoin: () => query,
+      limit(value: number) { size = value; return query; },
+      offset(value: number) { start = value; return query; },
+      then(resolve: any, reject: any) {
+        let rows: unknown[] = [];
+        if (table === schema.devices) rows = [{ device_id: "device", user_id: "admin", authorized: true }];
+        if (table === schema.households) rows = fields?.count ? [{ count: households.length }] : households;
+        if (table === schema.householdMembers) {
+          const { params } = new PgDialect().sqlToQuery(condition);
+          memberQueries.push(params);
+          rows = params.flatMap(household_id => ["01", "02"].map(member_number => ({ household_id, member_number })));
+        }
+        return Promise.resolve(rows.slice(start, start + size)).then(resolve, reject);
+      },
+    };
+    return query;
+  } });
+  const route = (syncRouter as any).stack.find((layer: any) => layer.route?.path === "/pull").route;
+  const pull = async (include_members: string, page_token?: string) => {
+    let body: any;
+    const res = { status: () => res, json: (value: any) => { body = value; } };
+    await route.stack.at(-1).handle({
+      get: () => undefined, user: { sub: "admin", role: "central_admin" },
+      query: { device_id: "device", page_size: "1", include_members, page_token },
+    }, res);
+    assert.ok(body.data);
+    return body.data;
+  };
+  const first = await pull("household_page");
+  assert.equal(first.members_by_household_page, true);
+  assert.ok(first.form_versions.length > 0);
+  assert.ok(first.next_page_token);
+  assert.deepEqual(first.household_members.map((m: any) => m.household_id), ["a", "a"]);
+  const last = await pull("household_page", first.next_page_token);
+  assert.deepEqual(last.household_members.map((m: any) => m.household_id), ["b", "b"]);
+  assert.deepEqual(last.form_versions, []);
+  assert.equal(last.next_page_token, undefined);
+  households.length = 0;
+  assert.deepEqual((await pull("household_page", first.next_page_token)).household_members, []);
+  const legacy = await pull("false", first.next_page_token);
+  assert.equal(legacy.members_by_household_page, undefined);
+  assert.deepEqual(legacy.household_members, []);
+  assert.deepEqual(legacy.form_versions, first.form_versions);
+  assert.deepEqual(memberQueries, [["a"], ["b"]]);
 });

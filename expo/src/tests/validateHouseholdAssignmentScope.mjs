@@ -179,5 +179,45 @@ await context.pullSync();
 assert.equal(savedScopes.length, 1, "an older server without the scope field must not erase the confirmed scope");
 assert.deepEqual(getAssignedHouseholdIds(), currentHouseholdIds);
 assert.equal(rawSnapshot(), beforeTransfer, "pull scope refresh does not rewrite evidence or task records");
+
+const members = [{ household_id: currentHouseholdIds[0], name: "Assigned member" }];
+const households = [{ household_id: currentHouseholdIds[0] }];
+const manifest = [{ form_code: "HHQ", checksum: "v1" }];
+const requests = [];
+const verified = [];
+let memberRequests = 0;
+context.refreshProtocolForms = async versions => {
+  verified.push(versions[0].checksum);
+  return { formsUpdated: 0 };
+};
+context.pullMembersForHouseholds = async (token, ids) => {
+  assert.deepEqual([...ids], [currentHouseholdIds[0]]);
+  memberRequests++;
+  return members;
+};
+context.saveSyncedHouseholdsAndMembers = async (rows, people) => {
+  assert.deepEqual(rows, households);
+  assert.deepEqual(people, members);
+};
+const fetchPage = context.fetch;
+context.fetch = async url => {
+  requests.push(new URL(url).searchParams.get("include_members"));
+  return fetchPage();
+};
+pages = [
+  { households, household_members: members, members_by_household_page: true, form_versions: manifest, next_page_token: "second" },
+  { form_versions: [] },
+];
+assert.equal((await context.pullSync()).pulledMembers, 1);
+assert.equal(memberRequests, 0, "grouped members need no second request");
+pages = [
+  { households, household_members: [{ name: "Unrelated legacy page" }], form_versions: manifest, next_page_token: "second" },
+  { form_versions: manifest, next_page_token: "third" },
+  { form_versions: [{ form_code: "HHQ", checksum: "v2" }] },
+];
+assert.equal((await context.pullSync()).pulledMembers, 1);
+assert.equal(memberRequests, 1, "only explicit grouped responses can bypass the scoped members request");
+assert.deepEqual(requests, ["household_page", "household_page", "household_page", "false", "false"]);
+assert.deepEqual(verified, ["v1", "v1", "v2"], "verify once per unchanged manifest per pull and recheck changed definitions");
 sqlite.close();
 console.log("Household assignment visibility passed: fail-closed scope, same-user site transfer, offline work and retained evidence/caches.");

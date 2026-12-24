@@ -43,6 +43,7 @@ const measure = update => {
 const before = measure(() => { buildSurveySections(model); calculateSurveyProgress(model); });
 const after = measure(() => context.update(model));
 assert.ok(after.reads > 0);
+assert.ok(after.reads <= 100 * model.pages.length, "Read each page question list at most once per status update");
 assert.equal(before.reads, after.reads * 2, "Each status update must traverse current sections once, not twice");
 assert.deepEqual(displayedSections, buildSurveySections(model));
 assert.deepEqual(displayedProgress, calculateSurveyProgress(model));
