@@ -1,5 +1,11 @@
 # Form Lifecycle And Sync Policy
 
+## Follow-up visit context and transfer
+
+For PFF use the matching PEF enrollment date as the first contact and prefer the most recent earlier completed PFF for later rounds. Sync supplies scoped visit dates and the enrolled husband name with effective corrections. Preserve unsent local edits. Q37 is limited to Bareilly, subject to the usual visit skips. BWQ Biomarkers is inapplicable above age 44.
+
+Limit concurrent attachment uploads to two. Wait for all outcomes before pushing linked responses. Keep the saved image quality. Large pull and draft responses can use gzip when negotiated. Recheck assignments on each request and perform full-scope task repairs on the first page.
+
 ## Repeat pull performance
 
 With `include_members=household_page`, only a response confirming `members_by_household_page: true` with a member array provides the complete scoped roster for that household page. Otherwise request members separately. Grouped pulls return the form manifest on the first page and check it again on every new Sync. Keep full field assignment reconciliation. Skip unchanged local task writes only after local workflow protections run. Compare household and member values even when timestamps match, and keep each page's roster writes atomic.

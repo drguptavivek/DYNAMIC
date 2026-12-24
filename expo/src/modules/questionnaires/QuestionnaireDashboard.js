@@ -66,6 +66,7 @@ import {
   applyPefEnrollmentDate,
   applyPefOnSpotUptSiteVisibility,
   applyPefPregnancyId,
+  applyPffBloodPressureSiteAccess,
   shouldRecalculatePefPregnancyId,
 } from "../../lib/pefPrefillHelpers.js";
 import {
@@ -831,6 +832,7 @@ export function QuestionnaireDashboard({
     }
 
     if (isPregnancyFollowupForm(form)) {
+      applyPffBloodPressureSiteAccess(model, { taskContext, prefillData, user });
       attachPffUltrasoundContext(model);
       model.onValidateQuestion.add((sender, options) => {
         if (

@@ -873,7 +873,7 @@ async function pushAttachmentsForResponses({ token, deviceId, formResponses }) {
   const responseById = new Map(formResponses.map((response) => [response.id, response]));
   const failedResponses = new Map();
   let uploaded = 0;
-  for (const attachment of attachments) {
+  async function uploadOne(attachment) {
     try {
       // Repair older PEF/PFF outbox rows that used a pregnancy subject ID.
       const response = responseById.get(attachment.form_response_id);
@@ -905,6 +905,13 @@ async function pushAttachmentsForResponses({ token, deviceId, formResponses }) {
         );
       }
     }
+  }
+  // Overlap network waits without decoding clinical images or starting an
+  // entire photo set at once. Finish both writes even if local storage fails.
+  for (let i = 0; i < attachments.length; i += 2) {
+    const results = await Promise.allSettled(attachments.slice(i, i + 2).map(uploadOne));
+    const failure = results.find(result => result.status === "rejected");
+    if (failure) throw failure.reason;
   }
   return { uploaded, failedResponses };
 }

@@ -27,7 +27,7 @@ function sourceMatches(response, task) {
   const answers = sourceAnswers(response);
   const pregnancyIds = present([answers[`${code.toLowerCase()}_pregnancy_id`], response.pregnancy_id,
     response.subject_type === "pregnancy" ? response.subject_id : null]);
-  if (!pregnancyIds.length || pregnancyIds.some(id => id !== task.pregnancy_id)) return false;
+  if (!pregnancyIds.length || pregnancyIds.some(id => id !== task.pregnancy_id && id !== task.pefDisplayId)) return false;
   const womanIds = present([answers[`${code.toLowerCase()}_woman_hh_member_id`], response.woman_id,
     ["person", "woman", "household_member"].includes(response.subject_type) ? response.subject_id : null]);
   return !womanIds.some(id => id !== task.woman_id);
@@ -166,7 +166,8 @@ export function resolvePregnancyHusbandName(responses, task, source, retainedPef
   const code = String(source?.form_code || "").toLowerCase();
   const recordedName = husbandName(answers[`${code}_husband_name`]);
   if (recordedName) return recordedName;
-  if (retainedPefSnapshot?.pef_pregnancy_id === task.pregnancy_id &&
+  if ((retainedPefSnapshot?.pef_pregnancy_id === task.pregnancy_id ||
+      (task.pefDisplayId && retainedPefSnapshot?.pef_pregnancy_id === task.pefDisplayId)) &&
       retainedPefSnapshot?.pef_woman_hh_member_id === task.woman_id &&
       text(task.woman_id).startsWith(`${task.household_id}-`) &&
       (!retainedPefSnapshot.household_id || retainedPefSnapshot.household_id === task.household_id) &&

@@ -4,6 +4,8 @@ import { resumableLegacyUufDraftCondition, unusedLegacyUufCondition } from "../s
 import { DashboardImageError, readDashboardAttachmentImage } from "../lib/dashboardAttachmentImage";
 import { Router, Request, Response } from "express";
 import { eq, and, gt, inArray, count, lte, or, sql } from "drizzle-orm";
+import { promisify } from "node:util";
+import { gzip } from "node:zlib";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, rename, rm, writeFile } from "node:fs/promises";
 import multer from "multer";
@@ -363,6 +365,23 @@ router.get("/time", async (req: Request, res: Response) => {
   });
 });
 
+const gzipSyncPage = promisify(gzip);
+
+// Native Android HTTP clients negotiate and decode gzip automatically.
+export async function sendSyncPage(req: Request, res: Response, data: unknown) {
+  res.vary?.("Accept-Encoding");
+  if (!req.get("Accept-Encoding") || req.acceptsEncodings("gzip", "identity") !== "gzip") {
+    return sendSuccess(res, data);
+  }
+  const json = JSON.stringify({ data, meta: {} });
+  if (json.length < 2048) {
+    res.type("json").send(json);
+    return;
+  }
+  const compressed = await gzipSyncPage(json, { level: 1 });
+  res.set("Content-Encoding", "gzip").type("json").send(compressed);
+}
+
 /**
  * GET /api/v1/sync/drafts
  * Restore active mutable drafts for the authenticated user. Drafts are not evidence.
@@ -401,7 +420,7 @@ router.get(
           scopedDrafts.push(mapDraftForExpo(draft));
         }
       }
-      sendSuccess(res, { drafts: scopedDrafts });
+      await sendSyncPage(req, res, { drafts: scopedDrafts });
     } catch (error) {
       console.error("Draft pull error:", error);
       sendError(res, 500, "DRAFT_PULL_ERROR", "Error pulling questionnaire drafts");
@@ -795,13 +814,28 @@ router.get(
       return sendError(res, 400, "INVALID_SYNC_CURSOR", "Invalid sync cursor");
     }
 
+    // Resolve assignments once within this authenticated request. The next
+    // page reads fresh assignments, including any revocations.
+    const assignedHouseholdIds = req.user!.role === "field_worker"
+      ? (await getCurrentFieldWorkerHouseholdAssignments(req.user!.sub))
+          .map((assignment) => assignment.household_id)
+      : null;
+
+    async function scopePage(table: Parameters<typeof appendAreaScopeCondition>[1], conditions: any[]) {
+      if (assignedHouseholdIds && table.household_id) {
+        conditions.push(assignedHouseholdIds.length ? inArray(table.household_id, assignedHouseholdIds) : sql`false`);
+      } else {
+        await appendAreaScopeCondition(req.user!, table, conditions);
+      }
+    }
+
     // Query each entity
     const householdConditions: any[] = [
       gt(schema.households.updated_at, entitySinceDate),
       lte(schema.households.updated_at, syncCursorDate),
       ...buildLocationConditions(schema.households, siteId, localityCodes),
     ];
-    await appendAreaScopeCondition(req.user!, schema.households, householdConditions);
+    await scopePage(schema.households, householdConditions);
 
     const householdCountRows = await db
       .select({ count: count() })
@@ -872,7 +906,7 @@ router.get(
         lte(schema.householdMembers.updated_at, syncCursorDate),
         ...buildLocationConditions(schema.householdMembers, siteId, localityCodes),
       ];
-      await appendAreaScopeCondition(req.user!, schema.householdMembers, memberConditions);
+      await scopePage(schema.householdMembers, memberConditions);
       householdMembers = await db
           .select()
           .from(schema.householdMembers)
@@ -888,7 +922,7 @@ router.get(
       lte(schema.eligibleWomen.updated_at, syncCursorDate),
       ...buildLocationConditions(schema.eligibleWomen, siteId, localityCodes),
     ];
-    await appendAreaScopeCondition(req.user!, schema.eligibleWomen, womenConditions);
+    await scopePage(schema.eligibleWomen, womenConditions);
 
     const eligibleWomenData = await db
       .select()
@@ -904,7 +938,7 @@ router.get(
       lte(schema.pregnancies.updated_at, syncCursorDate),
       ...buildLocationConditions(schema.pregnancies, siteId, localityCodes),
     ];
-    await appendAreaScopeCondition(req.user!, schema.pregnancies, pregnanciesConditions);
+    await scopePage(schema.pregnancies, pregnanciesConditions);
 
     const pregnanciesData = await db
       .select()
@@ -925,7 +959,7 @@ router.get(
     } else if (siteId !== undefined) {
       childrenBaseConditions.push(eq(schema.children.site_id, siteId));
     }
-    await appendAreaScopeCondition(req.user!, schema.households, childrenBaseConditions);
+    await scopePage(schema.households, childrenBaseConditions);
 
     const childrenData = await db
       .select({
@@ -959,7 +993,7 @@ router.get(
     // Assignment rows and initial HHQ tasks can drift after operational data
     // cleanup or older releases. Repair only missing baseline work in the
     // signed-in field worker's explicit household scope before pulling tasks.
-    if (req.user!.role === "field_worker") {
+    if (offset === 0 && req.user!.role === "field_worker") {
       await ensureAssignedPendingHhqTasks(req.user!.sub, syncCursorDate);
     }
 
@@ -973,14 +1007,17 @@ router.get(
     } else if (siteId !== undefined) {
       tasksConditions.push(eq(schema.followUpTasks.site_id, siteId));
     }
-    await appendAreaScopeCondition(req.user!, schema.followUpTasks, tasksConditions);
+    await scopePage(schema.followUpTasks, tasksConditions);
 
-    // Keep backed-up legacy drafts resumable even on a freshly registered device.
-    await db.update(schema.followUpTasks).set({ status: "in_progress", updated_at: syncCursorDate })
-      .where(and(...tasksConditions.slice(2), resumableLegacyUufDraftCondition()));
-    // Retire unused scheduled opportunities; started work and its answers stay accessible.
-    await db.update(schema.followUpTasks).set({ status: "cancelled", closed_reason: "uuf_contextual_entry", closed_at: syncCursorDate, updated_at: syncCursorDate })
-      .where(and(...tasksConditions.slice(2), unusedLegacyUufCondition()));
+    // These repairs cover the full scope, independent of the requested page.
+    if (offset === 0) {
+      // Keep backed-up legacy drafts resumable even on a freshly registered device.
+      await db.update(schema.followUpTasks).set({ status: "in_progress", updated_at: syncCursorDate })
+        .where(and(...tasksConditions.slice(2), resumableLegacyUufDraftCondition()));
+      // Retire unused scheduled opportunities; started work and its answers stay accessible.
+      await db.update(schema.followUpTasks).set({ status: "cancelled", closed_reason: "uuf_contextual_entry", closed_at: syncCursorDate, updated_at: syncCursorDate })
+        .where(and(...tasksConditions.slice(2), unusedLegacyUufCondition()));
+    }
     const tasksData = await db
       .select()
       .from(schema.followUpTasks)
@@ -1025,7 +1062,7 @@ router.get(
       or(sql`${schema.formResponses.synced_at} is null`, lte(schema.formResponses.synced_at, syncCursorDate)),
       ...buildLocationConditions(schema.formResponses, siteId, localityCodes),
     ];
-    await appendAreaScopeCondition(req.user!, schema.formResponses, formResponseConditions);
+    await scopePage(schema.formResponses, formResponseConditions);
 
     const formResponsesData = await db
       .select()
@@ -1039,7 +1076,7 @@ router.get(
     const pefConditions:any[]=[lte(schema.formResponses.created_at,syncCursorDate),
       or(sql`${schema.formResponses.synced_at} is null`,lte(schema.formResponses.synced_at,syncCursorDate)),
       ...buildLocationConditions(schema.formResponses,siteId,localityCodes)];
-    await appendAreaScopeCondition(req.user!,schema.formResponses,pefConditions);
+    await scopePage(schema.formResponses,pefConditions);
     const pefContextRows=(await db.execute(pefContextSourceSql(pefConditions,pageSize,offset))).rows;
     const pefUltrasoundContext=await buildPefUltrasoundContext(pefContextRows);
     const pregnantRows = await ownedEnrolledPefs(req.user!,pageSize,offset);
@@ -1069,12 +1106,7 @@ router.get(
         })
       : undefined;
 
-    const assignedHouseholdIds = req.user!.role === "field_worker"
-      ? (await getCurrentFieldWorkerHouseholdAssignments(req.user!.sub))
-          .map((assignment) => assignment.household_id)
-      : null;
-
-    sendSuccess(res, {
+    await sendSyncPage(req, res, {
       pregnant_women: pregnantWomen,
       pef_ultrasound_context: pefUltrasoundContext,
       assigned_household_ids: assignedHouseholdIds,

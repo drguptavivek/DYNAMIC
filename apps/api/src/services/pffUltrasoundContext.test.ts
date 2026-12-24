@@ -23,7 +23,7 @@ test("PEF context keeps scope, exact pregnancy/person identity and accepted evid
 
 test("projection uses retained real uploads and current pregnancy review, never retired images", async()=>{
   const report=(id:string)=>({reports:[{images:[{attachment_id:id}]}]});
-  const source={form_response_id:"pef",form_code:"PEF",household_id:"h",context_woman_id:"w",context_pregnancy_id:"p",site_id:1,locality_code:"01",submitted_by_user_id:"worker",answers_json:{pef_pregnancy_id:"w-1",pef_ultrasound_reports:report("kept")}};
+  const source={form_response_id:"pef",form_code:"PEF",household_id:"h",context_woman_id:"w",context_pregnancy_id:"p",site_id:1,locality_code:"01",submitted_by_user_id:"worker",answers_json:{pef_pregnancy_id:"w-1",pef_enrollment_date:"2026-12-01",pef_husband_name:"Test Partner",pef_ultrasound_reports:report("kept")}};
   let reviews:any[]=[];
   const queries:string[]=[];
   const fake={
@@ -31,7 +31,13 @@ test("projection uses retained real uploads and current pregnancy review, never 
       {attachment_id:"kept",relative_path:"secret",report_sequence:1,image_sequence:1,mime_type:"image/jpeg"},
       {attachment_id:"retired",relative_path:"secret2"},
     ] : []})}),
-    execute:async(query:any)=>{const compiled=new PgDialect().sqlToQuery(query);queries.push(compiled.sql);assert.ok(compiled.params.includes("p"));return {rows:reviews};},
+    execute:async(query:any)=>{const compiled=new PgDialect().sqlToQuery(query);assert.ok(compiled.params.includes("p"));
+      if (compiled.sql.includes("join follow_up_tasks")) {
+        const visit = { form_response_id:"followup",form_code:"PFF",household_id:"h",site_id:1,locality_code:"01",
+          task_id:"t",protocol_visit_label:"PFF-M1",pregnancy_id:"p",woman_id:"w",answers_json:{pff_visit_date:"2026-12-13"} };
+        return { rows:[visit, {...visit,form_response_id:"other",woman_id:"w2"}, {...visit,form_response_id:"past",pregnancy_id:"p2"}] };
+      }
+      queries.push(compiled.sql);return {rows:reviews};},
   };
   await runWithDb(fake as unknown as typeof db,async()=>{
     reviews=[{form_response_id:"pef",form_code:"PEF",reviewed_question_name:"pef_ultrasound_reports",reviewed_attachment_id:"retired",answers_json:source.answers_json}];
@@ -39,6 +45,9 @@ test("projection uses retained real uploads and current pregnancy review, never 
     assert.deepEqual(context.images.map(image=>image.attachment_id),["kept"]);
     assert.equal(context.pregnancy_id,"p");
     assert.equal(context.pef_pregnancy_id,"w-1");
+    assert.equal(context.pef_enrollment_date,"2026-12-01");
+    assert.equal(context.pef_husband_name,"Test Partner");
+    assert.deepEqual(context.pff_visits,[{id:"followup",task_id:"t",protocol_visit_label:"PFF-M1",pff_visit_date:"2026-12-13"}]);
     assert.equal(context.dating_ultrasound_marked,false);
     assert.doesNotMatch(JSON.stringify(context),/secret|relative_path/);
     reviews=[{form_response_id:"pff",form_code:"PFF",reviewed_question_name:"pff_first_ultrasound_report_image",reviewed_attachment_id:"marked",answers_json:{pff_first_ultrasound_report_image:report("marked")}}];

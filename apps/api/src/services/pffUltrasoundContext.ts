@@ -1,7 +1,7 @@
 import { and, eq, sql, type SQL } from "drizzle-orm";
 import { schema } from "../db";
 import { getDb } from "../lib/dbContext";
-import { getEffectiveFormAnswers } from "./effectiveFormAnswers";
+import { getEffectiveFormAnswers, getEffectiveFormAnswersForResponses } from "./effectiveFormAnswers";
 
 export function pefContextSourceSql(conditions: SQL[], limit: number, offset: number) {
   return sql`select form_responses.*,p.pregnancy_id context_pregnancy_id,p.woman_id context_woman_id,p.enrollment_date context_enrollment_date,p.pregnancy_status context_pregnancy_status
@@ -34,8 +34,24 @@ export function uploadedImageIds(value:any):Set<string> {
 
 export function pefUploadedImageIds(answers:any):Set<string> { return uploadedImageIds(answers?.pef_ultrasound_reports); }
 export async function buildPefUltrasoundContext(rows:any[]) {
+  if (!rows.length) return [];
+  // A worker newly assigned to a pregnancy may not have downloaded older PFFs.
+  // Fetch only dated visit metadata, including portal corrections, once per page.
+  const pregnancyIds = [...new Set(rows.map(row => row.context_pregnancy_id))];
+  const visits = await getDb().execute(sql`
+    select f.form_response_id, f.form_code, f.household_id, f.site_id, f.locality_code,
+      f.task_id, t.protocol_visit_label, t.pregnancy_id, t.woman_id,
+      jsonb_build_object('pff_visit_date', f.answers_json->>'pff_visit_date') as answers_json
+    from form_responses f join follow_up_tasks t on t.task_id=f.task_id
+      and t.household_id=f.household_id and t.site_id=f.site_id and t.locality_code=f.locality_code
+    where f.form_code='PFF' and t.task_type='PFF' and coalesce(f.response_status,'primary')='primary'
+      and f.subject_id=t.pregnancy_id and t.pregnancy_id in (${sql.join(pregnancyIds.map(id=>sql`${id}`), sql`, `)})
+    order by f.created_at desc, f.form_response_id desc`);
+  const history = visits.rows as any[];
+  const effectiveVisits = await getEffectiveFormAnswersForResponses(history);
+  const enrollments = await getEffectiveFormAnswersForResponses(rows);
   return Promise.all(rows.map(async row=>{
-    const effectiveAnswers=await getEffectiveFormAnswers(row);
+    const effectiveAnswers=enrollments.get(row.form_response_id)!;
     const pefPregnancyId=typeof effectiveAnswers.pef_pregnancy_id === 'string' ? effectiveAnswers.pef_pregnancy_id : null;
     const ids=pefUploadedImageIds(effectiveAnswers);
     const attachments=await getDb().select().from(schema.formAttachments).where(and(
@@ -67,6 +83,14 @@ export async function buildPefUltrasoundContext(rows:any[]) {
     }
     return {form_response_id:row.form_response_id,household_id:row.household_id,woman_id:row.context_woman_id,pregnancy_id:row.context_pregnancy_id,
       pef_pregnancy_id:pefPregnancyId,
+      pff_visits:history.filter(v => v.pregnancy_id === row.context_pregnancy_id &&
+        v.household_id === row.household_id && v.site_id === row.site_id && v.locality_code === row.locality_code &&
+        (!v.woman_id || v.woman_id === row.context_woman_id)).map(v => ({
+          id:v.form_response_id, task_id:v.task_id, protocol_visit_label:v.protocol_visit_label,
+          pff_visit_date:effectiveVisits.get(v.form_response_id)?.pff_visit_date ?? null,
+        })),
+      pef_enrollment_date:typeof effectiveAnswers.pef_enrollment_date === "string" ? effectiveAnswers.pef_enrollment_date : null,
+      pef_husband_name:typeof effectiveAnswers.pef_husband_name === "string" ? effectiveAnswers.pef_husband_name.trim() : null,
       images,dating_attachment_id:datingAttachmentId,dating_ultrasound_marked:!!datingAttachmentId};
   }));
 }

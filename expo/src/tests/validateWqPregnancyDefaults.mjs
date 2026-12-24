@@ -4,7 +4,8 @@ import { createSurveyModel } from "../polyfills/surveyCoreNative.js";
 import { getPreparedSurveyJson } from "../modules/questionnaires/questionnaireSurveyJsonTransforms.js";
 import { NATIVE_FORM_TEXT, NATIVE_QUESTION_TITLE_KEYS } from "../lib/nativeFormText.js";
 import formTranslation from "../../../shared/formTranslation.cjs";
-import { getNativeRendererKind, getNativeQuestionChoices } from "../components/forms/nativeSurveyModel.js";
+import { buildNativeSurveyPreview, getNativeRendererKind, getNativeQuestionChoices } from "../components/forms/nativeSurveyModel.js";
+import { buildSurveySections } from "../modules/questionnaires/surveyNavigation.js";
 import {
   WQ_AGE_FIELD,
   WQ_CONTRACEPTION_FIELD,
@@ -185,7 +186,7 @@ console.log("BWQ pregnancy defaults and inclusive 28-day LMP minimum passed.");
 
 // Exercise Survey Core's real Next navigation, including restored drafts with Q38=2.
 for (const siteId of [1, 2, 3, 4]) {
-  for (const age of [30, 46]) {
+  for (const age of [44, 45]) {
     for (const lmp of [
       { mode: "relative", unit: "days", value: "30" },
       { mode: "date", day: "15", month: "09", year: "2026" },
@@ -203,16 +204,19 @@ for (const siteId of [1, 2, 3, 4]) {
         applyWqDomesticViolenceSiteAccess(model, context);
         applyWqBiomarkerSiteAccess(model, context);
         const eligibility = model.getQuestionByName(WQ_PREGNANCY_TRACKING_ELIGIBLE_FIELD);
-        assert.equal(eligibility.value, age === 30 ? 1 : 2, "Keep actual Q38 eligibility codes");
+        assert.equal(eligibility.value, age <= 44 ? 1 : 2, "Keep actual Q38 eligibility codes");
         assert.equal(getNativeRendererKind(eligibility), "select-one");
         assert.equal(getNativeQuestionChoices(eligibility, "en")
           .find(choice => choice.value === eligibility.value).text,
-        age === 30 ? "Yes, eligible" : "No, not eligible", "Show the choice label instead of a bare code");
+        age <= 44 ? "Yes, eligible" : "No, not eligible", "Show the choice label instead of a bare code");
         // Isolate routing from unrelated required interview answers.
         model.checkErrorsMode = "onComplete";
         model.currentPage = eligibility.page;
         const expectedPages = [...(age >= 18 && age <= 44 ? ["page_03_other_health_issues"] : []),
-          "page_06_biomarkers", ...(siteId === 4 ? ["page_05_domestic_violence"] : []), "page_outcome"];
+          ...(age <= 44 ? ["page_06_biomarkers"] : []), ...(siteId === 4 ? ["page_05_domestic_violence"] : []), "page_outcome"];
+        for (const pages of [buildNativeSurveyPreview(model), buildSurveySections(model)]) {
+          assert.equal(pages.some(p => p.name === "page_06_biomarkers"), age <= 44);
+        }
         for (const page of expectedPages) {
           const previous = model.currentPage.name;
           assert.equal(model.nextPage(), true);
@@ -226,7 +230,7 @@ for (const siteId of [1, 2, 3, 4]) {
         assert.equal(model.getPageByName("page_03_other_health_issues").isVisible, age >= 18 && age <= 44);
         assert.equal(model.getPageByName("page_04_husband_background_woman_work").isVisible, false, "Section 4 stays hidden at every site");
         model.setValue(WQ_PREGNANT_FIELD, 1);
-        assert.equal(model.getPageByName("page_06_biomarkers").isVisible, true);
+        assert.equal(model.getPageByName("page_06_biomarkers").isVisible, age <= 44);
         model.setValue("wq_consent_study", 2);
         assert.equal(model.getPageByName("page_06_biomarkers").isVisible, false, "Consent stop still applies");
       }
@@ -259,7 +263,7 @@ for (const siteId of [1, 2, 3, 4]) {
         model.checkErrorsMode = "onComplete";
         model.currentPage = eligibility.page;
         const expectedPages = [...(scenario.age >= 18 && scenario.age <= 44 ? ["page_03_other_health_issues"] : []),
-          "page_06_biomarkers", ...(siteId === 4 ? ["page_05_domestic_violence"] : []), "page_outcome"];
+          ...(scenario.age <= 44 ? ["page_06_biomarkers"] : []), ...(siteId === 4 ? ["page_05_domestic_violence"] : []), "page_outcome"];
         for (const page of expectedPages) {
           const previous = model.currentPage.name;
           assert.equal(model.nextPage(), true);

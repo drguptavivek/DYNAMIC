@@ -95,7 +95,7 @@
           "inputType": "date",
           "isRequired": true,
           "description": {
-            "default": "Automatically displays the most recent PFF visit date. Enter it manually when no prior PFF date is available."
+            "default": "The first visit uses the PEF enrollment date. Later visits use the previous PFF visit date. Enter the date only if unavailable."
           }
         },
         {

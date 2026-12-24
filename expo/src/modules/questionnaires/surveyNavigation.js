@@ -131,6 +131,7 @@ export function buildSurveySections(model, options = {}) {
   const pageSections = model.pages.filter((page) => !(
     page.isVisible === false && (
       page.name === "page_03_other_health_issues" ||
+      page.name === "page_06_biomarkers" ||
       page.name === "page_04_husband_background_woman_work"
     )
   )).map((page, index) => {

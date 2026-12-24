@@ -25,6 +25,7 @@ export function parsePffSourceAnswers(response) {
 }
 
 const PFF_PEF_SNAPSHOT_FIELDS = [
+  "pef_enrollment_date",
   "pef_pregnancy_id",
   "pef_woman_hh_member_id",
   "pef_woman_name",
@@ -90,7 +91,20 @@ export function findPffSourcePefResponse(responses = [], task = null) {
   return pefResponses[0] || null;
 }
 
+function visitRound(record) {
+  const label = record?.protocol_visit_label || record?.task_key?.split("|")[4];
+  return Number(/^PFF-M(\d+)$/i.exec(label)?.[1]) || 0;
+}
+
+function validDate(value) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return "";
+  const date = new Date(value);
+  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value ? value : "";
+}
+
 export function findPreviousPffResponse(responses = [], task = null) {
+  const round = visitRound(task);
+  if (round === 1) return null;
   const currentTaskIds = [task?.id, task?.task_id, task?.task_key]
     .map((value) => String(value || ""))
     .filter(Boolean);
@@ -98,23 +112,39 @@ export function findPreviousPffResponse(responses = [], task = null) {
   return (Array.isArray(responses) ? responses : [])
     .filter((response) => String(response?.form_code || "").toUpperCase() === "PFF")
     .filter((response) => {
-      const responseTaskId = String(response?.task_id || response?.task_key || "");
-      return !responseTaskId || !currentTaskIds.includes(responseTaskId);
+      if ([response.task_id, response.task_key].some(id => id && currentTaskIds.includes(id))) return false;
+      if (round && visitRound(response) >= round) return false;
+      if (response.sync_status && !["pending", "synced"].includes(response.sync_status)) return false;
+      const status = response.server_response_status || response.response_status;
+      if (status && !["primary", "accepted"].includes(status)) return false;
+      const answers = parsePffSourceAnswers(response);
+      if (!validDate(answers.pff_visit_date)) return false;
+      if (task?.household_id && response.household_id !== task.household_id) return false;
+      if (task?.site_id != null && response.site_id != null && String(task.site_id) !== String(response.site_id)) return false;
+      if (task?.woman_id && [response.woman_id, answers.pff_woman_hh_member_id,
+        response.subject_type === "woman" ? response.subject_id : null].some(id => id && id !== task.woman_id)) return false;
+      const pregnancy = task?.pregnancy_id || task?.subject_id;
+      if (!pregnancy) return true;
+      const bound = response.subject_type === "pregnancy" ? response.subject_id : response.pregnancy_id;
+      if (bound && bound !== pregnancy) return false;
+      return bound === pregnancy || answers.pff_pregnancy_id === pregnancy;
     })
-    .sort(newestFirst)[0] || null;
+    .sort((a,b) => visitRound(b) - visitRound(a) || newestFirst(a,b))[0] || null;
 }
 
 export function buildPffLinkedSourcePrefill(responses = [], task = null) {
   const pefAnswers = {
-    ...parsePffSourceAnswers(findPffSourcePefResponse(responses, task)),
     ...parsePffTaskSnapshot(task),
+    ...parsePffSourceAnswers(findPffSourcePefResponse(responses, task)),
   };
   const previousPffAnswers = parsePffSourceAnswers(findPreviousPffResponse(responses, task));
   const prefill = {
     pff_pregnancy_id: pefAnswers.pef_pregnancy_id || task?.pregnancy_id || task?.subject_id || "",
     pff_woman_name: pefAnswers.pef_woman_name || "",
     pff_husband_name: pefAnswers.pef_husband_name || "",
-    pff_last_contact_date: previousPffAnswers.pff_visit_date || task?.pff_last_visit_date || "",
+    pff_last_contact_date: previousPffAnswers.pff_visit_date ||
+      (visitRound(task) !== 1 && validDate(task?.pff_last_visit_date)) ||
+      validDate(pefAnswers.pef_enrollment_date),
     pff_ultrasound_form_already_been_filled: 2,
   };
 

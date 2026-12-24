@@ -5,6 +5,7 @@ import form from "../data/forms/pregnancy_followup_form_v2026.08.25.json" with {
 import { normalizeQuestionnaireSurveyData, prepareQuestionnaireSurveyJson } from "../modules/questionnaires/questionnaireSurveyJsonTransforms.js";
 import { validatePefUltrasoundReports } from "../modules/attachments/pefUltrasoundReports.js";
 import { shouldShowPffOutcomeReminder } from "../lib/pffOutcomeReminder.js";
+import { applyPffBloodPressureSiteAccess } from "../lib/pefPrefillHelpers.js";
 import {
   assertNativeSurveySupport,
   getNativeRendererKind,
@@ -21,6 +22,22 @@ import {
 
 const elements = form.pages.flatMap((page) => page.elements || []);
 const byName = new Map(elements.map((element) => [element.name, element]));
+
+for (const site of [1, "1", 2, 3, 4, null]) {
+  const survey = new Model(prepareQuestionnaireSurveyJson(form));
+  applyPffBloodPressureSiteAccess(survey, { taskContext: { site_id: site } });
+  survey.data = { pff_visit_type: 1, pff_vital_migration_status_woman: 1, pff_pregnancy_status: 1 };
+  const pressure = survey.getQuestionByName("pff_blood_pressure_measured_site");
+  const bareilly = Number(site) === 1;
+  assert.equal(pressure.isVisible, bareilly);
+  pressure.page.validate();
+  assert.equal(pressure.errors.length > 0, bareilly);
+  assert.equal(buildNativeSurveyPreview(survey).flatMap(p => p.questions).some(q => q.name === pressure.name), bareilly);
+  assert.equal(survey.getQuestionByName("pff_anc_card_related_to_pregnancy").isVisible, true);
+  survey.setValue("pff_visit_type", 2);
+  survey.setValue("pff_temporarily_away_status", 1);
+  assert.equal(pressure.page.isVisible, false);
+}
 
 assert.equal(form.form_code, "PFF");
 assert.equal(shouldShowPffOutcomeReminder("PFF", { pff_pregnancy_status: 2, pff_vital_migration_status_woman: 1 }), true);

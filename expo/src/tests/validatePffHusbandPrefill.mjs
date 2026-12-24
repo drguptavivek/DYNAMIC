@@ -10,7 +10,7 @@ const db = {
 };
 const require = stubOfflineDatabase(db, import.meta.url);
 const { buildPffPrefill, buildPrefillForTask, getBwqWomanMobile, mergePrefillIntoBlankValues } = require("../lib/prefillMapper.js");
-sqlite.exec(`CREATE TABLE form_responses (id TEXT PRIMARY KEY, form_code TEXT, household_id TEXT, site_id INTEGER,
+sqlite.exec(`CREATE TABLE form_responses (id TEXT PRIMARY KEY, task_id TEXT, form_code TEXT, household_id TEXT, site_id INTEGER,
  subject_type TEXT, subject_id TEXT, sync_status TEXT, server_response_status TEXT, submitted_at TEXT, created_at TEXT, answers_json TEXT);
  CREATE TABLE pregnancies (pregnancy_id TEXT, woman_id TEXT);`);
 const household = { household_id: "2-11-0001-01", site_id: 2, address: "Current household address" };
@@ -140,6 +140,58 @@ seed([phoneWq]);
 db.runSync("INSERT INTO pregnancies (pregnancy_id, woman_id) VALUES (?,?)", [pregnancyId, womanId]);
 assert.equal(getBwqWomanMobile({ ...task, woman_id: null }), "9876543210, 9123456789");
 assert.equal(getBwqWomanMobile({ ...task, woman_id: otherId }), "");
+const canonical = `pregnancy:${womanId}:detection-1`;
+const month1 = { ...task, pregnancy_id: canonical, subject_id: canonical, protocol_visit_label: "PFF-M1",
+  pff_last_visit_date: "2026-12-09" };
+const month2 = { ...month1, id: "pff-2", protocol_visit_label: "PFF-M2" };
+const enrolled = { ...pef, sync_status: "pending", answers_json: { ...pef.answers_json,
+  pef_enrollment_date: "2026-11-30", pef_husband_name: "Recorded spouse" } };
+const pff1 = { ...priorPff, subject_id: canonical, sync_status: "pending" };
+const pff2 = { ...pff1, id: "same-visit", submitted_at: "2026-12-10T10:00:00Z",
+  answers_json: { ...pff1.answers_json, pff_visit_date: "2026-12-10" } };
+const pff3 = { ...pff2, id: "later-visit" };
+seed([enrolled, pff1, pff2, pff3]);
+for (const [index, response] of [pff1, pff2, pff3].entries()) {
+  const id = `pff-${index+1}`;
+  db.runSync("INSERT INTO follow_up_tasks (id, household_id, subject_type, subject_id, task_type, protocol_visit_label) VALUES (?,?,?,?,?,?)",
+    [id, household.household_id, "pregnancy", canonical, "PFF", `PFF-M${index+1}`]);
+  db.runSync("UPDATE form_responses SET task_id=? WHERE id=?", [id, response.id]);
+}
+const firstVisit = buildPffPrefill(member, household, month1, today);
+assert.equal(firstVisit.prefill.pff_last_contact_date, "2026-11-30", "M1 uses actual PEF enrollment, never a later PFF");
+assert.ok(firstVisit.readOnlyFields.includes("pff_last_contact_date"));
+assert.equal(firstVisit.prefill.pff_husband_name, "Recorded spouse");
+assert.equal(buildPffPrefill(member, household, month2, today).prefill.pff_last_contact_date, "2026-12-05");
+db.runSync("UPDATE form_responses SET sync_status='synced'");
+db.runSync("INSERT OR REPLACE INTO sync_meta (key,value) VALUES (?,?)", ["pef_ultrasound_context", JSON.stringify([
+  { pregnancy_id: canonical, woman_id: otherId, household_id: household.household_id, form_response_id: "other",
+    pef_husband_name: "Wrong person", pef_enrollment_date: "2026-11-22" },
+  { pregnancy_id: canonical, pef_pregnancy_id: pregnancyId, woman_id: womanId, household_id: household.household_id,
+    form_response_id: pef.id, pef_enrollment_date: "2026-11-29", pef_husband_name: "Corrected spouse" },
+])]);
+const synced = buildPffPrefill(member, household, { ...month1, source_form_response_id: null }, today);
+assert.equal(synced.prefill.pff_last_contact_date, "2026-11-29");
+assert.equal(synced.prefill.pff_husband_name, "Corrected spouse");
+const subsequent = buildPffPrefill(member, household, { ...month2, source_form_response_id: pff1.id }, today);
+assert.equal(subsequent.prefill.pff_last_contact_date, "2026-12-05");
+assert.equal(subsequent.prefill.pff_husband_name, "Corrected spouse");
+const syncedRows = JSON.parse(db.getFirstSync("SELECT value FROM sync_meta WHERE key = ?", ["pef_ultrasound_context"]).value);
+syncedRows[1].pff_visits = [
+  { id: pff1.id, task_id: "pff-1", protocol_visit_label: "PFF-M1", pff_visit_date: "2026-12-04" },
+  { id: pff2.id, task_id: "pff-2", protocol_visit_label: "PFF-M2", pff_visit_date: "2026-12-10" },
+];
+db.runSync("INSERT OR REPLACE INTO sync_meta (key,value) VALUES (?,?)", ["pef_ultrasound_context", JSON.stringify(syncedRows)]);
+assert.equal(buildPffPrefill(member, household, month2, today).prefill.pff_last_contact_date, "2026-12-04",
+  "The corrected server visit precedes a synced local copy, excluding the currently edited and later visits");
+db.runSync("UPDATE form_responses SET sync_status='pending' WHERE id=?", [pff1.id]);
+assert.equal(buildPffPrefill(member, household, month2, today).prefill.pff_last_contact_date, "2026-12-05",
+  "An unsent local edit remains authoritative");
+seed([]);
+const reassigned = buildPffPrefill(member, household, month2, today);
+assert.equal(reassigned.prefill.pff_last_contact_date, "2026-12-04");
+assert.equal(reassigned.prefill.pff_husband_name, "Corrected spouse");
+assert.equal(buildPffPrefill(member, household, month1, today).prefill.pff_last_contact_date, "2026-11-29");
 sqlite.close();
+console.log("PFF first and subsequent visit dates passed for canonical vs display IDs, pending, corrected and reassigned records.");
 console.log("PSF and PFF display-only BWQ mobile lookup passed for pending, synced, legacy and conflicting records.");
 console.log("PFF husband prefill: exact source, retained snapshot, verified prior records, isolation and draft preservation passed.");

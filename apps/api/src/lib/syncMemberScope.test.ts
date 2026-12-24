@@ -5,7 +5,7 @@ import { SQL } from "drizzle-orm";
 import { PgDialect } from "drizzle-orm/pg-core";
 import express from "express";
 import { db, schema } from "../db";
-import syncRouter from "../routes/sync";
+import syncRouter, { sendSyncPage } from "../routes/sync";
 
 test("member batch pull intersects requested households with field-worker assignments", async () => {
   const originalSelect = db.select;
@@ -67,7 +67,8 @@ test("household_page returns complete rosters without paging members or repeatin
   const households = ["a", "b"].map(household_id => ({ household_id, site_id: 2, locality_code: "11" }));
   const original = { select: db.select, update: db.update, execute: db.execute };
   t.after(() => { Object.assign(db, original); });
-  (db as any).update = () => ({ set: () => ({ where: async () => [] }) });
+  let repairs = 0;
+  (db as any).update = () => ({ set: () => ({ where: async () => { repairs++; return []; } }) });
   (db as any).execute = async () => ({ rows: [] });
   const memberQueries: unknown[][] = [];
   (db as any).select = (fields: any) => ({ from: (table: unknown) => {
@@ -110,6 +111,7 @@ test("household_page returns complete rosters without paging members or repeatin
   const last = await pull("household_page", first.next_page_token);
   assert.deepEqual(last.household_members.map((m: any) => m.household_id), ["b", "b"]);
   assert.deepEqual(last.form_versions, []);
+  assert.equal(repairs, 2, "run both full-scope repairs on the initial page only");
   assert.equal(last.next_page_token, undefined);
   households.length = 0;
   assert.deepEqual((await pull("household_page", first.next_page_token)).household_members, []);
@@ -118,4 +120,27 @@ test("household_page returns complete rosters without paging members or repeatin
   assert.deepEqual(legacy.household_members, []);
   assert.deepEqual(legacy.form_versions, first.form_versions);
   assert.deepEqual(memberQueries, [["a"], ["b"]]);
+});
+
+test("Sync compresses large JSON pages only when negotiated and preserves every field", async t => {
+  const data = { tasks: Array.from({ length: 500 }, (_, id) => ({
+    id, household_id: "2-11-" + id, task_type: "HHQ", status: "planned", subject_type: "household",
+  })) };
+  const app = express();
+  app.get("/", (req, res) => sendSyncPage(req, res, data));
+  const server = createServer(app);
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => { server.close(); });
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const url = `http://127.0.0.1:${address.port}/`;
+  const sizes: number[] = [];
+  for (const encoding of ["identity", "gzip", "gzip;q=0"]) {
+    const response = await fetch(url, { headers: { "Accept-Encoding": encoding } });
+    assert.equal(response.headers.get("content-encoding"), encoding === "gzip" ? "gzip" : null);
+    assert.deepEqual(await response.json(), { data, meta: {} });
+    sizes.push(Number(response.headers.get("content-length")));
+  }
+  assert.ok(sizes[1] > 0 && sizes[1] < sizes[0]);
+  t.diagnostic(`Synthetic 500-task page: ${sizes[0]} bytes raw, ${sizes[1]} bytes gzip`);
 });

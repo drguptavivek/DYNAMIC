@@ -4,6 +4,7 @@
  */
 
 import { getFormResponseById, getLocalPregnancyWomanId, listFormResponses } from "../modules/tasks/taskRepository.js";
+import { getDb } from "../modules/tasks/taskSchema.js";
 import { getHouseholdMemberSync } from "./householdSync.js";
 import { buildUfIdentityPrefill, findUfSourceResponse, resolveBwqWomanMobile, resolvePregnancyHusbandName, resolveWomanHusbandName } from "./ufPrefillHelpers.js";
 import { getSavedHouseholdGps } from "../modules/households/householdGpsRepository.js";
@@ -211,38 +212,86 @@ export function buildPefPrefill(member, household, task = null) {
  */
 export function buildPffPrefill(member, household, task = null, today = new Date()) {
   const pregnancyId = task?.pregnancy_id || task?.subject_id || "";
-  const taskSnapshot = parsePffTaskSnapshot(task);
-  const womanId = member?.individual_id || task?.woman_id || task?.household_member_id
-    || taskSnapshot.pef_woman_hh_member_id || "";
-  const sourceResponses = womanId ? listFormResponses({ subject_id: womanId }) : [];
-  const pregnancyResponses = pregnancyId ? listFormResponses({ subject_id: pregnancyId }) : [];
-  const responses = [...pregnancyResponses, ...sourceResponses];
-
-  const sourcePrefill = buildPffLinkedSourcePrefill(responses, task);
-  const pefAnswers = sourcePrefill.pefAnswers;
-  const husbandHouseholdId = task?.household_id || household?.household_id;
+  const householdId = task?.household_id || household?.household_id;
   const pregnancyWomanId = pregnancyId ? getLocalPregnancyWomanId(pregnancyId) : "";
-  const husbandWomanId = task?.woman_id || task?.household_member_id || pregnancyWomanId ||
-    (member?.individual_id?.startsWith(`${husbandHouseholdId}-`) &&
-      (!member.household_id || member.household_id === husbandHouseholdId) ? member.individual_id : "");
-  const husbandContext = { ...task, household_id: husbandHouseholdId,
-    site_id: task?.site_id ?? household?.site_id, pregnancy_id: pregnancyId, woman_id: husbandWomanId };
-  if ([task?.woman_id, task?.household_member_id, pregnancyWomanId].some(id => id && id !== husbandWomanId)) {
-    husbandContext.woman_id = "";
+  const womanId = task?.woman_id || task?.household_member_id || pregnancyWomanId ||
+    (member?.individual_id?.startsWith(`${householdId}-`) &&
+      (!member.household_id || member.household_id === householdId) ? member.individual_id : "");
+  const context = { ...task, household_id: householdId,
+    site_id: task?.site_id ?? household?.site_id, pregnancy_id: pregnancyId, woman_id: womanId };
+  if (!pregnancyId || (task?.subject_type === "pregnancy" && task.subject_id && task.subject_id !== pregnancyId) ||
+      [task?.woman_id, task?.household_member_id, pregnancyWomanId].some(id => id && id !== womanId)) {
+    context.woman_id = "";
   }
-  const husbandResponses = husbandContext.household_id
-    ? listFormResponses({ household_id: husbandContext.household_id }) : [];
-  const linkedSourceId = task?.source_form_response_id || task?.sourceFormResponseId || task?.source_response_id;
-  const linkedSource = linkedSourceId ? getFormResponseById(linkedSourceId) : null;
-  if (linkedSource) husbandResponses.unshift(linkedSource);
-  const husbandSource = linkedSourceId && !linkedSource ? null : findUfSourceResponse(husbandResponses.filter(response =>
-    String(response.form_code || "").toUpperCase() === "PEF"), husbandContext);
-  const husband = resolvePregnancyHusbandName(husbandResponses, husbandContext, husbandSource, taskSnapshot);
+  const responses = context.household_id
+    ? listFormResponses({ household_id: context.household_id }).filter(row => row.household_id === householdId) : [];
+  const db = getDb();
+  const stored = db.getFirstSync("SELECT value FROM sync_meta WHERE key = ?", ["pef_ultrasound_context"]);
+  let enrollment;
+  try {
+    enrollment = context.woman_id && JSON.parse(stored?.value || "[]").find(row => row.pregnancy_id === pregnancyId &&
+      row.household_id === householdId && row.woman_id === context.woman_id);
+  } catch { /* Offline records and scoped task snapshot remain available. */ }
 
-  const wqResponse = responses.find((response) => {
-    const code = String(response.form_code || "").toUpperCase();
-    return code === "WQ" || code === "BWQ";
-  });
+  // The scheduler's pregnancy:woman:response key differs from the PEF's woman-rank display ID.
+  // Only an exact enrollment link can establish that alias for a given pregnancy.
+  const sourceId = task?.source_form_response_id || task?.sourceFormResponseId || task?.source_response_id;
+  const linked = sourceId ? responses.find(row => row.id === sourceId) || getFormResponseById(sourceId) : null;
+  const fromFollowup = linked?.form_code === "PFF" && linked.subject_id === pregnancyId &&
+    linked.household_id === householdId && linked.subject_type === "pregnancy";
+  const linkedSourceId = enrollment?.form_response_id || (fromFollowup ? null : sourceId);
+  const linkedSource = linkedSourceId === sourceId ? linked : responses.find(row => row.id === linkedSourceId);
+  if (linkedSource && !responses.includes(linkedSource)) responses.unshift(linkedSource);
+  context.source_form_response_id = linkedSourceId;
+  context.sourceFormResponseId = context.source_response_id = null;
+  const snapshot = parsePffTaskSnapshot(task) || {};
+  const displayId = enrollment?.pef_pregnancy_id || parsePffSourceAnswers(linkedSource).pef_pregnancy_id ||
+    snapshot.pef_pregnancy_id;
+  if (pregnancyId.startsWith(`pregnancy:${context.woman_id}:`) &&
+      displayId?.startsWith?.(`${context.woman_id}-`) && /^[1-9]$/.test(displayId.slice(context.woman_id.length + 1))) {
+    context.pefDisplayId = displayId;
+  }
+  const pefSource = linkedSourceId && !linkedSource ? null : findUfSourceResponse(responses.filter(response =>
+    String(response.form_code || "").toUpperCase() === "PEF"), context);
+  const validSnapshot = context.woman_id && (!linkedSource || pefSource) && snapshot.pef_woman_hh_member_id === context.woman_id &&
+    (snapshot.pef_pregnancy_id === pregnancyId || (context.pefDisplayId && snapshot.pef_pregnancy_id === context.pefDisplayId)) &&
+    (!snapshot.household_id || snapshot.household_id === householdId) &&
+    (snapshot.site_id == null || context.site_id == null || String(snapshot.site_id) === String(context.site_id));
+  const retained = validSnapshot ? snapshot : {};
+  const effective = { ...retained, ...parsePffSourceAnswers(pefSource) };
+  if (enrollment) {
+    effective.pef_pregnancy_id = enrollment.pef_pregnancy_id || pregnancyId;
+    effective.pef_woman_hh_member_id = enrollment.woman_id;
+    if (enrollment.pef_enrollment_date) effective.pef_enrollment_date = enrollment.pef_enrollment_date;
+    if (enrollment.pef_husband_name != null) effective.pef_husband_name = enrollment.pef_husband_name;
+  }
+  const verifiedSource = pefSource && { ...pefSource, answers_json: effective };
+  const husband = resolvePregnancyHusbandName(responses, context, verifiedSource,
+    enrollment ? effective : retained);
+  const visits = new Map();
+  for (const row of responses) {
+    if (!context.woman_id || row.form_code !== "PFF" || row.subject_id !== pregnancyId) continue;
+    const visit = !row.task_key && row.task_id
+      ? db.getFirstSync("SELECT * FROM follow_up_tasks WHERE id = ?", [row.task_id]) : null;
+    visits.set(row.id, { ...row, protocol_visit_label: visit?.protocol_visit_label || row.protocol_visit_label });
+  }
+  // The server includes effective corrections and visits submitted by another worker.
+  // Never displace a newer unsent local correction for the same response.
+  if (Array.isArray(enrollment?.pff_visits)) {
+    for (const visit of enrollment.pff_visits) {
+      if (!visit?.id || visits.get(visit.id)?.sync_status === "pending") continue;
+      visits.set(visit.id, { ...visits.get(visit.id), id: visit.id, task_id: visit.task_id,
+        protocol_visit_label: visit.protocol_visit_label, form_code: "PFF", household_id: householdId,
+        subject_type: "pregnancy", subject_id: pregnancyId, sync_status: "synced", server_response_status: "primary",
+        answers_json: { pff_visit_date: visit.pff_visit_date } });
+    }
+  }
+  const sourcePrefill = buildPffLinkedSourcePrefill([...visits.values()], { ...context, pff_pef_snapshot_json: effective,
+    pff_last_visit_date: context.woman_id && !visits.size && !Array.isArray(enrollment?.pff_visits)
+      ? task?.pff_last_visit_date : null });
+  const pefAnswers = sourcePrefill.pefAnswers;
+  const wqResponse = context.woman_id && responses.find(response => response.subject_id === context.woman_id &&
+    ["WQ", "BWQ"].includes(String(response.form_code || "").toUpperCase()));
   const wqAnswers = parsePffSourceAnswers(wqResponse);
   const height = wqAnswers.wq_height_measured_site_cm
     || pefAnswers.pef_height_cm

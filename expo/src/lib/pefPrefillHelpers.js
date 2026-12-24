@@ -245,6 +245,13 @@ export function derivePefSiteId(taskContext, prefillData, user) {
   return null;
 }
 
+export function applyPffBloodPressureSiteAccess(model, { taskContext, prefillData, user } = {}) {
+  const pressure = model.getQuestionByName("pff_blood_pressure_measured_site");
+  if (pressure && derivePefSiteId(taskContext, prefillData, user) !== BAREILLY_SITE_ID) {
+    pressure.visibleIf = "false";
+  }
+}
+
 export function applyPefOnSpotUptSiteVisibility(
   model,
   { taskContext, prefillData, user } = {},

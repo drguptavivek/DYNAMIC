@@ -152,6 +152,35 @@ try {
   assert.equal(backup.drafts, 1);
   assert.ok(timeline.indexOf("forms:PEF-draft-parent") < timeline.indexOf("drafts:uuf-draft"));
   console.log("Contextual taskless UUF waits for accepted PEF before image upload/draft backup; failed parent pushes preserve pending work for retry.");
+
+  const report = { ...parent, id: "PEF-many" };
+  for (let i = 1; i <= 5; i++) {
+    images.push({ ...images[0], attachment_id: `page-${i}`, image_sequence: i,
+      form_response_id: report.id, question_name: "pef_ultrasound_reports", sync_status: "pending" });
+  }
+  let active = 0;
+  let peak = 0;
+  const attempts = [];
+  const send = context.uploadAttachment;
+  context.uploadAttachment = async parameters => {
+    const id = parameters.attachment.attachment_id;
+    attempts.push(id);
+    peak = Math.max(peak, ++active);
+    try {
+      if (id === "page-2" && attempts.length === 2) throw new Error("interrupted");
+      return await send(parameters);
+    } finally { active--; }
+  };
+  const uploadReports = () => context.pushAttachmentsForResponses({ token: "fixture", deviceId: "device-1", formResponses: [report] });
+  const partial = await uploadReports();
+  assert.equal(peak, 2);
+  assert.equal(active, 0);
+  assert.equal(partial.uploaded, 4);
+  assert.match(partial.failedResponses.get(report.id), /interrupted/);
+  assert.equal((await uploadReports()).uploaded, 1);
+  assert.deepEqual(attempts, ["page-1", "page-2", "page-3", "page-4", "page-5", "page-2"]);
+  assert.deepEqual(await readFile(localFile), imageBytes);
+  console.log("Five report pages had at most two concurrent uploads and only the failed page retried.");
 } finally {
   await rm(root, { recursive: true, force: true });
 }

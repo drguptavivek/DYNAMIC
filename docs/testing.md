@@ -1,5 +1,9 @@
 Pregnant Women registry: run `node --import tsx --test apps/api/src/routes/pregnant-women.test.ts`. Require completed PEF enrollment alongside active pregnancy status in both list and search/count queries. Pending PEFs must not contribute to pagination totals; preserve assigned-area predicates and PII redaction. Check the portal count identifies completed PEFs and each listed row shows Completed.
 
+## Field release 0.2.50
+
+Run Expo checks `validateUpdatedPffForm`, `validateWqPregnancyDefaults`, `validatePffHusbandPrefill` and `validateAttachmentPushRuntime`. Verify Q37 in Bareilly and its absence elsewhere, BWQ navigation and preview at ages 44 and 45, and first and subsequent visits offline, after reassignment and after a corrected date. Confirm that failed images retry independently and no response is pushed before its attachments finish. Run API tests `syncMemberScope.test.ts`, `areaScope.test.ts` and `pffUltrasoundContext.test.ts`. Compare compressed and uncompressed response contents. Measure end-to-end time separately on field networks.
+
 ## BWQ contact display
 
 Open PSF and PFF for two women in one household with distinct BWQ numbers. Check the contact when choosing a telephone visit, reopening a draft and switching languages. Repeat offline and after Sync. A missing or ambiguous BWQ must never substitute a household or partner number. Check that the display adds no answer, validation or call permission.
