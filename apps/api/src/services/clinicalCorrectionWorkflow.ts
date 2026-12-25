@@ -1,4 +1,5 @@
 import { permitsPsfAge } from "./psfAgeEligibility";
+import { appliedCorrectionPregnancyId } from "./clinicalCorrectionLineage";
 import { generatePregnancySurveillanceTaskDescriptors, promoteFormSubmission } from "@dynamic/event-core";
 import { buildDetectedPregnancyId } from "@dynamic/shared-domain";
 import { planHrfCorrectionWorkflow } from "./hrfCorrectionWorkflow";
@@ -8,6 +9,7 @@ import type { TaskDescriptor } from "@dynamic/shared-workflow";
 
 type Row = Record<string, any>;
 export type ClinicalWorkflowInput = {
+  events?: Row[];
   source: Row; before: Row; after: Row; pregnancy?: Row; woman?: Row; household: Row; member: Row;
   members?: Row[]; women?: Row[]; householdPregnancies?: Row[]; children?: Row[]; outcomes?: Row[]; tasks: Row[]; responses: Row[]; drafts: Row[]; effectiveResponses?: Row[]; pregnancies?: Row[]; today?: string;
 };
@@ -65,6 +67,8 @@ export function planClinicalCorrectionWorkflow(input: ClinicalWorkflowInput): Cl
   function ownPregnancyResponses() {
     const taskIds = new Set(input.tasks.filter(task => pregnancy && taskForPregnancy(task, pregnancy.pregnancy_id)).map(task => task.task_id));
     return ownResponses.filter(response => {
+      const binding = appliedCorrectionPregnancyId(response, input.events || []);
+      if (binding !== undefined) return binding === pregnancy?.pregnancy_id;
       const recordedPregnancy = response.answers_json?.[`${String(response.form_code).toLowerCase()}_pregnancy_id`];
       if (recordedPregnancy) return recordedPregnancy === pregnancy?.pregnancy_id;
       if (response.subject_id === pregnancy?.pregnancy_id || taskIds.has(response.task_id)) return true;

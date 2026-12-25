@@ -10,7 +10,7 @@ import { readDashboardAttachmentImage } from "../lib/dashboardAttachmentImage";
 import { planClinicalCorrectionWorkflow } from "./clinicalCorrectionWorkflow";
 import { writeTasksFromDescriptors } from "./taskWriter";
 import { buildPregnancySurveillanceRecord } from "./pregnancySurveillancePromotion";
-import { belongsToCorrectionMember, correctionPregnancy } from "./clinicalCorrectionLineage";
+import { pffVisitNumber, belongsToCorrectionMember, correctionPregnancy } from "./clinicalCorrectionLineage";
 import { draftWithdrawalsSchema, planCorrectionDraftWithdrawals, archiveCorrectionDrafts } from "./correctionDraftWithdrawal";
 
 export class ClinicalFormCorrectionError extends Error {
@@ -59,9 +59,9 @@ async function loadContext(memberId: string, actorId: string) {
   const outcomes = pregnancies.length ? await database.select().from(schema.pregnancyOutcomes).where(inArray(schema.pregnancyOutcomes.pregnancy_id, pregnancies.map(row => row.pregnancy_id))).for("update") : [];
   const tasks = await database.select().from(schema.followUpTasks).where(eq(schema.followUpTasks.household_id, household.household_id)).for("update");
   const responses = await database.select().from(schema.formResponses).where(eq(schema.formResponses.household_id, household.household_id)).for("share");
-  const forms = responses.filter(response => belongsToCorrectionMember(response, { household, personIds, pregnancies, children: ownChildren, tasks }));
+  const events = responses.length ? await database.select().from(schema.domainEvents).where(and(eq(schema.domainEvents.household_id, household.household_id), inArray(schema.domainEvents.form_response_id, responses.map(form => form.form_response_id)))) : [];
+  const forms = responses.filter(response => belongsToCorrectionMember(response, { household, personIds, pregnancies, children: ownChildren, tasks, events }));
   const drafts = await database.select().from(schema.questionnaireDrafts).where(eq(schema.questionnaireDrafts.household_id, household.household_id)).for("update");
-  const events = forms.length ? await database.select().from(schema.domainEvents).where(and(eq(schema.domainEvents.household_id, household.household_id), inArray(schema.domainEvents.form_response_id, forms.map(form => form.form_response_id)))) : [];
   const corrections = await database.select().from(schema.adminCorrectionEvents).where(or(
     and(eq(schema.adminCorrectionEvents.subject_type, "member"), eq(schema.adminCorrectionEvents.subject_id, memberId)),
     forms.length ? and(eq(schema.adminCorrectionEvents.subject_type, "form_response"), inArray(schema.adminCorrectionEvents.subject_id, forms.map(form => form.form_response_id))) : undefined,
@@ -75,7 +75,18 @@ function sourceForm(context: Context, responseId: string) {
   return source;
 }
 export async function listMemberFilledForms(memberId: string, actorId: string) {
-  return withMemberForms(memberId, actorId, async context => context.forms.sort((a, b) => (b.created_offline_at ?? b.created_at ?? new Date(0)).getTime() - (a.created_offline_at ?? a.created_at ?? new Date(0)).getTime() || a.form_response_id.localeCompare(b.form_response_id)).map(source => ({ form_response_id: source.form_response_id, form_code: source.form_code, form_version: source.form_version, submitted_at: source.created_offline_at ?? source.synced_at ?? source.created_at })));
+  return withMemberForms(memberId, actorId, async context => context.forms
+    .sort((a, b) => (b.created_offline_at ?? b.created_at ?? new Date(0)).getTime() -
+      (a.created_offline_at ?? a.created_at ?? new Date(0)).getTime() || a.form_response_id.localeCompare(b.form_response_id))
+    .map(source => ({
+      form_response_id: source.form_response_id, form_code: source.form_code, form_version: source.form_version,
+      submitted_at: source.created_offline_at ?? source.synced_at ?? source.created_at,
+      ...(source.form_code === "PFF" ? {
+        visit_number: pffVisitNumber(source, context.tasks),
+        pregnancy_id: correctionPregnancy(source, (source.answers_json ?? {}) as Row, context.pregnancies,
+          context.children, context.tasks, context.events)?.pregnancy_id ?? null,
+      } : {}),
+    })));
 }
 export async function getClinicalFormCorrectionContext(memberId: string, responseId: string, actorId: string) {
   return withMemberForms(memberId, actorId, async context => {

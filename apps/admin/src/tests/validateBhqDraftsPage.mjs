@@ -11,11 +11,16 @@ globalThis.bhqDraftPageHarness={
  useEffect(callback,deps){const i=cursor++;if(!slots[i]||!same(slots[i].deps,deps)){slots[i]?.cleanup?.();const slot=slots[i]={deps};effects.push(()=>{slot.cleanup=callback();});}},
  useAuth:()=>({user}),api:{get:path=>new Promise((resolve,reject)=>requests.push({path,resolve,reject}))}
 };
-const bundle=await build({entryPoints:['apps/admin/src/pages/BhqDraftsPage.tsx'],bundle:true,write:false,platform:'node',format:'cjs',jsx:'automatic',plugins:[{name:'bhq-draft-fixtures',setup(b){
+globalThis.bhqDraftPageHarness.api.getPage=globalThis.bhqDraftPageHarness.api.get;
+async function loadPage(page) {
+const bundle=await build({entryPoints:[`apps/admin/src/pages/${page}.tsx`],bundle:true,write:false,platform:'node',format:'cjs',jsx:'automatic',plugins:[{name:'bhq-draft-fixtures',setup(b){
  b.onResolve({filter:/^(react|react\/jsx-runtime|react-router-dom)$|\/lib\/(api|auth-context)$|BhqFormCorrection$|\.css$/},a=>({path:a.path,namespace:'mock'}));
  b.onLoad({filter:/.*/,namespace:'mock'},a=>({contents:a.path==='react'?'export const {useState,useEffect}=globalThis.bhqDraftPageHarness;':a.path==='react/jsx-runtime'?'export const jsx=(type,props,key)=>({type,props,key});export const jsxs=jsx;export const Fragment="fragment";':a.path==='react-router-dom'?'export const Navigate="navigate";':a.path.endsWith('/api')?'export const api=globalThis.bhqDraftPageHarness.api;':a.path.endsWith('/auth-context')?'export const useAuth=globalThis.bhqDraftPageHarness.useAuth;':a.path.endsWith('BhqFormCorrection')?'export default "draft-editor";':'export default new Proxy({}, {get:(_,key)=>key});'}));
 }}]});
 const compiled={exports:{}};new Function('module','exports',bundle.outputFiles[0].text)(compiled,compiled.exports);
+return compiled;
+}
+let compiled=await loadPage('BhqDraftsPage');
 function resolve(n){if(Array.isArray(n))return n.map(resolve);if(!n||typeof n!=='object')return n;if(typeof n.type==='function')return resolve(n.type(n.props));return{...n,props:{...n.props,children:resolve(n.props?.children)}};}
 function render(){for(let i=0;i<20&&dirty;i++){dirty=false;cursor=0;tree=resolve(compiled.exports.default());effects.splice(0).forEach(cb=>cb());}}
 const nodes=n=>Array.isArray(n)?n.flatMap(nodes):!n||typeof n!=='object'?[]:[n,...nodes(n.props?.children)];
@@ -45,4 +50,44 @@ try {
  assert.match(readFileSync('apps/admin/src/App.tsx','utf8'),/path="\/form-drafts" element={<BhqDraftsPage/);assert.match(readFileSync('apps/admin/src/components/Layout.tsx','utf8'),/canManageFormLanguage \? \[\{ path: "\/form-drafts"/);
  assert.match(readFileSync('apps/admin/src/App.tsx','utf8'),/path="\/bhq-drafts" element={<Navigate to="\/form-drafts" replace/);
  console.log('All form drafts UI: three-role access, server filters, site cascade, pagination, stale replies, empty/error states and editor save/refresh passed.');
+ compiled=await loadPage('FilledFormsPage');
+ reset('field_worker'); const count=requests.length; render();
+ assert.equal(tree.type,'navigate'); assert.equal(requests.length,count);
+ const codes=['HHQ','WQ','HRF','PEF','PFF','UF','PSF','POF','BAF','SBF','NFF','CDF'];
+ const rows=codes.map(form_code=>({form_code,form_response_id:form_code+'-1',household_id:row.household_id,
+   household_member_id:row.subject_id,member_name:'Woman One',submitted_at:row.updated_at,
+   enrollment_date:form_code==='PEF'?'2026-11-04':null}));
+ const respond=async data=>{last().resolve({data,meta:{total:data.length,page:1,per_page:20}}); await flush();};
+ for (const role of ['central_admin','site_data_manager','site_research_scientist']) {
+   reset(role); render(); assert.ok(last().path.startsWith('/corrections/filled-forms?')); await respond(rows);
+   assert.match(text(tree),/2026-11-04/);
+ }
+ for (const submission of rows) {
+   const code=submission.form_code;
+   button('Edit '+({HHQ:'BHQ',WQ:'BWQ'}[code]||code)).props.onClick(); render();
+   const edit=nodes(tree).find(n=>n.type==='draft-editor').props;
+   assert.equal(edit.member.household_member_id,row.subject_id);
+   assert.equal(edit.responseId,code==='HHQ'?undefined:submission.form_response_id);
+   assert.equal(edit.expectedBhqResponseId,code==='HHQ'?submission.form_response_id:undefined);
+   edit.onClose(); render();
+ }
+ change('Filled form type','PEF'); change('Search filled forms',' Woman One ');
+ assert.equal(query().get('form_code'),'PEF'); assert.equal(query().get('search'),'Woman One');
+ for (const count of [0,1,2]) {
+   if(count) {button('Refresh').props.onClick();render();}
+   const pef=rows.find(r=>r.form_code==='PEF');
+   const pffs=Array.from({length:count},(_,i)=>({form_response_id:'visit-'+(i+1),visit_number:i+1,submitted_at:pef.submitted_at}));
+   await respond([{...pef,pffs}]);
+   assert.equal(nodes(tree).filter(n=>n.type==='button'&&text(n).startsWith('Edit PFF')).length,count);
+   for(const visit of pffs){
+     button('Edit PFF '+visit.visit_number).props.onClick();render();
+     const edit=nodes(tree).find(n=>n.type==='draft-editor').props;
+     assert.equal(edit.responseId,visit.form_response_id);assert.equal(edit.formCode,'PFF');
+     edit.onClose();render();
+   }
+ }
+ button('Refresh').props.onClick();render();
+ await respond([{...rows[3],household_member_id:null}]); assert.match(text(tree),/Member link requires review/);
+ assert.doesNotMatch(text(tree),/Edit PEF/);
+ console.log('Filled forms UI: scope, all 12 editor links, enrollment date, filters and missing links passed.');
 } finally {slots.forEach(s=>s?.cleanup?.());delete globalThis.bhqDraftPageHarness;}

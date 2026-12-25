@@ -1,4 +1,5 @@
-﻿import assert from "node:assert/strict";
+﻿import { listFilledForms } from "./filledForms";
+import assert from "node:assert/strict";
 import test from "node:test";
 import { randomUUID } from "node:crypto";
 import { Pool } from "pg";
@@ -58,6 +59,15 @@ test("submitted clinical corrections are scoped, source-specific, audited and at
       ["pff", "PFF", pregnancy, { pff_current_address: "Original", pff_pregnancy_status: 1 }],
       ["other-bwq", "WQ", other, { wq_husband_partner_mobile_holder_name: "Other member" }],
     ] as const) await database.insert(schema.formResponses).values({ form_response_id: id, response_id: id, household_id: hh, site_id: 2, locality_code: "39", form_code: code, form_version: "fixture", subject_type: code === "WQ" ? "woman" : "pregnancy", subject_id: subject, answers_json: answers, created_offline_at: new Date("2026-11-01T08:00Z"), submitted_by_user_id: "worker" });
+    const listed = await call(() => listFilledForms("central", { form_code: "PEF", search: member }));
+    assert.equal(listed.meta.total, 1);
+    assert.equal(listed.data[0].household_member_id, member);
+    assert.equal(listed.data[0].form_response_id, "pef");
+    assert.ok(!("answers_json" in listed.data[0]));
+    assert.ok("pffs" in listed.data[0]);
+    assert.deepEqual(listed.data[0].pffs.map(v => v.form_response_id), ["pff"]);
+    assert.equal((await call(() => listFilledForms("scientist", { per_page: "2" }))).data.length, 2);
+    await assert.rejects(call(() => listFilledForms("worker", {})), /cannot correct/);
     const originals = await database.select().from(schema.formResponses), allocations = await database.select().from(schema.fieldWorkerHouseholdAssignments);
     const context = (id: string, actor = "manager") => call(() => getClinicalFormCorrectionContext(member, id, actor));
     const preview = (id: string, answers: Record<string, any>, actor = "manager") => call(() => previewClinicalFormCorrection(member, id, actor, { form_response_id: id, answers, reason: "Verified correction" }));
@@ -92,6 +102,7 @@ test("submitted clinical corrections are scoped, source-specific, audited and at
     assert.equal((await context("pef")).answers.pef_current_address, "Corrected");
     assert.equal((await database.select().from(schema.adminCorrections)).length, 3);
     await database.update(schema.userAreaAssignments).set({ active_to: "2000-01-01" }).where(eq(schema.userAreaAssignments.assignment_id, "manager-area"));
+    assert.equal((await call(() => listFilledForms("manager", {}))).meta.total, 0);
     await assert.rejects(context("bwq"), /outside/);
     await assert.rejects(call(() => listMemberFilledForms(member, "manager")), /outside/);
     await assert.rejects(call(() => readClinicalCorrectionImage(member, "pef", "missing", "manager")), /outside/);
@@ -107,8 +118,16 @@ test("submitted clinical corrections are scoped, source-specific, audited and at
     await database.insert(schema.householdMembers).values({ household_member_id: third, household_id: hh, site_id: 2, locality_code: "39", member_number: 3, name: "Schedule member", sex: 2, reported_age_years: 25, marital_status: 1, member_status: "active", usual_resident: true });
     await database.insert(schema.eligibleWomen).values({ woman_id: third, household_member_id: third, household_id: hh, site_id: 2, locality_code: "39", wq_status: "completed", tracking_status: "enrolled" });
     await database.insert(schema.pregnancies).values({ pregnancy_id: scheduleId, woman_id: third, household_member_id: third, household_id: hh, site_id: 2, locality_code: "39", pregnancy_sequence: 1, pregnancy_status: "enrolled", enrollment_date: "2026-05-12" });
-    const pefAnswers = { pef_enrollment_date: "2026-05-12", pef_on_spot_upt_result: 1, pef_any_time_during_pregnancy_ultrasound: 2 };
+    const pefAnswers = { pef_pregnancy_id: third + "-1", pef_enrollment_date: "2026-05-12", pef_on_spot_upt_result: 1, pef_any_time_during_pregnancy_ultrasound: 2 };
     await database.insert(schema.formResponses).values({ form_response_id: sourceId, response_id: sourceId, household_id: hh, site_id: 2, locality_code: "39", form_code: "PEF", form_version: "fixture", subject_type: "pregnancy", subject_id: scheduleId, answers_json: pefAnswers, created_offline_at: new Date("2026-11-28T08:00Z"), submitted_by_user_id: "worker" });
+    await database.insert(schema.domainEvents).values({ event_id: "enrolled", event_type: "pregnancy_enrolled", site_id: 2,
+      locality_code: "39", household_id: hh, subject_type: "pregnancy", subject_id: scheduleId, form_response_id: sourceId,
+      event_datetime: new Date("2026-11-28T08:00Z"), apply_status: "applied" });
+    const findSchedule = () => call(() => listFilledForms("central", { form_code: "PEF", search: sourceId }));
+    assert.equal((await findSchedule()).data[0].household_member_id, third);
+    assert.equal((await findSchedule()).data[0].enrollment_date, "2026-05-12");
+    const unvisited = (await findSchedule()).data[0];
+    assert.ok("pffs" in unvisited && unvisited.pffs.length === 0);
     const descriptors = (enrollment_date: string) => generatePregnancyEnrollmentTaskDescriptors({ household_id: hh, pregnancy_id: scheduleId, woman_id: third, enrollment_date, usg_available: false, source_event_id: sourceId });
     await call(() => writeTasksFromDescriptors(descriptors("2026-05-12")));
     let scheduleReviews: {draft_id:string;review_token:string}[] = [];
@@ -146,6 +165,7 @@ test("submitted clinical corrections are scoped, source-specific, audited and at
     assert.deepEqual(replaced.filter(task => task.status === "planned").map(task => task.task_key).sort(), descriptors("2026-11-28").map(task => task.task_key).sort());
     assert.equal((await database.select().from(schema.pregnancies).where(eq(schema.pregnancies.pregnancy_id, scheduleId)))[0].enrollment_date, "2026-11-28");
     assert.deepEqual((await database.select().from(schema.formResponses).where(eq(schema.formResponses.form_response_id, sourceId)))[0].answers_json, pefAnswers);
+    assert.equal((await findSchedule()).data[0].enrollment_date, "2026-11-28");
     assert.equal((await call(() => getClinicalFormCorrectionContext(third, sourceId, "central"))).answers.pef_enrollment_date, "2026-11-28");
     await database.update(schema.pregnancies).set({ enrollment_date: "2026-05-12" }).where(eq(schema.pregnancies.pregnancy_id, scheduleId));
     await call(() => rebuildPregnancyProjection(scheduleId));

@@ -19,9 +19,9 @@ function parse(input:unknown) {
   if(!result.success || JSON.stringify(result.data.answers).length>500000) throw new BhqFormCorrectionError(400,"INVALID_DRAFT_CORRECTION","Provide the draft, corrected answers and a verification reason of 1-1000 characters");
   return result.data;
 }
-async function actorScope(actorId:string) {
+export async function correctionActorScope(actorId:string) {
   const [actor]=await getDb().select().from(schema.users).where(eq(schema.users.user_id,actorId)).for("share");
-  if(!actor?.active || !roles.includes(actor.role)) throw new BhqFormCorrectionError(403,"FORBIDDEN","Current user cannot correct questionnaire drafts");
+  if(!actor?.active || !roles.includes(actor.role)) throw new BhqFormCorrectionError(403,"FORBIDDEN","Current user cannot correct questionnaires");
   if(actor.role!=="central_admin" && actor.staff_id) {
     const [profile]=await getDb().select().from(schema.dataAccessProfiles).where(eq(schema.dataAccessProfiles.staff_id,actor.staff_id)).for("share");
     if(profile && (!profile.can_access_pii || !profile.can_access_raw_crfs)) throw new BhqFormCorrectionError(403,"FORBIDDEN","PII and raw questionnaire access are required");
@@ -30,10 +30,10 @@ async function actorScope(actorId:string) {
   const areas=assignments.filter(area=>area.role===actor.role && area.site_id===actor.site_id && (!area.active_from || area.active_from<=today()) && (!area.active_to || area.active_to>=today())).sort((a,b)=>a.assignment_id.localeCompare(b.assignment_id));
   return {actor,areas};
 }
-function areaCondition(scope:Awaited<ReturnType<typeof actorScope>>) {
+function areaCondition(scope:Awaited<ReturnType<typeof correctionActorScope>>) {
   return scope.actor.role==="central_admin" ? sql`true` : or(...scope.areas.map(area=>and(eq(schema.questionnaireDrafts.site_id,area.site_id),eq(schema.questionnaireDrafts.locality_code,area.locality_code)))) || sql`false`;
 }
-function assertDraftScope(draft:Draft,scope:Awaited<ReturnType<typeof actorScope>>) {
+function assertDraftScope(draft:Draft,scope:Awaited<ReturnType<typeof correctionActorScope>>) {
   if(scope.actor.role!=="central_admin" && !scope.areas.some(area=>area.site_id===draft.site_id && area.locality_code===draft.locality_code)) throw new BhqFormCorrectionError(403,"OUT_OF_SCOPE","Draft is outside the user's assigned site and villages");
 }
 export const bhqDraftLockKey=(contextKey:string)=>`bhq-draft|${contextKey}`;
@@ -44,9 +44,9 @@ export function mergeBhqDraftBackup(incoming:Record<string,any>,existing?:Draft)
 function mapDraftForCorrectionSync(draft:Draft) {
   return {form_code:draft.form_code,user_id:draft.user_id,draft_status:draft.draft_status,updated_at:draft.client_updated_at.toISOString(),json_payload:draft.json_payload,completion_state:draft.completion_state};
 }
-async function withDraft<T>(draftId:string,actorId:string,work:(draft:Draft,scope:Awaited<ReturnType<typeof actorScope>>,snapshot:unknown)=>Promise<T>) {
+async function withDraft<T>(draftId:string,actorId:string,work:(draft:Draft,scope:Awaited<ReturnType<typeof correctionActorScope>>,snapshot:unknown)=>Promise<T>) {
   return getDb().transaction(async tx=>runWithDb(tx as unknown as typeof db,async()=>{
-    const scope=await actorScope(actorId);
+    const scope=await correctionActorScope(actorId);
     const [known]=await tx.select().from(schema.questionnaireDrafts).where(eq(schema.questionnaireDrafts.draft_id,draftId));
     if(!known) throw new BhqFormCorrectionError(404,"DRAFT_NOT_FOUND","Draft not found");
     assertDraftScope(known,scope);
@@ -70,7 +70,7 @@ export async function listBhqDraftCorrections(actorId:string,query:Record<string
   const filters=z.object({site_id:z.coerce.number().int().positive().optional(),locality_code:z.string().max(100).optional(),user_id:z.string().max(200).optional(),search:z.string().max(200).optional(),form_code:z.string().max(20).optional(),page:z.coerce.number().int().positive().default(1),page_size:z.coerce.number().int().min(1).max(100).default(50)}).safeParse(query);
   if(!filters.success) throw new BhqFormCorrectionError(400,"INVALID_FILTER","Invalid draft filter");
   return getDb().transaction(async tx=>runWithDb(tx as unknown as typeof db,async()=>{
-    const scope=await actorScope(actorId),d=schema.questionnaireDrafts;
+    const scope=await correctionActorScope(actorId),d=schema.questionnaireDrafts;
     const rows=await tx.select({draft_id:d.draft_id,form_code:d.form_code,subject_type:d.subject_type,subject_id:d.subject_id,participant_name:sql<string>`coalesce(${d.json_payload}->>'wq_name_woman',${d.json_payload}->>'pef_woman_name',${d.json_payload}->>'pff_woman_name',${d.json_payload}->>'psf_woman_name',${d.json_payload}->>'pof_woman_name',${d.json_payload}->>'baf_woman_name',${d.json_payload}->>'nff_child_name',${d.json_payload}->>'cdf_child_name','')`,household_id:d.household_id,household_head_name:sql<string>`coalesce(${d.json_payload}->>'hhq_household_head_name',${schema.households.household_head_name},'')`,user_id:d.user_id,username:schema.users.username,display_name:schema.users.display_name,site_id:d.site_id,site_name:schema.studySites.site_name,locality_code:d.locality_code,locality_name:schema.studyLocalities.locality_name,updated_at:d.server_updated_at})
       .from(d).leftJoin(schema.users,eq(schema.users.user_id,d.user_id)).leftJoin(schema.households,eq(schema.households.household_id,d.household_id)).leftJoin(schema.studySites,eq(schema.studySites.site_id,d.site_id)).leftJoin(schema.studyLocalities,and(eq(schema.studyLocalities.site_id,d.site_id),eq(schema.studyLocalities.locality_code,d.locality_code)))
       .where(and(sql`${d.form_code} in (${sql.join(draftFormCodes().map(code=>sql`${code}`),sql`,`)})`,eq(d.draft_status,"active"),sql`${d.submitted_form_response_id} is null`,areaCondition(scope))).orderBy(d.household_id,d.user_id);

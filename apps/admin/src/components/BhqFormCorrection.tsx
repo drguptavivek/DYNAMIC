@@ -38,11 +38,11 @@ function definitionQuestions(definition: Question, questions = new Map<string, Q
   return questions;
 }
 
-type Props = { responseId?: string; formCode?: string; onClose: () => void; onSaved: (message: string) => void; onBusyChange: (busy: boolean) => void } & (
+type Props = { expectedBhqResponseId?: string; responseId?: string; formCode?: string; onClose: () => void; onSaved: (message: string) => void; onBusyChange: (busy: boolean) => void } & (
   { member: { household_member_id: string; household_id: string; name?: string }; draftId?: never; householdId?: never } |
   { member?: never; draftId: string; householdId: string }
 );
-export default function BhqFormCorrection({ member, draftId, householdId, responseId, formCode, onClose, onSaved, onBusyChange }: Props) {
+export default function BhqFormCorrection({ member, draftId, householdId, expectedBhqResponseId, responseId, formCode, onClose, onSaved, onBusyChange }: Props) {
   const [context, setContext] = useState<Context | null>(null);
   const [answers, setAnswers] = useState<Answers>({});
   const [reason, setReason] = useState("");
@@ -70,11 +70,12 @@ export default function BhqFormCorrection({ member, draftId, householdId, respon
     api.get<Context>(endpoint("correction-context")).then(result => {
       if (cancelled) return;
       if (result.household_id !== expectedHousehold || draftId && (result.draft_id !== draftId || !!formCode && result.form_code !== formCode) || responseId && (result.form_response_id !== responseId || result.form_code !== formCode)) throw new Error(`The saved ${label} does not match this household and form.`);
+      if (expectedBhqResponseId && result.form_response_id !== expectedBhqResponseId) throw new Error("This household has a different current BHQ. Close the editor and refresh the filled forms list.");
       setContext(result); setAnswers(clone(result.answers)); setDraftLocale(localeOf(result));
     }).catch(value => { if (!cancelled) setError(value instanceof Error ? value.message : `Could not load the saved ${label}.`); })
       .finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
-  }, [path, expectedHousehold, formCode, revision]);
+  }, [path, expectedHousehold, expectedBhqResponseId, formCode, revision]);
 
   useEffect(() => {
     let cancelled = false;

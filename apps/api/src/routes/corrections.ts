@@ -13,7 +13,20 @@ import { listMemberFilledForms, getClinicalFormCorrectionContext, previewClinica
 import { DashboardImageError } from "../lib/dashboardAttachmentImage";
 import { previewHouseholdReopen, applyHouseholdReopen, HouseholdReopenError } from "../services/householdReopen";
 
+import { listFilledForms } from "../services/filledForms";
+
 const router = Router();
+router.get("/corrections/filled-forms", requireRole("central_admin", "site_data_manager", "site_research_scientist"), async (req, res) => {
+  res.setHeader("Cache-Control", "no-store");
+  try {
+    const { data, meta } = await listFilledForms(req.user!.sub, req.query);
+    sendSuccess(res, data, 200, meta);
+  } catch (error) {
+    if (error instanceof BhqFormCorrectionError) { sendError(res, error.status, error.code, error.message); return; }
+    console.error("Filled form list failed");
+    sendError(res, 500, "INTERNAL_ERROR", "Could not load submitted forms");
+  }
+});
 for (const action of ["preview", "apply"] as const) {
   router.post(`/households/:id/reopen-${action}`, requireRole("central_admin", "site_data_manager", "site_research_scientist"), async (req: Request, res: Response) => {
     res.setHeader("Cache-Control", "no-store");

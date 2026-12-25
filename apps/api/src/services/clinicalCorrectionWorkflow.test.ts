@@ -41,6 +41,16 @@ test("an older PEF cannot replace a later accepted same-pregnancy schedule, incl
   newer.created_offline_at = input.source.created_offline_at; assert.match(planClinicalCorrectionWorkflow(input).warnings.join(" "), /later accepted PEF/);
   newer.answers_json.pef_pregnancy_id = "another-pregnancy"; assert.deepEqual(planClinicalCorrectionWorkflow(input).warnings, []);
 });
+test("a completed PFF with a display ID still protects the canonically enrolled pregnancy", () => {
+  const input = fixture();
+  input.responses = [{ ...input.source, form_code: "PFF", form_response_id: "visit", subject_id: pregnancy,
+    answers_json: { pff_pregnancy_id: woman + "-2", pff_visit_date: "2026-10-28" } }];
+  input.events = [{ ...input.household, form_response_id: "visit", event_type: "pregnancy_followup_completed",
+    subject_type: "pregnancy", subject_id: pregnancy, apply_status: "applied" }];
+  assert.match(planClinicalCorrectionWorkflow(input).warnings.join(" "), /completed PFF visit predates/);
+  input.events[0].subject_id = "other-pregnancy";
+  assert.deepEqual(planClinicalCorrectionWorkflow(input).warnings, []);
+});
 test("terminal woman states require review for both PEF and PFF before restoring work", () => {
   for (const formCode of ["PEF", "PFF"]) {
     const input = fixture();

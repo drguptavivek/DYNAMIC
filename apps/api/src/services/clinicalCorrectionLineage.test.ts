@@ -24,3 +24,20 @@ test("child tasks resolve the exact pregnancy rather than another active materna
   assert.equal(correctionPregnancy(source(), {}, context.pregnancies, context.children, context.tasks, [])?.pregnancy_id, "p1");
   assert.equal(correctionPregnancy(source({ subject_id: "woman", task_id: undefined, form_code: "PEF" }), {}, context.pregnancies, context.children, [], []), undefined);
 });
+test("applied PEF and PFF bindings resolve the woman's displayed rank without mixing pregnancies", () => {
+  for (const [form_code, event_type] of [["PEF", "pregnancy_enrolled"], ["PFF", "pregnancy_followup_completed"]]) {
+    const answers_json = { [`${form_code.toLowerCase()}_pregnancy_id`]: "woman-1" };
+    const form = source({ form_code, form_response_id: "response", subject_id: form_code === "PEF" ? "woman" : "p1", answers_json });
+    const task = { ...household, task_id: "t", form_code, subject_id: "p1", subject_type: "pregnancy", pregnancy_id: "p1", woman_id: "woman" };
+    const event = { ...household, form_response_id: "response", event_type, subject_id: "p1", subject_type: "pregnancy", apply_status: "applied" };
+    const scoped = { ...context, tasks: [task], events: [event] };
+    assert.ok(belongsToCorrectionMember(form, scoped));
+    assert.equal(correctionPregnancy(form, answers_json, [...context.pregnancies, { pregnancy_id: "woman-1" }], [], [task], [event])?.pregnancy_id, "p1");
+    for (const change of [{ site_id: 3 }, { household_id: "elsewhere" }, { locality_code: "12" }, { apply_status: "held_duplicate" }, { form_response_id: "different" }, { subject_id: "p2" }]) {
+      assert.equal(belongsToCorrectionMember(form, { ...scoped, events: [{ ...event, ...change }] }), false);
+    }
+    assert.equal(belongsToCorrectionMember(form, { ...scoped, events: [event, { ...event, subject_id: "p2" }] }), false);
+    assert.equal(belongsToCorrectionMember({ ...form, answers_json: { [`${form_code.toLowerCase()}_pregnancy_id`]: "other-1" } }, scoped), false);
+    assert.equal(belongsToCorrectionMember(form, { ...scoped, tasks: [{ ...task, pregnancy_id: "p2" }] }), false);
+  }
+});

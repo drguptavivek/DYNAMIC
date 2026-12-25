@@ -4,7 +4,7 @@ import styles from "../pages/HouseholdMemberCorrection.module.css";
 import BhqFormCorrection from "./BhqFormCorrection";
 import CorrectionDraftReview, { type AffectedDraft, type DraftWithdrawal } from "./CorrectionDraftReview";
 
-type FilledForm = { form_response_id: string; form_code: string; form_version: string; submitted_at: string };
+type FilledForm = { visit_number?: number | null; pregnancy_id?: string | null; form_response_id: string; form_code: string; form_version: string; submitted_at: string };
 const editableForms = ["WQ", "HRF", "PEF", "PFF", "UF", "PSF", "POF", "BAF", "SBF", "NFF", "CDF"];
 interface CorrectionField {
   key: string;
@@ -113,11 +113,22 @@ export default function MemberCorrectionPanel({ member, onCancel, onSaved, onBus
     } finally { setBusy(false); onBusyChange(false); }
   }
 
+  const visits = filledForms.filter(form => form.form_code === "PFF");
   return <><section className={styles.panel} aria-labelledby="member-correction-title">
     <h2 id="member-correction-title">Correct member details and review task impact</h2>
     <p><strong>{member.name || member.household_member_id}</strong> · Member {member.household_member_id} · Household {member.household_id}</p>
     <p>Leave fields unchanged unless an entry was a verified mistake. Original submissions and completed work are preserved. A pregnancy correction applies to the saved BWQ interview; a newly detected pregnancy follows the usual field workflow.</p>
-    <div className={styles.actions}><button type="button" disabled={busy || editBhq} onClick={() => setEditBhq(true)}>Edit filled BHQ</button>
+    {[...new Set(visits.map(form => form.pregnancy_id))].map(id => {
+      const group = visits.filter(form => form.pregnancy_id === id).sort((a,b) =>
+        (a.visit_number ?? Infinity) - (b.visit_number ?? Infinity) || a.submitted_at.localeCompare(b.submitted_at));
+      return <div key={id ?? "unknown"} className={styles.actions}>
+        <strong>{id ? "Pregnancy " + id + " ? " : ""}{group.length} PFF submitted</strong>
+        {group.map(form => <button key={form.form_response_id} type="button" disabled={busy || editBhq || !!editingForm}
+          title={new Date(form.submitted_at).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" })}
+          onClick={() => setEditingForm(form)}>Edit PFF {form.visit_number ?? new Date(form.submitted_at).toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata" })}</button>)}
+      </div>;
+    })}
+    <div className={styles.actions}><button type="button" disabled={busy || editBhq || !!editingForm} onClick={() => setEditBhq(true)}>Edit filled BHQ</button>
       <label>Other submitted questionnaires<select aria-label="Submitted questionnaire to edit" disabled={busy || editBhq || !!editingForm} value={selectedForm} onChange={event => setSelectedForm(event.target.value)}><option value="">Select a submitted questionnaire</option>{filledForms.map(form => <option key={form.form_response_id} value={form.form_response_id}>{formLabel(form.form_code)} - {new Date(form.submitted_at).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" })} IST - Version {form.form_version} - {form.form_response_id}</option>)}</select></label>
       <button type="button" disabled={busy || editBhq || !!editingForm || !filledForms.some(form => form.form_response_id === selectedForm)} onClick={() => setEditingForm(filledForms.find(form => form.form_response_id === selectedForm) || null)}>Edit selected form</button>
     </div>{formsError && <p role="alert">{formsError}</p>}

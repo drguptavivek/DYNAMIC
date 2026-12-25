@@ -4,6 +4,12 @@ Historical clinical UF submissions and drafts retain their original clinical def
 
 This policy defines correction and data-quality boundaries.
 
+## Finding submitted forms
+
+Use **Filled forms** to search accepted primary submissions by household, member name, subject or response ID. Select **PEF** and verify the woman and enrollment date before opening the editor. Each PEF lists its submitted PFF visits with separate edit buttons. Planned tasks and drafts do not count. Preview the PFF schedule, review any affected drafts and confirm the correction. A successful field Sync applies the revised schedule. Completed visits stay in the history.
+
+The list uses the same correction roles, active village assignments and data access checks as the editors. An applied pregnancy event can identify a legacy PEF or PFF with a different display ID. Conflicting participant links require review. Never select a woman by household alone.
+
 ## Correction Ownership
 
 Admin corrections are backend/admin-originated only.
