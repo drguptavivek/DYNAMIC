@@ -72,7 +72,7 @@ function Submissions() {
   const pages = Math.max(1, Math.ceil((result?.total || 0) / perPage));
   return <div className={styles.page}>
     <header>
-      <div><h1>Filled forms</h1><p>To correct an enrollment date, select PEF, enter the individual ID and click Search. Open the matching form and review the PFF schedule before saving.</p></div>
+      <div><h1>Filled Forms Correction</h1><p>To correct an enrollment date, select PEF, enter the individual ID and click Search. Open the matching form and review the PFF schedule before saving.</p></div>
       <button disabled={busy || (!result && !error)} onClick={refresh}>Refresh</button>
     </header>
     <div className={`${styles.filters} ${styles.submissions}`}>

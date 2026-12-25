@@ -38,7 +38,7 @@ export default function Layout() {
     { path: "/form-data-export", label: "Form Data Export" },
     { path: "/households", label: "Households" },
     { path: "/household-members", label: "Household Members" },
-    ...(canManageFormLanguage ? [{ path: "/form-drafts", label: "Form drafts" }, { path: "/filled-forms", label: "Filled forms" }] : []),
+    ...(canManageFormLanguage ? [{ path: "/form-drafts", label: "Form drafts" }, { path: "/filled-forms", label: "Filled Forms Correction" }] : []),
     { path: "/eligible-women", label: "Eligible Women" },
     { path: "/eligible-pregnancy-tracking", label: "Eligible for Pregnancy Tracking" },
     { path: "/pregnant-women", label: "Pregnant Women" },
