@@ -32,53 +32,68 @@ export default function FilledFormsPage() {
 function Submissions() {
   const [form, setForm] = useState("");
   const [search, setSearch] = useState("");
-  const [page, setPage] = useState(1);
-  const [revision, setRevision] = useState(0);
+  const [applied, setApplied] = useState<{ form: string; search: string; page: number } | null>(null);
+  const page = applied?.page ?? 1;
   const [result, setResult] = useState<{ rows: Submission[]; total: number } | null>(null);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
   const [selected, setSelected] = useState<Submission | null>(null);
   const [busy, setBusy] = useState(false);
-  const refresh = () => setRevision(previous => previous + 1);
+  const refresh = () => setApplied(previous => previous && { ...previous });
+  function resetResults() {
+    setApplied(null);
+    setResult(null);
+    setMessage("");
+    setError("");
+  }
   useEffect(() => {
+    if (!applied) return;
     let cancelled = false;
     setResult(null);
     setError("");
     const query = new URLSearchParams({ page: String(page), per_page: String(perPage) });
-    if (form) query.set("form_code", form);
-    if (search.trim()) query.set("search", search.trim());
+    if (applied.form) query.set("form_code", applied.form);
+    if (applied.search) query.set("search", applied.search);
+    const timer = setTimeout(() => {
+      cancelled = true;
+      setError("The search took too long. Try again with an individual ID or household ID.");
+    }, 30000);
     api.getPage<Submission[]>(`/corrections/filled-forms?${query}`).then(({ data, meta }) => {
       if (cancelled) return;
       const last = Math.max(1, Math.ceil(meta.total / perPage));
-      if (page > last) setPage(last);
+      if (page > last) setApplied({ ...applied, page: last });
       else setResult({ rows: data, total: meta.total });
     }).catch(reason => {
       if (!cancelled) setError(reason instanceof Error ? reason.message : "Could not load filled forms.");
-    });
-    return () => { cancelled = true; };
-  }, [form, search, page, revision]);
+    }).finally(() => clearTimeout(timer));
+    return () => { cancelled = true; clearTimeout(timer); };
+  }, [applied, page]);
 
   const pages = Math.max(1, Math.ceil((result?.total || 0) / perPage));
   return <div className={styles.page}>
     <header>
-      <div><h1>Filled forms</h1><p>To correct a pregnancy enrollment date, select PEF and open the submitted form. Review the PFF schedule before saving.</p></div>
+      <div><h1>Filled forms</h1><p>To correct an enrollment date, select PEF, enter the individual ID and click Search. Open the matching form and review the PFF schedule before saving.</p></div>
       <button disabled={busy || (!result && !error)} onClick={refresh}>Refresh</button>
     </header>
     <div className={`${styles.filters} ${styles.submissions}`}>
       <label>Form<select aria-label="Filled form type" value={form} disabled={busy} onChange={event => {
-        setForm(event.target.value); setPage(1); setMessage("");
+        setForm(event.target.value); resetResults();
       }}>
         <option value="">All forms</option>
         {codes.map(code => <option key={code} value={code}>{label(code)}{code === "PEF" ? " – Pregnancy enrollment" : ""}</option>)}
       </select></label>
-      <label>Search by household member name, household, subject or response ID<input aria-label="Search filled forms" maxLength={200} value={search} disabled={busy} onChange={event => {
-        setSearch(event.target.value); setPage(1); setMessage("");
+      <label>Individual ID, household ID, member name, subject or response ID<input aria-label="Search filled forms" maxLength={200} value={search} disabled={busy} onChange={event => {
+        setSearch(event.target.value); resetResults();
       }} /></label>
-      <button disabled={busy} onClick={() => { setForm(""); setSearch(""); setPage(1); setMessage(""); }}>Clear filters</button>
+      <button className={styles.searchButton} disabled={busy || (!!applied && !result && !error)} onClick={() => {
+        setMessage(""); setApplied({ form, search: search.trim(), page: 1 });
+      }}>Search</button>
+      <button disabled={busy} onClick={() => { setForm(""); setSearch(""); resetResults(); }}>Clear filters</button>
     </div>
     {message && <p role="status" className={styles.success}>{message}</p>}
     <div className={styles.tableScroll}>
-      {error ? <div role="alert">{error} <button onClick={refresh}>Retry</button></div>
+      {!applied ? <p role="status">Click Search to list submitted forms matching the filters.</p>
+        : error ? <div role="alert">{error} <button onClick={refresh}>Retry</button></div>
         : !result ? <p role="status">Loading filled forms…</p>
         : !result.rows.length ? <p role="status">No submitted forms match these filters.</p>
         : <table>
@@ -103,11 +118,11 @@ function Submissions() {
           </tr>)}</tbody>
         </table>}
     </div>
-    {result && <footer>
+    {applied && result && <footer>
       <span>{result.total} submitted forms · Page {page} of {pages}</span>
       <div>
-        <button disabled={busy || page <= 1} onClick={() => setPage(page - 1)}>Previous</button>
-        <button disabled={busy || page >= pages} onClick={() => setPage(page + 1)}>Next</button>
+        <button disabled={busy || page <= 1} onClick={() => setApplied({ ...applied, page: page - 1 })}>Previous</button>
+        <button disabled={busy || page >= pages} onClick={() => setApplied({ ...applied, page: page + 1 })}>Next</button>
       </div>
     </footer>}
     {selected?.household_member_id && <BhqFormCorrection key={selected.form_response_id}

@@ -61,6 +61,9 @@ test("submitted clinical corrections are scoped, source-specific, audited and at
     ] as const) await database.insert(schema.formResponses).values({ form_response_id: id, response_id: id, household_id: hh, site_id: 2, locality_code: "39", form_code: code, form_version: "fixture", subject_type: code === "WQ" ? "woman" : "pregnancy", subject_id: subject, answers_json: answers, created_offline_at: new Date("2026-11-01T08:00Z"), submitted_by_user_id: "worker" });
     const listed = await call(() => listFilledForms("central", { form_code: "PEF", search: member }));
     assert.equal(listed.meta.total, 1);
+    assert.equal((await call(() => listFilledForms("central", { form_code: "PEF", search: other }))).meta.total, 0);
+    assert.equal((await call(() => listFilledForms("central", { form_code: "WQ", search: member }))).meta.total, 1);
+    assert.equal((await call(() => listFilledForms("central", { search: "%" }))).meta.total, 0);
     assert.equal(listed.data[0].household_member_id, member);
     assert.equal(listed.data[0].form_response_id, "pef");
     assert.ok(!("answers_json" in listed.data[0]));
@@ -126,6 +129,7 @@ test("submitted clinical corrections are scoped, source-specific, audited and at
     const findSchedule = () => call(() => listFilledForms("central", { form_code: "PEF", search: sourceId }));
     assert.equal((await findSchedule()).data[0].household_member_id, third);
     assert.equal((await findSchedule()).data[0].enrollment_date, "2026-05-12");
+    assert.equal((await call(() => listFilledForms("central", { form_code: "PEF", search: "Schedule member" }))).meta.total, 1);
     const unvisited = (await findSchedule()).data[0];
     assert.ok("pffs" in unvisited && unvisited.pffs.length === 0);
     const descriptors = (enrollment_date: string) => generatePregnancyEnrollmentTaskDescriptors({ household_id: hh, pregnancy_id: scheduleId, woman_id: third, enrollment_date, usg_available: false, source_event_id: sourceId });

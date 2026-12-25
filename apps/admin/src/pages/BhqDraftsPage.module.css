@@ -21,4 +21,7 @@
 .success { padding:12px; background:#ecfdf3; border:1px solid #a7f3d0; border-radius:6px; color:#166534; }
 @media(max-width:1100px) { .filters { grid-template-columns:repeat(2,minmax(145px,1fr)); } }
 @media(max-width:600px) { .page { height:auto; } .filters { grid-template-columns:1fr; } .tableScroll { min-height:300px; max-height:65dvh; } .page table { min-width:1100px; } }
-.filters.submissions { grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr)); }
+.filters.submissions { grid-template-columns:minmax(190px,1fr) minmax(270px,2fr) auto auto; }
+.submissions .searchButton { color:white; border-color:#1d4ed8; background:#1d4ed8; }
+@media(max-width:1050px) { .filters.submissions { grid-template-columns:repeat(2,minmax(0,1fr)); } }
+@media(max-width:600px) { .filters.submissions { grid-template-columns:1fr; } }

@@ -21,15 +21,30 @@ export async function listFilledForms(actorId: string, query: unknown) {
   return getDb().transaction(async tx => runWithDb(tx as unknown as typeof db, async () => {
     const { actor, areas } = await correctionActorScope(actorId);
     const f = schema.formResponses, m = schema.householdMembers;
-    const term = "%" + search + "%";
+    const term = "%" + search.replace(/[\\%_]/g, "\\$&") + "%";
+    // Use independent sets so searching does not rescan the roster for every response.
+    const p = schema.pregnancies;
+    const individual = /^\d+-\d+-[a-z0-9]+-\d+-\d+$/i.test(search);
+    const byPregnancy = sql`(${f.site_id}, ${f.locality_code}, ${f.household_id}, ${f.subject_id}) in (
+      select ${p.site_id}, ${p.locality_code}, ${p.household_id}, ${p.pregnancy_id} from ${p}
+      where lower(${p.household_member_id}) = lower(${search}) or lower(${p.woman_id}) = lower(${search}))`;
+    const byParticipant = sql`(${f.site_id}, ${f.locality_code}, ${f.household_id}, ${f.subject_id}) in (
+      select ${m.site_id}, ${m.locality_code}, ${m.household_id}, ${m.household_member_id} from ${m} where ${ilike(m.name, term)}
+      union all
+      select ${p.site_id}, ${p.locality_code}, ${p.household_id}, ${p.pregnancy_id} from ${p}
+      join ${m} on ${p.household_member_id} = ${m.household_member_id} and ${p.household_id} = ${m.household_id}
+      where ${ilike(m.name, term)})`;
+    const byHouseholdName = sql`(${f.site_id}, ${f.locality_code}, ${f.household_id}) in (
+      select ${m.site_id}, ${m.locality_code}, ${m.household_id} from ${m} where ${ilike(m.name, term)})`;
+    const byName = sql`case when ${f.form_code} in ('PEF', 'PFF') then ${byParticipant} else ${byHouseholdName} end`;
     const where = and(
       actor.role === "central_admin" ? undefined : or(...areas.map(area =>
         and(eq(f.site_id, area.site_id), eq(f.locality_code, area.locality_code)))) ?? sql`false`,
       or(eq(f.response_status, "primary"), isNull(f.response_status)),
       form_code ? eq(f.form_code, form_code) : inArray(f.form_code, codes),
-      search ? or(ilike(f.household_id, term), ilike(f.subject_id, term), ilike(f.form_response_id, term),
-        inArray(f.household_id, tx.select({ id: m.household_id }).from(m).where(and(
-          eq(m.site_id, f.site_id), eq(m.locality_code, f.locality_code), ilike(m.name, term))))) : undefined,
+      !search ? undefined : individual
+        ? or(ilike(f.subject_id, search), byPregnancy)
+        : or(ilike(f.household_id, term), ilike(f.subject_id, term), ilike(f.form_response_id, term), byName),
     );
     const [{ total }] = await tx.select({ total: count() }).from(f).where(where);
     const meta = { page, per_page, total };

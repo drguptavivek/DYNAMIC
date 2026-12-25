@@ -59,7 +59,11 @@ try {
    enrollment_date:form_code==='PEF'?'2026-11-04':null}));
  const respond=async data=>{last().resolve({data,meta:{total:data.length,page:1,per_page:20}}); await flush();};
  for (const role of ['central_admin','site_data_manager','site_research_scientist']) {
-   reset(role); render(); assert.ok(last().path.startsWith('/corrections/filled-forms?')); await respond(rows);
+   const before=requests.length;
+   reset(role); render(); assert.equal(requests.length,before);
+   assert.equal(button('Refresh').props.disabled,true);
+   button('Search').props.onClick();render();assert.equal(requests.length,before+1);
+   assert.ok(last().path.startsWith('/corrections/filled-forms?')); await respond(rows);
    assert.match(text(tree),/2026-11-04/);
  }
  for (const submission of rows) {
@@ -71,8 +75,23 @@ try {
    assert.equal(edit.expectedBhqResponseId,code==='HHQ'?submission.form_response_id:undefined);
    edit.onClose(); render();
  }
- change('Filled form type','PEF'); change('Search filled forms',' Woman One ');
+ const beforeSearch=requests.length;
+ change('Filled form type','PEF'); change('Search filled forms','2-31-'); change('Search filled forms',' 2-31-0022A-01-02 ');
+ assert.equal(requests.length,beforeSearch);assert.doesNotMatch(text(tree),/Edit PEF/);
+ button('Search').props.onClick();render();
+ assert.equal(query().get('search'),'2-31-0022A-01-02');assert.equal(query().get('form_code'),'PEF');
+ const previousRequest=last();
+ assert.equal(button('Search').props.disabled,true);
+ change('Search filled forms',' Woman One ');
+ assert.equal(button('Search').props.disabled,false);assert.equal(last(),previousRequest);
+ button('Search').props.onClick();render();
  assert.equal(query().get('form_code'),'PEF'); assert.equal(query().get('search'),'Woman One');
+ last().resolve({data:rows,meta:{total:21,page:1,per_page:20}});await flush();
+ previousRequest.resolve({data:[],meta:{total:0}});await flush();
+ assert.match(text(tree),/21 submitted forms/);
+ button('Next').props.onClick();render();assert.equal(query().get('page'),'2');
+ assert.equal(query().get('search'),'Woman One');assert.equal(query().get('form_code'),'PEF');
+ await respond(rows);assert.equal(query().get('page'),'1');
  for (const count of [0,1,2]) {
    if(count) {button('Refresh').props.onClick();render();}
    const pef=rows.find(r=>r.form_code==='PEF');
@@ -89,5 +108,9 @@ try {
  button('Refresh').props.onClick();render();
  await respond([{...rows[3],household_member_id:null}]); assert.match(text(tree),/Member link requires review/);
  assert.doesNotMatch(text(tree),/Edit PEF/);
+ const beforeClear=requests.length;
+ button('Clear filters').props.onClick();render();
+ assert.equal(requests.length,beforeClear);assert.equal(field('Search filled forms').props.value,'');
+ assert.equal(field('Filled form type').props.value,'');assert.doesNotMatch(text(tree),/Member link requires review/);
  console.log('Filled forms UI: scope, all 12 editor links, enrollment date, filters and missing links passed.');
 } finally {slots.forEach(s=>s?.cleanup?.());delete globalThis.bhqDraftPageHarness;}
