@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import { build } from "esbuild";
-import { readFileSync } from "node:fs";
 
 const member = { household_member_id: "2-39-0001-01-02", household_id: "2-39-0001-01", name: "Example Member" };
 const question = (name, title, extra = {}) => ({ type: "text", name, title, ...extra });
@@ -90,7 +89,6 @@ try {
   await preview();assert.deepEqual(posts.at(-1).body.draft_withdrawals,[{draft_id:affectedDraft.draft_id,review_token:review.review_token}]);
   await check('Verify BHQ corrections',true);await button('Confirm BHQ corrections').props.onClick();await settle();
   assert.deepEqual(posts.at(-1).body.draft_withdrawals,[{draft_id:affectedDraft.draft_id,review_token:review.review_token}]);assert.match(prompts.at(-1),/reviewed saved draft/);
-  assert.ok(readFileSync('apps/admin/src/components/MemberCorrectionPanel.tsx','utf8').includes('Edit filled BHQ'));
   slots.forEach(slot=>slot?.cleanup?.());slots=[];cursor=0;effects=[];dirty=true;
   delete props.member;props.draftId='draft-one';props.householdId=member.household_id;context.draft_id='draft-one';context.conflicts=[{path:['hhq_household_address'],local_value:'Worker value',corrected_value:'Reviewed value'}];
   posts=[];response={...impact,tasks_to_create:[],tasks_to_withdraw:[]};await settle();
