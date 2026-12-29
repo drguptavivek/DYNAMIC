@@ -7,7 +7,7 @@ import { db, schema } from "../db";
 import { requireAuth } from "../middleware/auth";
 import { authRateLimit } from "../middleware/rateLimit";
 import { sendError, sendSuccess } from "../lib/errors";
-import { JwtPayload, signAccessToken, signRefreshToken, verifyToken } from "../lib/jwt";
+import { accessTokenLifetimeSeconds, JwtPayload, signAccessToken, signRefreshToken, verifyToken } from "../lib/jwt";
 import { decryptLoginQrPayload } from "../lib/loginQr";
 import { markAccessSessionActive, markAccessSessionRevoked } from "../lib/tokenSessionCache";
 import { buildTotpUri, decryptTotpSecret, encryptTotpSecret, generateTotpSecret, verifyTotp } from "../lib/totp";
@@ -75,8 +75,9 @@ function clearIpFailures(req: Request, username: string): void {
 
 type TokenSubjectPayload = Omit<JwtPayload, "type" | "refresh_session_id">;
 
-function buildTokenPayload(user: typeof schema.users.$inferSelect): TokenSubjectPayload {
+function buildTokenPayload(user: typeof schema.users.$inferSelect, client?: JwtPayload["client"]): TokenSubjectPayload {
   return {
+    ...(client === "web" ? { client } : {}),
     sub: user.user_id,
     username: user.username,
     role: user.role as JwtPayload["role"],
@@ -217,7 +218,7 @@ router.post("/login", authRateLimit, async (req: Request, res: Response) => {
         .where(eq(schema.users.user_id, user.user_id));
     }
 
-    const tokenPayload = buildTokenPayload(user);
+    const tokenPayload = buildTokenPayload(user, client);
 
     const { sessionId, refreshToken } = await createRefreshSession(user.user_id, tokenPayload);
     const accessToken = signAccessToken(tokenPayload, sessionId);
@@ -225,7 +226,7 @@ router.post("/login", authRateLimit, async (req: Request, res: Response) => {
     sendSuccess(res, {
       access_token: accessToken,
       refresh_token: refreshToken,
-      expires_in: 172800,
+      expires_in: accessTokenLifetimeSeconds(tokenPayload),
       token_type: "Bearer",
       user: {
         user_id: user.user_id,
@@ -285,7 +286,7 @@ router.post("/qr-login", authRateLimit, async (req: Request, res: Response) => {
     sendSuccess(res, {
       access_token: accessToken,
       refresh_token: refreshToken,
-      expires_in: 172800,
+      expires_in: accessTokenLifetimeSeconds(tokenPayload),
       token_type: "Bearer",
       user: {
         user_id: user.user_id,
@@ -365,7 +366,7 @@ router.post("/refresh", authRateLimit, async (req: Request, res: Response) => {
       return;
     }
 
-    const tokenPayload = buildTokenPayload(user);
+    const tokenPayload = buildTokenPayload(user, payload.client);
 
     const { sessionId, refreshToken } = await rotateRefreshSession(
       refreshSession.session_id,
@@ -377,7 +378,7 @@ router.post("/refresh", authRateLimit, async (req: Request, res: Response) => {
     sendSuccess(res, {
       access_token: newAccessToken,
       refresh_token: refreshToken,
-      expires_in: 172800,
+      expires_in: accessTokenLifetimeSeconds(tokenPayload),
       token_type: "Bearer",
     });
   } catch (error) {

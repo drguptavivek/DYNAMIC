@@ -44,7 +44,7 @@ Rules:
 
 Token policy:
 
-- Access tokens are short-lived.
+- Web portal access tokens expire seven days after issuance. Refresh rotation preserves the signed web client designation. Mobile and legacy unmarked sessions retain the 48-hour access token lifetime.
 - Refresh tokens are longer-lived and must be distinguishable from access tokens.
 - Access tokens must carry the server refresh-session id they were issued under.
 - Protected API routes must check access-token session validity against Redis or an in-memory cache, with database fallback on cache miss.

@@ -15,6 +15,7 @@ export interface JwtPayload {
   site_id: number | null;
   type: "access" | "refresh";
   refresh_session_id?: string;
+  client?: "web" | "mobile";
 }
 
 type JwtTokenType = JwtPayload["type"];
@@ -41,10 +42,14 @@ export function getJwtSecret(type: JwtTokenType): string {
 
 type TokenSubjectPayload = Omit<JwtPayload, "type" | "refresh_session_id">;
 
+export function accessTokenLifetimeSeconds(payload: TokenSubjectPayload): number {
+  return (payload.client === "web" ? 7 : 2) * 24 * 60 * 60;
+}
+
 export function signAccessToken(payload: TokenSubjectPayload, refreshSessionId?: string): string {
   return jwt.sign({ ...payload, type: "access", refresh_session_id: refreshSessionId }, getJwtSecret("access"), {
     algorithm: "HS256",
-    expiresIn: "2d",
+    expiresIn: accessTokenLifetimeSeconds(payload),
   });
 }
 

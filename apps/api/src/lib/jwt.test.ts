@@ -30,3 +30,30 @@ test("JWT verification uses distinct access and refresh secrets and expected tok
   );
   assert.throws(() => verifyToken(wrongTypeWithAccessSecret, "access"), /Expected access token/);
 });
+
+test("web access lasts seven days while mobile, legacy and refresh lifetimes stay unchanged", async () => {
+  process.env.JWT_SECRET = "test-access-secret";
+  process.env.JWT_REFRESH_SECRET = "test-refresh-secret";
+  const { signAccessToken, signRefreshToken, verifyToken } = await import("./jwt");
+  const { default: jwt } = await import("jsonwebtoken");
+  const subject = { sub: "user-2", username: "admin", role: "central_admin" as const, site_id: null };
+  const web = { ...subject, client: "web" as const };
+  const mobile = { ...subject, client: "mobile" as const };
+  function lifetime(token: string) {
+    const claims = jwt.decode(token, { json: true });
+    assert.ok(claims?.exp && claims.iat);
+    return claims.exp - claims.iat;
+  }
+
+  const access = signAccessToken(web, "session");
+  assert.equal(lifetime(access), 604800);
+  const { iat } = jwt.decode(access, { json: true })!;
+  assert.ok(iat);
+  jwt.verify(access, process.env.JWT_SECRET, { clockTimestamp: iat + 604799 });
+  assert.throws(() => jwt.verify(access, process.env.JWT_SECRET!, { clockTimestamp: iat + 604800 }), /jwt expired/);
+  assert.equal(lifetime(signAccessToken(mobile, "session")), 48 * 3600);
+  assert.equal(lifetime(signAccessToken(subject, "session")), 48 * 3600);
+  const refresh = signRefreshToken(web, "session");
+  assert.equal(verifyToken(refresh, "refresh").client, "web");
+  assert.equal(lifetime(refresh), 30 * 24 * 3600);
+});
