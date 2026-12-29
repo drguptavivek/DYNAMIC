@@ -1,4 +1,5 @@
 import { isLocalPsfAgeEligible, withdrawAgeIneligiblePsfTasks } from "./psfAgeEligibility.js";
+import { getDraftComparableIds } from "../questionnaires/draftPendingForms.js";
 import { getHhqDwellingExclusion } from "../../../../shared/householdDwellingOutcome.cjs";
 import { stripHouseholdGpsMetadata } from "../../../../shared/householdGpsStorage.cjs";
 import { getAssignedHouseholdIds, householdScopePredicate } from "../sync/householdAssignmentScope.js";
@@ -221,6 +222,39 @@ export function listTasks(filters = {}) {
     console.error("Error listing tasks:", error);
     return [];
   }
+}
+
+// Drafts need matching identities, not every task's pregnancy snapshot and form data.
+export async function listDraftTaskRows(drafts) {
+  if (!drafts.length) return [];
+  const db = getDb();
+  if (typeof db.getAllAsync !== "function") return listTasks({ assignmentScope: true });
+  const ids = new Set();
+  const forms = new Set();
+  for (const draft of drafts) {
+    forms.add(String(draft.form_code || "").toUpperCase());
+    for (const id of getDraftComparableIds(draft)) ids.add(id);
+  }
+  if (!ids.size) return [];
+  if (forms.has("PSF")) withdrawAgeIneligiblePsfTasks(db);
+  if (forms.has("UF")) withdrawScheduledUufTasks(db);
+  const scope = householdScopePredicate("t.household_id", getAssignedHouseholdIds(db));
+  // Include peers from the same household for legacy/provisional key reconciliation.
+  // The existing JS matcher still checks form, subject and terminal state.
+  return db.getAllAsync(`
+    WITH ids AS (SELECT value FROM json_each(?)),
+    matches AS (
+      SELECT DISTINCT household_id FROM follow_up_tasks
+      WHERE TRIM(id) IN ids OR TRIM(task_key) IN ids
+        OR TRIM(subject_id) IN ids OR TRIM(household_id) IN ids
+    )
+    SELECT t.id, t.task_key, t.household_id, t.subject_id, t.subject_type, t.task_type,
+      t.status, t.lifecycle_status, t.target_date, t.protocol_visit_label, t.rules_version,
+      t.sync_status, t.server_commit_sequence
+    FROM follow_up_tasks t
+    WHERE t.household_id IN matches AND UPPER(t.task_type) IN (SELECT value FROM json_each(?))
+      AND ${scope.sql}
+    ORDER BY t.target_date ASC`, [JSON.stringify([...ids]), JSON.stringify([...forms]), ...scope.params]);
 }
 
 const TERMINAL_TASK_STATUSES = [

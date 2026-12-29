@@ -6,6 +6,7 @@ import {
   saveProvisionalTasks as saveProvisionalTasksWithRepository,
   listTaskAttempts as listTaskAttemptsWithRepository,
   listTaskWorklistCandidates as listTaskWorklistCandidatesWithRepository,
+  selectDraftTaskCandidates,
   listTaskWorklistPage as listTaskWorklistPageWithRepository,
   listTaskWorklist as listTaskWorklistWithRepository,
   recordFailedTaskAttempt as recordFailedTaskAttemptWithRepository,
@@ -18,6 +19,10 @@ export function listTaskWorklist(filters = {}) {
 
 export function listTaskWorklistCandidates(filters = {}) {
   return listTaskWorklistCandidatesWithRepository(filters, taskRepository);
+}
+
+export async function listDraftTaskCandidates(drafts) {
+  return selectDraftTaskCandidates(await taskRepository.listDraftTaskRows(drafts));
 }
 
 export function listTaskWorklistPage(filters = {}) {

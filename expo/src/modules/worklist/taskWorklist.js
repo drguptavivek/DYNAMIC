@@ -332,7 +332,7 @@ export function listTaskWorklistCandidates(filters = {}, repository) {
   if (!repository || typeof repository.listTasks !== "function") {
     throw new Error("Task Worklist repository adapter must provide listTasks");
   }
-  const candidates = repository
+  const rows = repository
     .listTasks({
       assignmentScope: true,
       status: filters.status,
@@ -341,7 +341,12 @@ export function listTaskWorklistCandidates(filters = {}, repository) {
       task_type: filters.task_type,
       limit: filters.limit,
       offset: filters.offset,
-    })
+    });
+  return selectDraftTaskCandidates(rows);
+}
+
+export function selectDraftTaskCandidates(rows) {
+  const candidates = rows
     .filter((task) => !isTerminalTask(task))
     .sort(sortByProtocolDate);
   return mergeTaskWorklist({ incomingTasks: candidates });

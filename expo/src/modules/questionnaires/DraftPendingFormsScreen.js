@@ -1,5 +1,5 @@
 import { getFormDisplayCode } from "../../lib/formDisplayCodes.js";
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
   FlatList,
@@ -10,9 +10,10 @@ import {
   View,
 } from "react-native";
 
-import { listTaskWorklistCandidates } from "../worklist/taskWorklistRepository.js";
+import { listDraftTaskCandidates } from "../worklist/taskWorklistRepository.js";
 import { listActiveQuestionnaireDraftSummaries } from "./questionnaireDraftRepository.js";
-import { getHouseholdMemberSync, getHouseholdSync } from "../../lib/householdSync.js";
+import { getWorklistMembersByIdsSync, getHouseholdsByIdsSync } from "../../lib/householdSync.js";
+import { devicePerformance } from "../../lib/devicePerformance.js";
 import { useListPaging } from "../../lib/useListPaging.js";
 import {
   countDraftAnswers,
@@ -37,14 +38,14 @@ function formatDateTime(value) {
   return parsed.toLocaleString();
 }
 
-function normalizeDraft(draft) {
+function normalizeDraft(draft, households, members) {
   const householdId = draft.household_id || getDraftHouseholdId(draft);
   const answers = draft.json_payload || {};
   const formCode = String(draft.form_code || "").toUpperCase();
-  const household = householdId ? getHouseholdSync(householdId) : null;
+  const household = households.get(householdId);
   const member =
     ["WQ", "BWQ"].includes(formCode) && draft.subject_id
-      ? getHouseholdMemberSync(draft.subject_id)
+      ? members.get(draft.subject_id)
       : null;
   const womanName =
     member?.member_name ||
@@ -78,9 +79,7 @@ function normalizeDraft(draft) {
   };
 }
 
-function DraftCard({ draft: row }) {
-  // Resolve display names only for mounted cards, not the entire draft archive.
-  const draft = useMemo(() => normalizeDraft(row), [row]);
+function DraftCard({ draft }) {
   return (
     <View style={styles.card}>
       <View style={styles.cardHeader}>
@@ -110,34 +109,59 @@ export function DraftPendingFormsScreen({ user }) {
   const [drafts, setDrafts] = useState([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const request = useRef(0);
 
   const loadDrafts = useCallback(async () => {
-    const siteDrafts = filterDraftsForUserSite(
-      (await listActiveQuestionnaireDraftSummaries()).filter(hasDraftAnswers),
-      user,
-    );
-    const rows = filterDraftsForTaskCandidates(siteDrafts, listTaskWorklistCandidates());
-    setDrafts(rows);
+    const id = ++request.current;
+    try {
+      const siteDrafts = filterDraftsForUserSite(
+        (await listActiveQuestionnaireDraftSummaries()).filter(hasDraftAnswers),
+        user,
+      );
+      if (id !== request.current) return;
+      const candidates = await listDraftTaskCandidates(siteDrafts);
+      if (id !== request.current) return;
+      setDrafts(filterDraftsForTaskCandidates(siteDrafts, candidates));
+      setFailed(false);
+    } catch {
+      if (id === request.current) setFailed(true);
+    } finally {
+      if (id === request.current) {
+        setLoading(false);
+        setRefreshing(false);
+      }
+    }
   }, [user]);
 
   useEffect(() => {
-    loadDrafts().finally(() => setLoading(false));
+    setLoading(true);
+    setDrafts([]);
+    loadDrafts();
+    return () => { request.current++; };
   }, [loadDrafts]);
 
   const handleRefresh = useCallback(() => {
     setRefreshing(true);
-    loadDrafts().finally(() => setRefreshing(false));
+    loadDrafts();
   }, [loadDrafts]);
 
   // Keep the complete, filtered summary set in memory for correct counts and
-  // task/worklist matching, but mount only one 100-item page at a time.
+  // task/worklist matching. Resolve names in batches for the displayed pages.
   const {
     pagedItems: pagedDrafts,
     hasMore,
     showMore,
     shown,
     total,
-  } = useListPaging(drafts);
+  } = useListPaging(drafts, devicePerformance.worklistPageSize);
+  const cards = useMemo(() => {
+    const households = getHouseholdsByIdsSync(pagedDrafts.map(row => row.household_id || getDraftHouseholdId(row)));
+    const members = getWorklistMembersByIdsSync(pagedDrafts
+      .filter(row => ["WQ", "BWQ"].includes(String(row.form_code).toUpperCase()))
+      .map(row => row.subject_id));
+    return pagedDrafts.map(row => normalizeDraft(row, households, members));
+  }, [pagedDrafts]);
 
   const listFooter = hasMore ? (
     <Pressable onPress={showMore} style={styles.showMoreButton}>
@@ -166,14 +190,16 @@ export function DraftPendingFormsScreen({ user }) {
         </Pressable>
       </View>
 
-      {loading ? (
+      {failed && !loading ? (
+        <Text style={styles.emptyText}>Could not load local drafts. Tap Refresh to try again.</Text>
+      ) : loading ? (
         <View style={styles.emptyState}>
           <ActivityIndicator color="#17202a" />
         </View>
       ) : (
         <FlatList
-          data={pagedDrafts}
-          keyExtractor={(draft) => draft.draft_id}
+          data={cards}
+          keyExtractor={(draft) => draft.id}
           renderItem={({ item }) => <DraftCard draft={item} />}
           contentContainerStyle={styles.list}
           refreshControl={<RefreshControl refreshing={refreshing} onRefresh={handleRefresh} />}
@@ -186,8 +212,9 @@ export function DraftPendingFormsScreen({ user }) {
           ListEmptyComponent={listEmpty}
           onEndReached={showMore}
           onEndReachedThreshold={0.5}
-          initialNumToRender={20}
-          windowSize={7}
+          initialNumToRender={devicePerformance.initialRows}
+          maxToRenderPerBatch={devicePerformance.batchRows}
+          windowSize={devicePerformance.windowSize}
           removeClippedSubviews
         />
       )}

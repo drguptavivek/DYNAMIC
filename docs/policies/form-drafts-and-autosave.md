@@ -12,6 +12,8 @@ For new Android ultrasound and ANC photos from the camera or gallery, save the o
 
 ## Draft Scope
 
+The Draft/Pending Forms list uses local summaries. On Android, fetch only task identity and status fields for candidate households and forms within the assignment scope. Preserve individual matching, duplicate reconciliation and future planned drafts. Resolve names in batches for displayed pages. A read failure must be distinct from an empty list.
+
 A draft can exist only for:
 
 - a valid scheduled task
