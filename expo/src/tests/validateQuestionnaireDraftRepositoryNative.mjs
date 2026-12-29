@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { DatabaseSync } from "node:sqlite";
 
 // The repository's native branch is selected whenever `window` is undefined,
 // so make sure nothing upstream in this process defined it.
@@ -39,6 +40,11 @@ function splitAndClauses(whereSql) {
 // unexpected so a query shape the repository was never supposed to issue
 // (e.g. an unfiltered scan) fails loudly instead of silently matching.
 function evalClause(clause, row, params, paramIndex) {
+  const scope = clause.match(/^\((household_id|subject_id) = \? OR \1 IS NULL OR \1 = '' OR draft_key = \?\)$/);
+  if (scope) {
+    const value = row[scope[1]];
+    return { matched: !value || value === params[paramIndex] || row.draft_key === params[paramIndex + 1], consumed: 2 };
+  }
   let match = clause.match(/^1=1$/);
   if (match) return { matched: true, consumed: 0 };
 
@@ -607,3 +613,29 @@ await assert.rejects(saveQuestionnaireDraft({ ...secondWoman, draftId: womanA.dr
   payload: { wq_enter_structure_id_woman: secondWoman.subjectId } }), /different participant/);
 
 console.log("Validated questionnaire draft repository native SQLite path.");
+
+const sqlite = new DatabaseSync(":memory:");
+sqlite.exec(`CREATE TABLE questionnaire_drafts (${DRAFT_COLUMNS.map(name =>
+  name === "draft_id" ? "draft_id TEXT PRIMARY KEY" : name + " TEXT").join(", ")})`);
+let rowCount = 0;
+__setNativeDatabaseForTests({
+  runSync: (sql, args = []) => sqlite.prepare(sql).run(...args),
+  getFirstSync: (sql, args) => sqlite.prepare(sql).get(...args),
+  getAllAsync: async (sql, args) => {
+    const rows = sqlite.prepare(sql).all(...args);
+    rowCount += rows.length;
+    return rows;
+  },
+});
+for (let i = 0; i < 50; i++) {
+  await saveQuestionnaireDraft({ ...womanContext, subjectId: `person-${i}`, taskId: `task-${i}`,
+    payload: { woman_id: `person-${i}`, notes: "x".repeat(32768) } });
+}
+assert.equal(rowCount, 0, "new interviews never fetch other women's indexed drafts");
+const reassigned = { ...womanContext, subjectId: "person-7", taskId: "new-task" };
+assert.equal((await getActiveQuestionnaireDraft(reassigned)).subject_id, "person-7");
+assert.equal(rowCount, 1, "only the matching draft should cross the bridge");
+sqlite.exec("UPDATE questionnaire_drafts SET subject_id = NULL WHERE subject_id = 'person-7'");
+assert.equal((await getActiveQuestionnaireDraft(reassigned)).json_payload.woman_id, "person-7");
+assert.equal(rowCount, 2, "legacy payload-only identity remains recoverable");
+sqlite.close();

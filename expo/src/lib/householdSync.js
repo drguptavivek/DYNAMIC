@@ -33,11 +33,19 @@ export function getHouseholdSync(householdId) {
  * @returns {Map<string, object>} Map of household_id -> household row
  */
 export function getHouseholdsByIdsSync(householdIds) {
+  return getRowsByIdsSync(householdIds, "SELECT * FROM households WHERE household_id", "household_id");
+}
+
+export function getWorklistMembersByIdsSync(memberIds) {
+  return getRowsByIdsSync(memberIds, "SELECT individual_id, member_name FROM household_members WHERE individual_id", "individual_id");
+}
+
+function getRowsByIdsSync(ids, select, idField) {
   const result = new Map();
-  if (!Array.isArray(householdIds) || householdIds.length === 0) return result;
+  if (!Array.isArray(ids) || ids.length === 0) return result;
 
   const uniqueIds = Array.from(
-    new Set(householdIds.filter((id) => id !== null && id !== undefined))
+    new Set(ids.filter((id) => id !== null && id !== undefined))
   );
   if (uniqueIds.length === 0) return result;
 
@@ -50,14 +58,14 @@ export function getHouseholdsByIdsSync(householdIds) {
     const placeholders = chunk.map(() => "?").join(",");
     try {
       const rows = db.getAllSync(
-        `SELECT * FROM households WHERE household_id IN (${placeholders})`,
+        `${select} IN (${placeholders})`,
         chunk
       );
       for (const row of rows || []) {
-        result.set(row.household_id, row);
+        result.set(row[idField], row);
       }
     } catch (error) {
-      console.error("Error fetching households by ids:", error);
+      console.error("Error fetching worklist rows by ids:", error);
     }
   }
 

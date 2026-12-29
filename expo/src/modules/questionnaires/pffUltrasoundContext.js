@@ -2,22 +2,36 @@ import { selectPffUltrasoundContext } from "../../lib/pffUltrasoundEvidence.js";
 import { getDb } from "../tasks/taskSchema.js";
 import { listFormResponses } from "../tasks/taskRepository.js";
 const KEY = "pef_ultrasound_context";
+function localEnrollmentReports(db, pregnancyId, authoritative) {
+  // The web SQLite shim only understands the generic response list. Native
+  // SQLite can discard other pregnancies before transferring large answers.
+  if (typeof window === "undefined" || !window.localStorage) {
+    try {
+      return db.getAllSync(`SELECT id, form_code, answers_json, server_response_status, sync_status
+        FROM form_responses WHERE UPPER(form_code) = 'PEF'
+        ${authoritative ? "AND sync_status IN ('pending', 'upload_error')" : ""}
+        AND CASE WHEN json_valid(answers_json) THEN json_extract(answers_json, '$.pef_pregnancy_id') END = ?
+        ORDER BY submitted_at DESC, created_at DESC`, [pregnancyId]);
+    } catch (error) {
+      if (!/no such function: json_(valid|extract)/i.test(error.message)) throw error;
+    }
+  }
+  return listFormResponses({ form_code: "PEF" });
+}
+
 export function getPffUltrasoundContext(pregnancyId) {
+  if (!pregnancyId) return { images: [], marked: false };
   const db = getDb();
   let remote = [];
   let authoritative = false;
   try { const saved = db.getFirstSync("SELECT value FROM sync_meta WHERE key = ?", [KEY]); authoritative = !!saved; remote = JSON.parse(saved?.value || "[]"); } catch {}
-  const local = listFormResponses({}).filter(row => String(row.form_code).toUpperCase() === "PEF" && !["held", "rejected", "duplicate", "superseded", "invalid_rejected", "held_for_review"].includes(row.server_response_status));
+  const local = localEnrollmentReports(db, pregnancyId, authoritative).filter(row => String(row.form_code).toUpperCase() === "PEF" && !["held", "rejected", "duplicate", "superseded", "invalid_rejected", "held_for_review"].includes(row.server_response_status));
   for (const row of local) {
     if (authoritative && !["pending", "upload_error"].includes(row.sync_status)) continue;
     if (remote.some(item => item.form_response_id === row.id)) continue;
     let answers; try { answers = typeof row.answers_json === "string" ? JSON.parse(row.answers_json) : row.answers_json || {}; } catch { continue; }
     if (answers.pef_pregnancy_id !== pregnancyId) continue;
     const images = (answers.pef_ultrasound_reports?.reports || []).flatMap(report => (report.images || []).filter(image => image.attachment_id).map(image => ({ ...image, ultrasound_date: report.ultrasound_date })));
-    for (const image of images) {
-      const attachment = db.getFirstSync("SELECT local_uri FROM form_attachments WHERE attachment_id = ?", [image.attachment_id]);
-      image.local_uri = attachment?.local_uri || image.local_uri;
-    }
     remote.push({ form_response_id: row.id, pregnancy_id: pregnancyId, images });
   }
   const result = selectPffUltrasoundContext(remote, pregnancyId);

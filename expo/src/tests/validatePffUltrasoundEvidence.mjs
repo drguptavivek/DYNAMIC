@@ -61,3 +61,20 @@ assert.equal(getPffUltrasoundContext("p").images[0].local_uri,"file:///own.jpg")
 model.setValue("pff_pregnancy_id","p");model.refreshPffUltrasoundContext();
 assert.equal(model.getVariable("pff_has_pef_images"),true);
 console.log("Synced canonical pregnancy preserves PEF images for the saved display ID without reviving stale evidence");
+
+const enrollments = sqlite.prepare("INSERT INTO form_responses (id,form_code,form_version,household_id,subject_id,answers_json,submitted_at,sync_status) VALUES(?,?,?,?,?,?,?,?)");
+for (let i = 0; i < 50; i++) {
+  enrollments.run(`queued-${i}`, i % 2 ? "HHQ" : "PEF", "1", "h", `p-${i}`,
+    JSON.stringify({ pef_pregnancy_id: `p-${i}`, notes: "x".repeat(32768) }), "now", "pending");
+}
+let loaded = 0;
+const read = db.getAllSync;
+db.getAllSync = (sql, args) => {
+  const result = read(sql, args);
+  if (/FROM form_responses/i.test(sql)) loaded += result.length;
+  return result;
+};
+for (let i = 0; i < 50; i++) getPffUltrasoundContext(`p-${i}`);
+assert.equal(loaded, 25, "each interview fetches only its own pending PEF");
+assert.equal(db.getFirstSync("SELECT count(*) n FROM form_responses WHERE sync_status='pending'").n, 50);
+sqlite.close();

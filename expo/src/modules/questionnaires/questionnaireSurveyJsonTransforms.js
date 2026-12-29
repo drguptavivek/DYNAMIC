@@ -1039,18 +1039,15 @@ function applyWqPregnantInterviewContinuation(surveyJson) {
 }
 
 function applyWqSectionAvailability(surveyJson) {
-  const ageGuards = {
-    [WQ_HEALTH_PAGE_NAME]: "{wq_age_last_birthday} notempty and {wq_age_last_birthday} >= 18 and {wq_age_last_birthday} <= 44",
-    [WQ_BIOMARKERS_PAGE_NAME]: "{wq_age_last_birthday} empty or {wq_age_last_birthday} <= 44",
-  };
+  const ageGuard = "{wq_age_last_birthday} notempty and {wq_age_last_birthday} >= 18 and {wq_age_last_birthday} <= 44";
   return {
     ...surveyJson,
     pages: surveyJson.pages.map((page) => {
       if (page.name === WQ_HUSBAND_BACKGROUND_PAGE_NAME) {
         return { ...page, visibleIf: "false" };
       }
-      const ageGuard = ageGuards[page.name];
-      if (ageGuard && !(page.visibleIf || "").includes(ageGuard)) {
+      if ([WQ_HEALTH_PAGE_NAME, WQ_BIOMARKERS_PAGE_NAME].includes(page.name) &&
+          !(page.visibleIf || "").includes(ageGuard)) {
         return { ...page, visibleIf: page.visibleIf ? `(${page.visibleIf}) and (${ageGuard})` : ageGuard };
       }
       return page;

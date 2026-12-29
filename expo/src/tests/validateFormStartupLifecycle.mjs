@@ -52,7 +52,7 @@ const react = {
     if (!callback.toString().includes("delayedRevisionTimerRef")) return;
     if (!slots[index] || !sameDeps(slots[index].deps, deps)) {
       slots[index]?.cleanup?.();
-      slots[index] = { deps, cleanup: callback() };
+      slots[index] = { deps, replay: callback, cleanup: callback() };
     }
   },
 };
@@ -127,6 +127,11 @@ render();
 assert.equal(models.length, 1, "ordinary rerenders reuse the live model");
 // Device settings/context refreshes must not restore the original draft over live answers.
 const liveModel = models[0];
+const lifecycle = slots.find(slot => slot?.replay);
+lifecycle.cleanup();
+lifecycle.cleanup = lifecycle.replay();
+await Promise.resolve();
+assert.equal(liveModel.isDisposed, false, "React effect replay must not dispose the live survey");
 const consentField = "hhq_consent_study_provide_pis_explain_study_adult_member";
 liveModel.setValue("hhq_competent_respondent_available", 1);
 liveModel.setValue(consentField, 1);
@@ -214,6 +219,11 @@ assert.equal(savedDrafts.length, savesBeforeNoop, "Selecting the current languag
 languageControl().props.onChange("default");
 render();
 assert.equal(models.length, beforeLanguageModels);
+const outstandingSave = currentRenderer().props.onSaveDraft({ silent: true });
+liveModel.setValue("hhq_household_head_name", "Edited while saving");
+await outstandingSave;
+await languageNodes(render()).find(node => node.type === "Pressable" && node.props.accessibilityLabel === "Close questionnaire").props.onPress();
+assert.equal(savedDrafts.at(-1).payload.hhq_household_head_name, "Edited while saving", "Close must save edits made during the previous save");
 // Restore an available, consenting household draft; only that branch exposes the roster.
 draftSlot.value = { key, loading: false, draft: { draft_id: "saved", json_payload: { hhq_competent_respondent_available: 1, hhq_consent_study_provide_pis_explain_study_adult_member: 1, hhq_household_head_name: "Saved head", hhq_household_members: [{ member_name: "Saved member", member_age_years: 30, member_sex: 2 }] } } };
 render();
@@ -461,6 +471,8 @@ for (const changeInterview of [
   previousModel.setValue("hhq_household_head_name", `Pending old model ${count}`);
   assert.equal(revisionTimers.size, 1);
   changeInterview(); render();
+  await Promise.resolve();
+  assert.equal(previousModel.isDisposed, true, "A replaced interview must release SurveyJS resources");
   assert.equal(revisionTimers.size, 0, "Replacing a model cancels its queued trailing display update");
   assert.equal(models.length, count, "A different interview must wait for its draft lookup");
   const nextKey = slots.find((slot) => typeof slot?.value === "string" && slot.value.includes('"formCode":"HHQ"')).value;
@@ -513,5 +525,6 @@ assert.equal(savedDrafts.length, savesBeforeReadFailure, "Recovery failure canno
 assert.match(textContent(blockedTree), /saved answers remain/);
 button(blockedTree, "Close").props.onPress();
 assert.equal(closeCalls, 1, "A failed recovery read remains closable so the worker can reopen and retry");
-models.forEach((model) => model.dispose());
+await Promise.resolve();
+assert.ok(models.every(model => model.isDisposed), "The actual component must release every previous household survey");
 console.log(`HHQ startup lifecycle passed: 3 initial model builds reduced to 1; host model construction ${timings.map((time) => time.toFixed(1)).join(", ")} ms. No hidden household query during interview.`);

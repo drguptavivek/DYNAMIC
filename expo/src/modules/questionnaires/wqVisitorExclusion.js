@@ -73,10 +73,13 @@ export function applyWqVisitorSurveyRouting(surveyJson) {
     `({${WQ_RESIDENCE_DURATION_FIELD}} empty or {${WQ_RESIDENCE_DURATION_FIELD}} != ${WQ_VISITOR_VALUE})`;
   surveyJson.pages.forEach((page, index) => {
     if (index <= residencePageIndex || index === outcomePageIndex) return;
+    // A prepared BWQ may be reused across interviews.
+    if (page.visibleIf === continueCondition || page.visibleIf?.endsWith(` and ${continueCondition}`)) return;
     page.visibleIf = page.visibleIf ? `(${page.visibleIf}) and ${continueCondition}` : continueCondition;
   });
   const outcomePage = surveyJson.pages[outcomePageIndex];
   const visitorCondition = `{${WQ_RESIDENCE_DURATION_FIELD}} = ${WQ_VISITOR_VALUE}`;
+  if (outcomePage.visibleIf === visitorCondition || outcomePage.visibleIf?.endsWith(` or ${visitorCondition}`)) return surveyJson;
   outcomePage.visibleIf = outcomePage.visibleIf
     ? `(${outcomePage.visibleIf}) or ${visitorCondition}`
     : visitorCondition;

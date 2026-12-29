@@ -2,7 +2,7 @@
 
 ## Follow-up visit context and transfer
 
-For PFF use the matching PEF enrollment date as the first contact and prefer the most recent earlier completed PFF for later rounds. Sync supplies scoped visit dates and the enrolled husband name with effective corrections. Preserve unsent local edits. Q37 is limited to Bareilly, subject to the usual visit skips. BWQ Biomarkers is inapplicable above age 44.
+For PFF use the matching PEF enrollment date as the first contact and prefer the most recent earlier completed PFF for later rounds. Sync supplies scoped visit dates and the enrolled husband name with effective corrections. Preserve unsent local edits. Q37 is limited to Bareilly, subject to the usual visit skips. BWQ Other Health Issues and Biomarkers require a recorded age of 18?44 inclusive.
 
 Limit concurrent attachment uploads to two. Wait for all outcomes before pushing linked responses. Keep the saved image quality. Large pull and draft responses can use gzip when negotiated. Recheck assignments on each request and perform full-scope task repairs on the first page.
 

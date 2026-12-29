@@ -6,7 +6,7 @@ import * as taskRepository from "../tasks/taskRepository.js";
 import { formatSyncCompletionMessage } from "./syncWorkflow.js";
 import { describeNetworkError } from "../../lib/networkErrors.js";
 
-export function SyncScreen({ onClockStatusChange, onSyncComplete } = {}) {
+export function SyncScreen({ clockStatus, onClockStatusChange, onSyncComplete } = {}) {
   const [lastSync, setLastSync] = useState(null);
   const [pendingSummary, setPendingSummary] = useState({
     responses: 0,
@@ -18,7 +18,6 @@ export function SyncScreen({ onClockStatusChange, onSyncComplete } = {}) {
   const [syncProgress, setSyncProgress] = useState("");
   const [syncMessage, setSyncMessage] = useState(null);
   const [syncError, setSyncError] = useState(null);
-  const [clockStatus, setClockStatus] = useState(null);
 
   const loadSyncInfo = useCallback(async () => {
     try {
@@ -28,7 +27,6 @@ export function SyncScreen({ onClockStatusChange, onSyncComplete } = {}) {
       const assigned = syncService.getAssignedLocalities();
       setLocalities(assigned);
       const currentClockStatus = syncService.getClockStatus();
-      setClockStatus(currentClockStatus);
       if (typeof onClockStatusChange === "function") {
         onClockStatusChange(currentClockStatus);
       }

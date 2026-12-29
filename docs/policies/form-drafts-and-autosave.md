@@ -6,6 +6,10 @@ This policy is canonical even where implementation still lags. Code should move 
 
 Drafts are mutable recovery state, saved locally first and optionally backed up to the server. Submitted form responses are immutable evidence. Do not store drafts as submitted responses with a draft status.
 
+On backgrounding, snapshot dirty answers and pause periodic autosave. On close, release the survey model, subscriptions and timers after capturing the answers. An earlier save must never mark later edits as saved. Reuse the existing worklist when returning from interviews. Memory cleanup may discard disposable display caches only. Keep pending submissions, draft answers, events, assignments and attachment files available offline.
+
+For new Android ultrasound and ANC photos from the camera or gallery, save the original in app storage first. Try compression even for photos under 100 KiB. Preview and queue the same copy only if it is smaller. Aim for 100 KiB, with a 2,000-pixel maximum long edge on the reduced copy and JPEG quality steps of 88, 83 and 78. Allow larger files to preserve detail. Fall back to the original when conversion fails or produces no savings. Leave existing queued photos unchanged.
+
 ## Draft Scope
 
 A draft can exist only for:

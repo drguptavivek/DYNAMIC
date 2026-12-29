@@ -13,12 +13,20 @@ private class FakeDriver : LocationDriver {
   var instantFix: LocationFix? = null
   var scheduleThrows = false
   var permissionThrows = false
+  val cached = mutableMapOf<String, LocationFix>()
+  val cacheReads = mutableListOf<String>()
+  val disabledOnStart = mutableSetOf<String>()
   override fun nowNanos() = now
+  override fun lastKnown(provider: String): LocationFix? {
+    cacheReads.add(provider)
+    return cached.getValue(provider) // Also exercise unavailable-cache exceptions.
+  }
   override fun start(provider: String, receive: (LocationFix) -> Unit, availability: (String, Boolean) -> Unit) {
     starts.add(provider)
     if (permissionThrows) throw SecurityException("permission revoked")
     if (provider in failures) throw IllegalArgumentException("provider failed")
     this.receive = receive; this.availability = availability
+    if (provider in disabledOnStart) availability(provider, false)
     instantFix?.let(receive)
   }
   override fun stop() { stopCount++; if (stopThrows) throw IllegalStateException("native cleanup failed") }
@@ -34,6 +42,43 @@ private class FakeDriver : LocationDriver {
 fun main() {
   var cases = 0
   fun test(run: () -> Unit) { run(); cases++ }
+  val all = listOf("fused", "gps", "network")
+  test {
+    val driver = FakeDriver()
+    driver.cached["fused"] = driver.fix(25.0, "fused", driver.now - 1_000_000_000)
+    val results = mutableListOf<LocationFix?>()
+    LocationCapture(driver, 60_000, { code, fix -> check(code == null); results.add(fix) }).start(all)
+    check(driver.starts == all && driver.cacheReads == listOf("fused"))
+    driver.timeout!!()
+    driver.receive!!(driver.fix())
+    check(results.single()?.provider == "fused" && driver.stopCount == 1 && driver.timerCancelled)
+  }
+  for (invalid in listOf("old", "future", "mismatched", "coarse", "missing", "invalid")) test {
+    val driver = FakeDriver()
+    driver.cached["fused"] = when (invalid) {
+      "old" -> driver.fix(5.0, "fused", driver.now - 1_000_000_001)
+      "future" -> driver.fix(5.0, "fused", driver.now + 1)
+      "mismatched" -> driver.fix(5.0, "gps")
+      "coarse" -> driver.fix(25.01, "fused")
+      "missing" -> driver.fix(Double.NaN, "fused")
+      else -> driver.fix(5.0, "fused").copy(longitude = 181.0)
+    }
+    var accepted: LocationFix? = null
+    LocationCapture(driver, 60_000, { code, fix -> check(code == null); accepted = fix }).start(all)
+    check(driver.cacheReads == all && accepted == null)
+    driver.receive!!(driver.fix(20.0, "fused"))
+    check(accepted?.provider == "fused" && driver.stopCount == 1 && driver.timerCancelled)
+  }
+  for (failure in listOf("disabled", "failed")) test {
+    val driver = FakeDriver()
+    if (failure == "disabled") driver.disabledOnStart.add("fused") else driver.failures.add("fused")
+    driver.cached["fused"] = driver.fix(5.0, "fused")
+    driver.cached["network"] = driver.fix(18.0, "network")
+    var accepted: LocationFix? = null
+    LocationCapture(driver, 60_000, { code, fix -> check(code == null); accepted = fix }).start(all)
+    check(driver.cacheReads == listOf("gps", "network"))
+    check(accepted?.provider == "network" && driver.stopCount == 1 && driver.timerCancelled)
+  }
   test {
     val driver = FakeDriver(); val outcomes = mutableListOf<Pair<String?, LocationFix?>>()
     val capture = LocationCapture(driver, 60_000, { code, fix -> outcomes.add(code to fix) })

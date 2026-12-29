@@ -82,6 +82,29 @@ try {
   const pagedPull = new Function(...Object.keys(dependencies), `return (${pullSource});`)(...Object.values(dependencies));
   await pagedPull();
   assert.equal(page, 2);
+  const seen = [];
+  let pages = [];
+  dependencies.getLastSyncAt = () => meta.get("last_sync");
+  dependencies.fetch = async url => {
+    seen.push(new URL(url).searchParams.get("entity_snapshot"));
+    const data = pages.shift();
+    if (!data) throw new Error("interrupted page");
+    return { ok: true, json: async () => ({ data }) };
+  };
+  const nativePull = new Function(...Object.keys(dependencies), `return (${pullSource});`)(...Object.values(dependencies));
+  const finalPage = { sync_cursor: meta.get("last_sync"), entity_snapshot: "complete" };
+  pages = [finalPage, { next_page_token: "second" }, finalPage];
+  await nativePull({ nativeSnapshot: true });
+  const delta = await nativePull({ nativeSnapshot: true });
+  assert.equal(delta.pulledOpenTasks, undefined, "delta counts cannot describe all open tasks");
+  assert.deepEqual(seen, ["initial", "complete", "complete"]);
+  pages = [{ next_page_token: "interrupted" }];
+  await assert.rejects(nativePull({ nativeSnapshot: true }));
+  pages = [{ sync_cursor: finalPage.sync_cursor }, finalPage, finalPage];
+  await nativePull({ nativeSnapshot: true });
+  await nativePull({ nativeSnapshot: true });
+  await nativePull({ nativeSnapshot: true, authoritativeHouseholdIds: ["forced"] });
+  assert.deepEqual(seen.slice(-3), ["initial", "initial", "initial"], "recover fully after interruption, legacy API or conflict");
   assert.equal(localTask().status, "open", "status updates on later pages must also reopen the task within the same complete Sync");
   console.log("Household reopen Sync: actual pull response-before-task ordering, unchanged evidence, one-pull reopening and old-order second-pull recovery passed against isolated SQLite.");
 } finally { sqlite.close(); }

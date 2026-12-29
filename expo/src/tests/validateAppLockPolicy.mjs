@@ -94,14 +94,15 @@ let locked = false;
 const pendingLocks = new Map();
 let timerId = 0;
 let lastLockDelay;
+let foregroundClockChecks = 0;
 new Function("AppState", "appLockTimerRef", "appStateRef", "user", "appLockConfigured",
   "getAppLockMediaActivityGraceMs", "clearAppLockMediaActivityReturnGrace", "markAppLockMediaActivityBackground", "subscribeAppLockMediaActivity", "setTimeout", "clearTimeout", "setAppLocked",
-  "refreshClockGuard",
+  "recheckClockWarning",
   fieldAppProviderSource.slice(listenerStart, listenerEnd))(
   { addEventListener: (_event, listener) => { changeAppState = listener; } },
   { current: null }, { current: "active" }, user, true, getAppLockMediaActivityGraceMs, clearAppLockMediaActivityReturnGrace, markAppLockMediaActivityBackground, subscribeAppLockMediaActivity,
   (callback, delay) => { lastLockDelay = delay; pendingLocks.set(++timerId, callback); return timerId; },
-  (id) => pendingLocks.delete(id), (value) => { locked = value; }, () => {},
+  (id) => pendingLocks.delete(id), (value) => { locked = value; }, () => { foregroundClockChecks++; },
 );
 let grantPermission;
 let watchStarted = false;
@@ -119,6 +120,7 @@ assert.equal(locked, false, "location permission prompt must not immediately ope
 assert.equal(pendingLocks.size, 1, "permission prompt uses the existing bounded grace");
 assert.equal(lastLockDelay, 60000, "GPS permission retains its one-minute bound");
 changeAppState("active");
+assert.equal(foregroundClockChecks, 1, "returning from settings rechecks any clock warning");
 assert.equal(pendingLocks.size, 0, "returning from permission prompt cancels pending PIN lock");
 assert.equal(locked, false);
 grantPermission({ granted: true });

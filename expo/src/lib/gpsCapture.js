@@ -45,14 +45,21 @@ export function startHouseholdGpsCapture(location, { now = Date.now, elapsedNow 
     if (code) rejectResult(new Error(code));
     else resolveResult(gps);
   }
-  const timer = schedule(() => finish("gps_timeout"), 60000);
+  // Android stops sensors at 60s. Allow the bridge to deliver that result on busy tablets.
+  const timer = schedule(() => finish("gps_timeout"), location.nativeCapture ? 61500 : 60000);
   async function checkServices() {
     const enabled = await location.hasServicesEnabledAsync();
     if (finished) return;
     if (!enabled) return finish("gps_services_disabled");
     servicesTimer = schedule(() => checkServices().catch(() => finish("gps_capture_failed")), 2000);
   }
-  (async () => {
+  async function ensurePermission() {
+    // Android checks both precise access and enabled providers when starting capture.
+    if (location.nativeCapture && location.getForegroundPermissionsAsync) {
+      const existing = await location.getForegroundPermissionsAsync().catch(() => null);
+      if (finished) return;
+      if (existing?.granted && existing.android?.accuracy === "fine") return true;
+    }
     const enabled = await location.hasServicesEnabledAsync();
     if (finished) return;
     if (!enabled) return finish("gps_services_disabled");
@@ -72,6 +79,11 @@ export function startHouseholdGpsCapture(location, { now = Date.now, elapsedNow 
     const stillEnabled = await location.hasServicesEnabledAsync();
     if (finished) return;
     if (!stillEnabled) return finish("gps_services_disabled");
+    return true;
+  }
+  (async () => {
+    if (!await ensurePermission() || finished) return;
+    if (location.nativeCapture && elapsedNow() - elapsedStarted >= 60000) return finish("gps_timeout");
     onCheckingSettings();
     // Location/Precise permission alone can leave Android's fused provider settings unsatisfied.
     systemPromptActive = true;

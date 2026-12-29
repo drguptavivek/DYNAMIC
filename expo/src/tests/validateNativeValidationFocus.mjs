@@ -15,7 +15,7 @@ const compiled = transformSync(source, { babelrc: false, configFile: false,
   plugins: ["@babel/plugin-transform-react-jsx", "@babel/plugin-transform-modules-commonjs"] }).code;
 const sameDeps = (a, b) => a && b && a.length === b.length && a.every((value, index) => Object.is(value, b[index]));
 
-function mount(model, { width = 390, compactPager = false, validationFocusRequest, onCompleteRequested } = {}) {
+function mount(model, { width = 390, compactPager = false, validationFocusRequest, onCompleteRequested, questionBatchSize = Infinity } = {}) {
   const slots = [], effects = [], frames = [], scrolls = [];
   const keyboardListeners = new Map(), timers = new Map();
   let timerSequence = 0;
@@ -37,13 +37,14 @@ function mount(model, { width = 390, compactPager = false, validationFocusReques
     "react-native": { Platform: { OS: "web" }, Keyboard: { addListener: (name, callback) => {
       keyboardListeners.set(name, callback); return { remove() { keyboardListeners.delete(name); } };
     } },
-      useWindowDimensions: () => ({ width }), StyleSheet: { create: (styles) => styles },
+      useWindowDimensions: () => ({ width, height: 800 }), StyleSheet: { create: (styles) => styles },
       View: "View", ScrollView: "ScrollView", Text: "Text", Pressable: "Pressable" },
     "@expo/vector-icons/MaterialCommunityIcons": "Icon",
     "./nativeSurveyModel.js": native, "./nativeValidationFocus.js": focus,
     "./questionRenderMemo.js": memo, "./renderers/NativeQuestionRenderer.js": { NativeQuestionRenderer: "Question" },
     "./SectionNavigator.js": { SectionNavigator: "Sections" }, "../../modules/questionnaires/surveyNavigation.js": navigation,
     "../../lib/nativeFormText.js": nativeText,
+    "../../lib/devicePerformance.js": { devicePerformance: { questionBatchSize } },
   };
   const context = { exports: {}, require: (id) => { assert.ok(id in imports, `Unexpected import ${id}`); return imports[id]; },
     requestAnimationFrame: (callback) => { frames.push(callback); return frames.length; }, cancelAnimationFrame() {},
@@ -110,6 +111,31 @@ for (const [width, compactPager] of [[390, false], [1280, false], [390, true]]) 
   assert.notEqual(renderer.request().question, panel.panels[0].getQuestionByName("detail"));
 }
 
+for (const questionBatchSize of [4, 8]) {
+  const longForm = createSurveyModel({ pages: [
+    { name: "long", elements: Array.from({ length: 26 }, (_, i) => ({
+      type: "text", name: "item" + i, isRequired: i === 24,
+    })) },
+    { name: "end", elements: [{ type: "text", name: "last" }] },
+  ] });
+  const ui = mount(longForm, { questionBatchSize });
+  const rows = () => ui.nodes().filter(node => node.type === "Question");
+  const scroll = () => ui.nodes().find(node => node.type === "ScrollView");
+  assert.equal(rows().length, questionBatchSize);
+  scroll().props.onContentSizeChange(390, 500);
+  ui.settle();
+  assert.equal(rows().length, 2 * questionBatchSize);
+  scroll().props.onScroll({ nativeEvent: { contentSize: { height: 3200 }, contentOffset: { y: 2100 }, layoutMeasurement: { height: 800 } } });
+  ui.settle();
+  assert.equal(rows().length, 3 * questionBatchSize);
+  await ui.next();
+  assert.equal(longForm.currentPage.name, "long");
+  assert.ok(rows().some(row => row.props.question.name === "item24"));
+  assert.equal(ui.request().question.name, "item24");
+  longForm.setValue("item24", "done");
+  await ui.next();
+  assert.equal(longForm.currentPage.name, "end");
+}
 const crossPage = fourChildren();
 const keyboardModel = fourChildren();
 const keyboardRenderer = mount(keyboardModel);

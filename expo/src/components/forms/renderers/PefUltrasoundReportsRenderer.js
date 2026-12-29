@@ -203,7 +203,8 @@ export function PefUltrasoundReportsRenderer({
       const options = {
         mediaTypes: ["images"],
         allowsEditing: false,
-        quality: 0.8,
+        // Android ImagePicker uses its raw file exporter at maximum quality.
+        quality: 1,
         exif: false,
         selectionLimit: 1,
       };

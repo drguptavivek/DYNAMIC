@@ -18,6 +18,7 @@ export default function SyncRoute() {
   return (
     <FieldAppShell route={{ view: "sync" }} title="Sync Status">
       <SyncScreen
+        clockStatus={app.clockStatus}
         onClockStatusChange={app.setClockStatus}
         onSyncComplete={handleSyncComplete}
       />

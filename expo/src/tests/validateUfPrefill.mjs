@@ -102,7 +102,7 @@ assert.equal(buildUfIdentityPrefill([], task, { ...member, husband_name: "Invent
 assert.equal(mergePrefillIntoBlankValues({ uf_husband_name: "Verified draft husband" }, recovered.prefill).uf_husband_name,
   "Verified draft husband", "Recovery never replaces a nonblank UF draft answer");
 
-sqlite.exec(`CREATE TABLE form_responses (id TEXT PRIMARY KEY, form_code TEXT, household_id TEXT, site_id INTEGER,
+sqlite.exec(`CREATE TABLE form_responses (id TEXT PRIMARY KEY, task_id TEXT, form_code TEXT, household_id TEXT, site_id INTEGER,
   subject_type TEXT, subject_id TEXT, sync_status TEXT, server_response_status TEXT, submitted_at TEXT, created_at TEXT, answers_json TEXT);
   CREATE TABLE pregnancies (pregnancy_id TEXT, woman_id TEXT);
   CREATE TABLE household_members (individual_id TEXT, household_id TEXT, member_name TEXT);`);

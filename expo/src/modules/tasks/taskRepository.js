@@ -70,8 +70,8 @@ function hasResumableLegacyUuf(db, task) {
    (!draft.subject_id || draft.subject_id === task.subject_id) &&
    (!draft.subject_type || draft.subject_type === task.subject_type));
 }
-function withdrawScheduledUufTasks(db) {
- for(const task of db.getAllSync("SELECT * FROM follow_up_tasks WHERE UPPER(task_type)='UF' AND status IN ('open','planned','pending','due','urgent','overdue','in_progress','disabled')")) {
+function withdrawScheduledUufTasks(db, selectedTask = null) {
+ for(const task of selectedTask ? [selectedTask] : db.getAllSync("SELECT * FROM follow_up_tasks WHERE UPPER(task_type)='UF' AND status IN ('open','planned','pending','due','urgent','overdue','in_progress','disabled')")) {
   if(hasFinalizedUufEvidence(db,task))continue;
   if(hasResumableLegacyUuf(db,task)) {
    db.runSync("UPDATE follow_up_tasks SET status='in_progress', lifecycle_status='in_progress' WHERE id=?",[task.id]);
@@ -81,7 +81,16 @@ function withdrawScheduledUufTasks(db) {
  }
 }
 
-function protectWomanTask(db, task, now, exclusions) {
+// Reuse read-only evidence for repeated visits only within one synchronous task batch.
+function readBatchEvidence(cache, key, read) {
+  if (cache?.has(key)) return cache.get(key);
+  const result = read();
+  cache?.set(key, result);
+  return result;
+}
+
+function protectWomanTask(db, task, now, cache) {
+  const exclusions = cache?.exclusions;
  if(String(task.task_type).toUpperCase()==='UF'&&!['completed','completed_on_time','completed_late','closed','closed_final_reason','missed','cancelled','superseded'].includes(task.status)&&!hasFinalizedUufEvidence(db,task)) {
   if(hasResumableLegacyUuf(db,task)) task={...task,status:'in_progress',lifecycle_status:'in_progress'};
   else return {...task,status:'cancelled',lifecycle_status:'cancelled',closed_reason:'uuf_contextual_only',updated_at:now};
@@ -97,19 +106,21 @@ function protectWomanTask(db, task, now, exclusions) {
       closed_reason: exclusion?.reason_text ?? exclusion?.reason ?? "household_excluded", updated_at: now };
   }
   if (task.child_id || ["child", "household"].includes(task.subject_type) || task.task_type === "HHQ") return task;
-  const pregnancy = db.getFirstSync("SELECT * FROM pregnancies WHERE pregnancy_id = ?",
-    [task.pregnancy_id || task.subject_id]);
+  const pregnancyId = task.pregnancy_id || task.subject_id;
+  const pregnancy = readBatchEvidence(cache?.pregnancies, pregnancyId, () =>
+    db.getFirstSync("SELECT * FROM pregnancies WHERE pregnancy_id = ?", [pregnancyId]));
   const womanId = task.woman_id || pregnancy?.woman_id || task.subject_id;
   if (String(task.task_type).toUpperCase() === "PSF" &&
       ["open", "planned", "pending", "due", "overdue", "urgent", "in_progress", "disabled"].includes(task.status || "open") &&
-      !db.getFirstSync("SELECT id FROM form_responses WHERE form_code = 'PSF' AND (task_id = ? OR (task_key IS NOT NULL AND task_key = ?)) AND COALESCE(server_response_status, '') NOT IN ('held', 'rejected', 'duplicate', 'superseded') LIMIT 1", [task.id, task.task_key || null]) &&
-      !isLocalPsfAgeEligible(db, womanId)) return { ...task, status: "cancelled", lifecycle_status: "cancelled",
+      !readBatchEvidence(cache?.ages, womanId, () => isLocalPsfAgeEligible(db, womanId)) &&
+      !db.getFirstSync("SELECT id FROM form_responses WHERE form_code = 'PSF' AND (task_id = ? OR (task_key IS NOT NULL AND task_key = ?)) AND COALESCE(server_response_status, '') NOT IN ('held', 'rejected', 'duplicate', 'superseded') LIMIT 1", [task.id, task.task_key || null])) return { ...task, status: "cancelled", lifecycle_status: "cancelled",
         closed_reason: "psf_age_ineligible", updated_at: now };
 
   if (["PSF", "PEF", "PFF", "POF", "BAF", "SBF", "NFF", "CDF"].includes(String(task.task_type).toUpperCase()) &&
       !["completed", "completed_on_time", "completed_late", "missed", "cancelled", "superseded", "closed", "closed_final_reason"].includes(task.status)) {
-    const pendingStops = db.getAllSync(`SELECT answers_json, task_id, task_key FROM form_responses WHERE household_id = ? AND subject_id = ?
-      AND form_code = 'PSF' AND sync_status = 'pending'`, [task.household_id, womanId]);
+    const pendingStops = readBatchEvidence(cache?.stops, JSON.stringify([task.household_id, womanId]), () =>
+      db.getAllSync(`SELECT answers_json, task_id, task_key FROM form_responses WHERE household_id = ? AND subject_id = ?
+      AND form_code = 'PSF' AND sync_status = 'pending'`, [task.household_id, womanId]));
     for (const row of pendingStops) {
       const answers = typeof row.answers_json === "string" ? JSON.parse(row.answers_json) : row.answers_json;
       if (getPsfAnswerConflict(answers)) continue;
@@ -127,7 +138,7 @@ function protectWomanTask(db, task, now, exclusions) {
       }
     }
   }
-  return getDeceasedWoman(db, womanId) ? cancelWomanTask(task, now) : task;
+  return readBatchEvidence(cache?.deceased, womanId, () => getDeceasedWoman(db, womanId)) ? cancelWomanTask(task, now) : task;
 }
 
 export function terminateLocalWoman({ womanId, pregnancyId, householdId, timestamp = new Date().toISOString() }) {
@@ -255,24 +266,22 @@ export function deduplicateLocalTasks() {
     return 0;
   }
 
-  const groups = new Map();
+  const winners = new Map();
+  const duplicateIds = [];
   for (const row of rows) {
     const key = localSemanticTaskKey(row);
     if (!key) continue;
-    const group = groups.get(key) || [];
-    group.push(row);
-    groups.set(key, group);
-  }
-
-  const duplicateIds = [];
-  for (const group of groups.values()) {
-    if (group.length < 2) continue;
-    group.sort((left, right) =>
-      String(left.target_date || "").localeCompare(String(right.target_date || "")) ||
-      String(right.updated_at || "").localeCompare(String(left.updated_at || "")) ||
-      String(left.id || "").localeCompare(String(right.id || "")),
-    );
-    duplicateIds.push(...group.slice(1).map((row) => row.id).filter(Boolean));
+    const best = winners.get(key);
+    if (!best) {
+      winners.set(key, row);
+      continue;
+    }
+    const order = String(row.target_date || "").localeCompare(String(best.target_date || "")) ||
+      String(best.updated_at || "").localeCompare(String(row.updated_at || "")) ||
+      String(row.id || "").localeCompare(String(best.id || ""));
+    const duplicate = order < 0 ? best : row;
+    if (duplicate.id) duplicateIds.push(duplicate.id);
+    if (order < 0) winners.set(key, row);
   }
   if (duplicateIds.length === 0) return 0;
 
@@ -619,10 +628,15 @@ export function getTasksByIdentities(identities) {
 
 export function getTask(id) {
   const db = getDb();
-  withdrawAgeIneligiblePsfTasks(db);
-  withdrawScheduledUufTasks(db);
   try {
-    const task = db.getFirstSync("SELECT * FROM follow_up_tasks WHERE id = ?", [id]);
+    const sql = "SELECT * FROM follow_up_tasks WHERE id = ?";
+    let task = db.getFirstSync(sql, [id]);
+    if (task && ["open", "planned", "pending", "due", "overdue", "urgent", "in_progress", "disabled"].includes(task.status)) {
+      const type = String(task.task_type).toUpperCase();
+      if (type === "PSF") withdrawAgeIneligiblePsfTasks(db, task);
+      if (type === "UF") withdrawScheduledUufTasks(db, task);
+      if (type === "PSF" || type === "UF") task = db.getFirstSync(sql, [id]);
+    }
     return task || null;
   } catch (error) {
     console.error("Error getting task:", error);
@@ -825,14 +839,16 @@ export function saveTaskBatch(tasks, existingTasks = []) {
   // The worklist has already loaded these rows synchronously for reconciliation.
   const previous = new Map(existingTasks.map(row => [row.id, row]));
   const writtenKeys = new Set();
-  const exclusions = new Map();
+  const evidence = {
+    exclusions: new Map(), pregnancies: new Map(), ages: new Map(), stops: new Map(), deceased: new Map(),
+  };
   const db = getDb();
   const now = new Date().toISOString();
 
   try {
     db.runSync("BEGIN TRANSACTION");
     for (let task of tasks) {
-      task = protectWomanTask(db, task, now, exclusions);
+      task = protectWomanTask(db, task, now, evidence);
       const {
         id,
         task_key,

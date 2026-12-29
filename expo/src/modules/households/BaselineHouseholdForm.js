@@ -275,6 +275,8 @@ export function BaselineHouseholdForm({
   const draftLookupStartedKeyRef = useRef(null);
   const messageTimerRef = useRef(null);
   const delayedRevisionTimerRef = useRef(null);
+  const consentTimerRef = useRef(null);
+  const activeModelRef = useRef(null);
 
   const draftContext = useMemo(() => ({
     formCode: form.form_code,
@@ -424,6 +426,7 @@ export function BaselineHouseholdForm({
     isRestoringDraftRef.current = false;
     survey.onValueChanged.add((sender, options) => {
       if (isRestoringDraftRef.current) return;
+      draftMutationVersionRef.current += 1;
       dirtyRef.current = true;
       const nextSnapshot = mergeModelDataIntoDraftSnapshot(
         answerSnapshotRef.current,
@@ -436,6 +439,8 @@ export function BaselineHouseholdForm({
       setRenderAnswerData(nextSnapshot);
       setPreviewSignature("");
       if (options.name === HOUSEHOLD_CONSENT_FIELD) {
+        if (consentTimerRef.current !== null) clearTimeout(consentTimerRef.current);
+        consentTimerRef.current = null;
         const consentDeclined = Number(options.value) === 2;
         if (consentDeclined) {
           memberSummaryConfirmedRef.current = false;
@@ -445,7 +450,8 @@ export function BaselineHouseholdForm({
           setSectionDrawerOpen(false);
           setMemberChecklistStep("a");
           setMessage("Consent declined. The interview ends after this section.");
-          setTimeout(() => {
+          consentTimerRef.current = setTimeout(() => {
+            consentTimerRef.current = null;
             const firstVisiblePageName = sender.firstVisiblePage?.name;
             if (firstVisiblePageName) goToSurveySection(sender, firstVisiblePageName);
             setRevision((value) => value + 1);
@@ -508,9 +514,19 @@ export function BaselineHouseholdForm({
     return survey;
   }, [draftLookup, draftLookupKey]);
 
-  useEffect(() => () => {
-    if (delayedRevisionTimerRef.current !== null) clearTimeout(delayedRevisionTimerRef.current);
-    delayedRevisionTimerRef.current = null;
+  useEffect(() => {
+    activeModelRef.current = model;
+    return () => {
+      activeModelRef.current = null;
+      if (delayedRevisionTimerRef.current !== null) clearTimeout(delayedRevisionTimerRef.current);
+      delayedRevisionTimerRef.current = null;
+      if (consentTimerRef.current !== null) clearTimeout(consentTimerRef.current);
+      consentTimerRef.current = null;
+      // Leave-autosave takes its snapshot synchronously. Allow effect replay to reclaim this model.
+      if (model) Promise.resolve().then(() => {
+        if (activeModelRef.current !== model) model.dispose();
+      });
+    };
   }, [model]);
 
   useEffect(() => {
@@ -588,7 +604,6 @@ export function BaselineHouseholdForm({
       });
       if (!shouldPersist) return { skipped: true };
       draftPersistenceEnabledRef.current = true;
-      draftMutationVersionRef.current += 1;
       applyHhqVisitNo(model, taskContext);
       refreshHouseholdSurveyBehaviors(model, form);
       const liveData = {
@@ -603,6 +618,7 @@ export function BaselineHouseholdForm({
       answerSnapshotRef.current = cloneSurveyData(payload);
       setRenderAnswerData(cloneSurveyData(payload) || {});
       const savedAnswerCount = countDraftAnswers(payload);
+      const savedVersion = ++draftMutationVersionRef.current;
       const endSave = startTiming("draft.save", { form: "HHQ", manual });
       const draft = await saveQuestionnaireDraft({
         ...draftContext,
@@ -615,8 +631,9 @@ export function BaselineHouseholdForm({
         },
       });
       endSave({ answers: savedAnswerCount });
+      if (activeModelRef.current !== model) return draft;
       draftIdRef.current = draft.draft_id;
-      dirtyRef.current = false;
+      if (savedVersion === draftMutationVersionRef.current) dirtyRef.current = false;
       if (!silent) {
         onDraftSaved?.();
         const savedMessage = getNativeFormText(model, "popup_draft_saved", getDraftSavedMessage(locale));
@@ -648,19 +665,34 @@ export function BaselineHouseholdForm({
     [renderAnswerData],
   );
 
+  const saveDraftRef = useRef(saveDraft);
   useEffect(() => {
-    const interval = setInterval(() => {
-      if (dirtyRef.current) saveDraft({ silent: true });
-    }, AUTOSAVE_INTERVAL_MS);
-    const appStateSubscription = AppState.addEventListener("change", (nextState) => {
-      if (nextState !== "active" && dirtyRef.current) saveDraft({ silent: true });
-    });
+    saveDraftRef.current = saveDraft;
+  }, [saveDraft]);
+
+  useEffect(() => {
+    if (!model) return;
+    const saveDirty = () => {
+      if (dirtyRef.current) saveDraftRef.current({ silent: true });
+    };
+    let interval = null;
+    const handleAppState = (nextState) => {
+      if (nextState === "active") {
+        interval ??= setInterval(saveDirty, AUTOSAVE_INTERVAL_MS);
+      } else if (interval !== null) {
+        clearInterval(interval);
+        interval = null;
+        saveDirty();
+      }
+    };
+    handleAppState(AppState.currentState || "active");
+    const appStateSubscription = AppState.addEventListener("change", handleAppState);
     return () => {
       clearInterval(interval);
       appStateSubscription.remove();
-      if (dirtyRef.current) saveDraft({ silent: true });
+      saveDirty();
     };
-  }, [saveDraft]);
+  }, [model]);
 
   if (!model || languageState === "loading") {
     return (
@@ -916,6 +948,7 @@ export function BaselineHouseholdForm({
     applyQuestionnaireLanguageFromLocale(model, selectedLocale);
     answerSnapshotRef.current = mergeModelDataIntoDraftSnapshot(answerSnapshotRef.current, model.data || {}, model);
     setRenderAnswerData(cloneSurveyData(answerSnapshotRef.current));
+    draftMutationVersionRef.current += 1;
     dirtyRef.current = true;
     setPreviewSignature("");
     setFormLocale(selectedLocale);

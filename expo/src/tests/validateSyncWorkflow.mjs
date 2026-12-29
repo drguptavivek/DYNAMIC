@@ -40,7 +40,9 @@ assert.match(syncServiceSource, /await authStore\.refreshStoredSession\(token\)/
 assert.match(syncServiceSource, /getGeneratedTaskKeys\(\s*response\.id, response\.task_id/);
 assert.match(syncServiceSource, /completed forms remain saved on this device/);
 assert.match(syncServiceSource, /Assignment refresh failed \(\$\{statusLabel\}\)/);
-assert.match(syncScreenSource, /SyncScreen\(\{ onClockStatusChange, onSyncComplete \}/);
+assert.match(syncScreenSource, /SyncScreen\(\{ clockStatus, onClockStatusChange, onSyncComplete \}/);
+assert.match(syncRouteSource, /clockStatus=\{app.clockStatus\}/);
+assert.match(syncRouteSource, /onClockStatusChange=\{app.setClockStatus\}/);
 assert.match(syncScreenSource, /await onSyncComplete\(result\)/);
 assert.match(syncScreenSource, /syncService\.syncAll\(\{\s*onProgress:/);
 assert.match(syncScreenSource, /accessibilityLiveRegion="polite"[\s\S]*\{syncProgress\}/);

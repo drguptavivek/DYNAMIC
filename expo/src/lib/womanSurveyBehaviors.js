@@ -187,7 +187,10 @@ export function applyWqDomesticViolenceSiteAccess(model, context = {}) {
 export function shouldCompleteWqInterviewAfterPage(model, pageName) {
   return pageName === "page_05_domestic_violence" || (
     (pageName === "page_06_biomarkers" ||
-      (pageName === "page_02e_reproduction_after_comparison" && Number(model.getValue(WQ_AGE_FIELD)) > 44)) &&
+      (pageName === "page_02e_reproduction_after_comparison" &&
+        model.getPageByName("page_03_other_health_issues")?.isVisible === false &&
+        model.getPageByName("page_06_biomarkers")?.isVisible === false &&
+        Number(model.getValue(WQ_AGE_FIELD)) > 0)) &&
     model?.getPageByName?.("page_05_domestic_violence")?.isVisible === false
   );
 }

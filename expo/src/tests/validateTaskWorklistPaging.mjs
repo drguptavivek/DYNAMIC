@@ -41,7 +41,7 @@ const fakeDb = {
 };
 
 const require = stubOfflineDatabase(fakeDb, import.meta.url);
-const { listTasksPage, saveTask } = require("../modules/tasks/taskRepository.js");
+const { listTasksPage, saveTask, deduplicateLocalTasks, getTask, saveTaskBatch } = require("../modules/tasks/taskRepository.js");
 
 const firstPage = await listTasksPage({ search: "abc", limit: 100, offset: 0 });
 assert.equal(firstPage.tasks.length, 100);
@@ -120,5 +120,38 @@ saveTask({
 const saveCalls = calls.slice(beforeSave).filter((call) => call.method === "runSync");
 assert.equal(saveCalls.length, 1, "creating one task must not rewrite existing task rows");
 assert.ok(!saveCalls.some((call) => /UPDATE follow_up_tasks/i.test(call.sql)));
+
+const visit = {
+  household_id: "h", subject_type: "woman", subject_id: "w", task_type: "PSF",
+  protocol_visit_label: "PSF-1", rules_version: "v1", status: "planned", target_date: "2026-05-01",
+};
+fakeDb.getAllSync = () => [
+  { ...visit, id: "later", target_date: "2026-05-02" },
+  { ...visit, id: "earlier", updated_at: "2026-01-01" },
+  { ...visit, id: "winner", updated_at: "2026-02-01" },
+  { ...visit, id: "another", protocol_visit_label: "PSF-2" },
+  { ...visit, id: "sister", subject_id: "other" },
+];
+const beforeDedup = calls.length;
+assert.equal(deduplicateLocalTasks(), 2);
+assert.deepEqual(calls.slice(beforeDedup).filter(call => /UPDATE follow_up_tasks/.test(call.sql)).map(call => call.params[2]), ["later", "earlier"]);
+
+let reads = 0;
+fakeDb.getFirstSync = sql => {
+  reads++;
+  return sql.includes("FROM follow_up_tasks") ? { ...visit, id: "one" } : null;
+};
+fakeDb.getAllSync = sql => {
+  assert.doesNotMatch(sql, /FROM follow_up_tasks/, "opening a visit must not scan all tasks");
+  reads++;
+  return [];
+};
+assert.equal(getTask("one").id, "one");
+reads = 0;
+saveTaskBatch(Array.from({length: 20}, (_, i) => ({ ...visit, id: "visit-" + i, task_key: "key-" + i })));
+assert.ok(reads <= 7, "reuse eligibility, stop, exclusion and death evidence for repeated visits");
+const firstBatchReads = reads;
+saveTaskBatch([{ ...visit, id: "new-visit", task_key: "new-key" }]);
+assert.equal(reads, firstBatchReads * 2, "a new pull must read fresh evidence");
 
 console.log("Task worklist paging validation passed");

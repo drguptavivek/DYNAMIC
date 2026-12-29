@@ -7,6 +7,7 @@ export function createSystemLocationSource(location, nativeModule) {
   return {
     Accuracy: location.Accuracy,
     hasServicesEnabledAsync: location.hasServicesEnabledAsync,
+    getForegroundPermissionsAsync: location.getForegroundPermissionsAsync,
     requestForegroundPermissionsAsync: location.requestForegroundPermissionsAsync,
     nativeCapture: true,
     async watchPositionAsync(options, receive, fail) {
@@ -37,7 +38,7 @@ export function createSystemLocationSource(location, nativeModule) {
         });
         Promise.resolve(nativeModule.captureAsync(requestId, options.timeoutMs || 60000)).then(result => {
           if (stopped) return;
-          if (result?.requestId !== requestId || !["gps", "network"].includes(result.provider) ||
+          if (result?.requestId !== requestId || !["gps", "network", "fused"].includes(result.provider) ||
               !Number.isFinite(result.timestamp) || !Number.isFinite(result.coords?.accuracy) ||
               result.coords.accuracy < 0 || result.coords.accuracy > MAX_HOUSEHOLD_GPS_ACCURACY_METERS ||
               !Number.isFinite(result.coords?.latitude) || Math.abs(result.coords.latitude) > 90 ||

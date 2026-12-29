@@ -22,7 +22,7 @@ import { getRuntimeFormByCode } from "../data/runtimeFormCatalog.js";
 import { normalizeEditableFormCode } from "../modules/questionnaires/bhqEditWindow.js";
 import { confirmBhqDownstreamStart } from "../modules/questionnaires/bhqDownstreamEditGuard.js";
 import { getRouteForTaskForm } from "../navigation/appNavigation.js";
-import { setNavigationHandler } from "../navigation/routes.js";
+import { ROUTES, setNavigationHandler } from "../navigation/routes.js";
 import { loadLocalePreference, saveLocalePreference } from "../modules/preferences/localePreference.js";
 import { evaluateDeviceClock } from "../modules/sync/trustedClock.js";
 import { configurePerfLog, startTiming } from "../lib/perfLog.js";
@@ -77,6 +77,22 @@ export function FieldAppProvider({ children }) {
   const [appLockBiometricEnabled, setAppLockBiometricEnabled] = useState(false);
   const appLockTimerRef = useRef(null);
   const appStateRef = useRef(AppState.currentState);
+  const checkingServerTime = useRef(false);
+  const recheckClockWarning = useCallback(async () => {
+    const guard = await refreshClockGuard();
+    if (checkingServerTime.current || !authStore.getToken() ||
+        (guard.status === "ok" && !syncService.getClockStatus()?.shouldWarn)) return;
+    checkingServerTime.current = true;
+    try {
+      // No study-data sync or edit-window lock. Keep the old guard offline.
+      const current = await syncService.refreshServerClock({ quick: true });
+      setClockStatus(current);
+    } catch {
+      // Retry on the next foreground check without interrupting offline work.
+    } finally {
+      checkingServerTime.current = false;
+    }
+  }, [refreshClockGuard]);
 
   const initializeAppLock = useCallback(async (nextUser) => {
     // Close the authenticated surface synchronously before any secure-store or
@@ -341,13 +357,20 @@ export function FieldAppProvider({ children }) {
   useEffect(() => {
     setNavigationHandler((route, options = {}) => {
       if (options.replace !== false) {
+        // A form is pushed above Worklist. Replacing it with another Worklist
+        // would retain one list, timer and set of listeners per interview.
+        if (route === ROUTES.worklist) {
+          notifyTaskWorklistChanged();
+          router.dismissTo(route);
+          return;
+        }
         router.replace(route);
         return;
       }
       router.push(route);
     });
     return () => setNavigationHandler(null);
-  }, [router]);
+  }, [router, notifyTaskWorklistChanged]);
 
   useEffect(() => {
     async function initApp() {
@@ -409,7 +432,7 @@ export function FieldAppProvider({ children }) {
         cancelPendingAppLock();
         clearAppLockMediaActivityReturnGrace();
         // Coming back from Settings is exactly when the date may have changed.
-        refreshClockGuard();
+        recheckClockWarning();
         return;
       }
       markAppLockMediaActivityBackground();
@@ -421,16 +444,18 @@ export function FieldAppProvider({ children }) {
       subscription.remove();
       unsubscribeMediaActivity();
     };
-  }, [user, appLockConfigured, refreshClockGuard]);
+  }, [user, appLockConfigured, recheckClockWarning]);
 
   // Re-check periodically while the app is open, and whenever a sync brings
   // a fresh server/device delta.
   useEffect(() => {
+    if (!user) return;
+    recheckClockWarning();
     const interval = setInterval(() => {
-      refreshClockGuard();
+      if (appStateRef.current === "active") recheckClockWarning();
     }, 60 * 1000);
     return () => clearInterval(interval);
-  }, [refreshClockGuard]);
+  }, [user, recheckClockWarning]);
   useEffect(() => {
     refreshClockGuard();
   }, [clockStatus, refreshClockGuard]);

@@ -5,7 +5,7 @@ import vm from "node:vm";
 import { performance } from "node:perf_hooks";
 import { createSurveyModel } from "../polyfills/surveyCoreNative.js";
 import { prepareQuestionnaireSurveyJson } from "../modules/questionnaires/questionnaireSurveyJsonTransforms.js";
-import { buildSurveySections, calculateSurveyProgress } from "../modules/questionnaires/surveyNavigation.js";
+import { addSurveyReviewSections, buildSurveySections, calculateSurveyProgress } from "../modules/questionnaires/surveyNavigation.js";
 
 const json = JSON.parse(fs.readFileSync(new URL("../data/forms/baseline_woman_s_questionnaire_v2026.05.09.json", import.meta.url), "utf8"));
 const model = createSurveyModel(prepareQuestionnaireSurveyJson(json));
@@ -47,6 +47,12 @@ assert.ok(after.reads <= 100 * model.pages.length, "Read each page question list
 assert.equal(before.reads, after.reads * 2, "Each status update must traverse current sections once, not twice");
 assert.deepEqual(displayedSections, buildSurveySections(model));
 assert.deepEqual(displayedProgress, calculateSurveyProgress(model));
+const reviewOptions = { includeCompactPreview: true, includeHouseholdMemberSummary: true };
+const expectedReview = buildSurveySections(model, reviewOptions);
+const readsBeforeReview = reads;
+assert.deepEqual(addSurveyReviewSections(model, displayedSections, reviewOptions), expectedReview);
+assert.equal(reads, readsBeforeReview);
+assert.deepEqual(displayedSections, buildSurveySections(model));
 assert.deepEqual(JSON.parse(JSON.stringify(renderedData)), JSON.parse(JSON.stringify(model.data)));
 for (const age of [17, 18, 44, 45]) {
   model.setValue("wq_age_last_birthday", age);
@@ -57,3 +63,24 @@ for (const age of [17, 18, 44, 45]) {
 assert.deepEqual(calculateSurveyProgress(null, []), { answered: 0, total: 0, percent: 0 });
 console.log(`Prepared BWQ (${model.getAllQuestions().length} questions), 100 status updates: question-list reads ${before.reads} -> ${after.reads}; host ${before.milliseconds.toFixed(1)}ms -> ${after.milliseconds.toFixed(1)}ms. Identical sections/progress; no device-speed claim.`);
 model.dispose();
+
+const provider = fs.readFileSync(new URL("../shell/FieldAppProvider.js", import.meta.url), "utf8");
+const handler = provider.slice(provider.indexOf("setNavigationHandler((route"), provider.indexOf("return () => setNavigationHandler(null)"));
+let navigate, refreshes = 0;
+const stack = ["/worklist"];
+vm.runInNewContext(handler, {
+  setNavigationHandler: fn => { navigate = fn; },
+  ROUTES: { worklist: "/worklist" },
+  notifyTaskWorklistChanged: () => refreshes++,
+  router: {
+    dismissTo: path => stack.splice(stack.lastIndexOf(path) + 1),
+    replace: path => { stack[stack.length - 1] = path; },
+    push: path => stack.push(path),
+  },
+});
+for (let i = 0; i < 50; i++) {
+  stack.push("/questionnaires/PFF/new");
+  navigate("/worklist", { replace: true });
+  assert.deepEqual(stack, ["/worklist"]);
+}
+assert.equal(refreshes, 50);

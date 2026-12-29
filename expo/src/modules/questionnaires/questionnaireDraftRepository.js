@@ -190,6 +190,20 @@ function activeScopeParams(formCode, formVersion, userId) {
   return [normalizePart(formCode), normalizePart(formVersion), normalizePart(userId)];
 }
 
+// Exclude unrelated interviews before SQLite sends answer blobs across the
+// native bridge. Keep legacy rows without indexed identity and exact task keys
+// for the existing JS identity checks, including conflicts on autosave.
+function activeInterviewScope({ formCode, formVersion, userId, householdId, subjectId, payload }, draftKey) {
+  const household = String(formCode || "").toUpperCase() === "HHQ";
+  const column = household ? "household_id" : "subject_id";
+  const id = household ? getPayloadHouseholdId(payload, subjectId, householdId)
+    : subjectId || getDraftSubjectId({ json_payload: payload });
+  return [
+    activeScopeWhereSql() + ` AND (${column} = ? OR ${column} IS NULL OR ${column} = '' OR draft_key = ?)`,
+    [...activeScopeParams(formCode, formVersion, userId), normalizePart(id), draftKey],
+  ];
+}
+
 async function readRows() {
   const storage = getWebStorage();
   if (storage) {
@@ -569,8 +583,7 @@ export async function getActiveQuestionnaireDraft(context) {
 
   if (matches.length === 0) {
     const candidates = await queryRows(
-      activeScopeWhereSql(),
-      activeScopeParams(context?.formCode, context?.formVersion, context?.userId),
+      ...activeInterviewScope(context, draftKey),
       "updated_at DESC",
     );
     const identityKey = buildDraftIdentityKey(context);
@@ -740,7 +753,18 @@ export async function listActiveQuestionnaireDraftSummaries() {
   }
 }
 
-export async function listQuestionnaireDraftsForSync(userId) {
+// Keep receipts outside the draft. INSERT OR REPLACE on autosave changes rowid
+// even if the tablet's clock repeats a timestamp. Lifecycle updates can also
+// happen in place, so include their fields and any newly resolved task key.
+const backupVersionSql = `d.rowid || ':' || d.updated_at || ':' || d.draft_status ||
+  ':' || coalesce(d.submitted_form_response_id, '') || ':' || coalesce(d.task_id, '') ||
+  ':' || coalesce((SELECT task_key FROM follow_up_tasks WHERE id = d.task_id), '')`;
+
+function receiptPrefix(userId, deviceId) {
+  return "draft_backup_v1:" + JSON.stringify([userId, deviceId]) + ":";
+}
+
+export async function listQuestionnaireDraftsForSync(userId, deviceId) {
   const storage = getWebStorage();
   if (storage) {
     const rows = await readRows();
@@ -749,10 +773,61 @@ export async function listQuestionnaireDraftsForSync(userId) {
     );
   }
 
+  if (userId && deviceId) {
+    const db = await getNativeDatabase();
+    const sql = `SELECT d.*, ${backupVersionSql} AS backup_version
+      FROM questionnaire_drafts d
+      WHERE d.user_id = ? AND NOT EXISTS (
+        SELECT 1 FROM sync_meta receipt WHERE receipt.key = ? || d.draft_id
+          AND receipt.value = ${backupVersionSql}
+      )`;
+    const params = [userId, receiptPrefix(userId, deviceId)];
+    const pending = db.getAllAsync ? await db.getAllAsync(sql, params) : db.getAllSync(sql, params);
+    return pending.map(decodeNativeRow).filter(row => !isWqVisitorCorrectionDraft(row) && !isAdminWithdrawnDraft(row));
+  }
   const rows = !userId
     ? await queryRows("1=1", [])
     : await queryRows("user_id = ?", [userId]);
   return rows.filter((row) => !isWqVisitorCorrectionDraft(row) && !isAdminWithdrawnDraft(row));
+}
+
+export async function recordDraftBackups(batch, result, userId, deviceId) {
+  if (!userId || !deviceId || getWebStorage() || !Array.isArray(result.errors)) return;
+  const rejected = new Set(result.errors.map(item => item?.id));
+  const confirmed = Array.isArray(result.acknowledged_draft_ids)
+    ? new Set(result.acknowledged_draft_ids)
+    : null;
+  // Older servers only report a count. Never guess which rows succeeded.
+  if (!confirmed && (result.synced + rejected.size !== batch.length ||
+    [...rejected].some(id => !batch.some(row => row.draft_id === id)))) return;
+  const accepted = batch.filter(row => row.user_id === userId && row.backup_version &&
+    !rejected.has(row.draft_id) && (!confirmed || confirmed.has(row.draft_id)));
+  if (!accepted.length) return;
+  const db = await getNativeDatabase();
+  const prefix = receiptPrefix(userId, deviceId);
+  db.runSync(`INSERT OR REPLACE INTO sync_meta (key, value) VALUES ${accepted.map(() => "(?, ?)").join(", ")}`,
+    accepted.flatMap(row => [prefix + row.draft_id, row.backup_version]));
+}
+
+// A rejected identity by itself cannot prove that the worker's answers are
+// redundant. Require identical answers for the same accepted task and worker.
+export async function removeConfirmedDraftCopy(draft, userId) {
+  if (!userId || !draft?.backup_version || draft.user_id !== userId || getWebStorage() ||
+      !["submitted", "active"].includes(draft.draft_status) || !draft.task_id) return false;
+  const db = await getNativeDatabase();
+  const result = db.runSync(`DELETE FROM questionnaire_drafts WHERE draft_id IN (
+    SELECT d.draft_id FROM questionnaire_drafts d
+    JOIN form_responses r ON (r.id = d.submitted_form_response_id OR
+        (d.draft_status = 'active' AND d.submitted_form_response_id IS NULL))
+      AND r.user_id = d.user_id AND r.form_code = d.form_code
+      AND r.form_version = d.form_version AND r.household_id = d.household_id
+      AND r.subject_id = d.subject_id AND r.subject_type = d.subject_type
+      AND r.task_id = d.task_id AND r.answers_json = d.json_payload
+    WHERE d.draft_id = ? AND d.user_id = ?
+      AND r.sync_status = 'synced' AND r.server_response_status IN ('primary', 'accepted')
+      AND ${backupVersionSql} = ?
+  )`, [draft.draft_id, userId, draft.backup_version]);
+  return result.changes === 1;
 }
 
 export function toDraftSyncRecord(draft, task = null) {
@@ -1000,8 +1075,7 @@ export async function saveQuestionnaireDraft({
     // and, unchanged, as the duplicate set for supersedeDuplicateActiveDrafts.
     const byId = draftId ? await queryFirstDraftMatchRow("draft_id = ?", [draftId]) : null;
     candidateRows = await queryDraftMatchRows(
-      activeScopeWhereSql(),
-      activeScopeParams(formCode, formVersion, userId),
+      ...activeInterviewScope({ formCode, formVersion, userId, householdId, subjectId, payload }, draftKey),
       "updated_at DESC",
     );
     existing =

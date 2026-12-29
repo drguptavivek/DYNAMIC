@@ -14,12 +14,13 @@ function householdsForIds(ids) {
 
 const fakeDb = createFakeSqliteDb({
   getAllSyncResults(sql, params) {
+    if (sql.includes("FROM household_members")) return params.map(individual_id => ({ individual_id, member_name: "Member " + individual_id }));
     return householdsForIds(params);
   },
 });
 const require = stubOfflineDatabase(fakeDb, import.meta.url);
 
-const { getHouseholdsByIdsSync } = require("../lib/householdSync.js");
+const { getHouseholdsByIdsSync, getWorklistMembersByIdsSync } = require("../lib/householdSync.js");
 
 // Dedupes and drops nullish ids; issues exactly one query with 2 placeholders.
 const result = getHouseholdsByIdsSync(["a", "b", "a", null, undefined]);
@@ -53,3 +54,9 @@ assert.equal(chunkedResult.get("id-0").household_id, "id-0");
 assert.equal(chunkedResult.get("id-1000").household_id, "id-1000");
 
 console.log("Household sync batch validation passed");
+
+const beforeMembers = fakeDb.calls.length;
+const members = getWorklistMembersByIdsSync(["a", "b", "a", null]);
+assert.equal(members.size, 2);
+assert.equal(members.get("b").member_name, "Member b");
+assert.equal(fakeDb.calls.length, beforeMembers + 1);

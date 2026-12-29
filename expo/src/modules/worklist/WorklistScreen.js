@@ -26,10 +26,10 @@ import { buildTaskLocalityOptions, filterTaskWorklist, getTaskUrgencyBucket } fr
 import { getTaskWorklistDate, isAssignedBaselineHhq } from "./taskWorklistDate.js";
 import { filterTasksByType, listStandardTaskTypeOptions } from "./taskTypeFilter.js";
 import { getTaskOpenBlockReason } from "./taskOpenPolicy.js";
+import { devicePerformance } from "../../lib/devicePerformance.js";
 import {
   getHouseholdMemberCountSync,
-  getHouseholdMemberSync,
-  getHouseholdSync,
+  getWorklistMembersByIdsSync,
   getHouseholdsByIdsSync,
 } from "../../lib/householdSync.js";
 import { listActiveQuestionnaireDraftSummaries } from "../questionnaires/questionnaireDraftRepository.js";
@@ -282,15 +282,11 @@ function findDraftForTask(task, drafts = []) {
   return drafts.find((draft) => draftMatchesTask(draft, task));
 }
 
-function enrichTaskForWorklist(task, drafts = [], householdsById = null) {
-  const household = task.household_id
-    ? householdsById
-      ? householdsById.get(task.household_id) || null
-      : getHouseholdSync(task.household_id)
-    : null;
+function enrichTaskForWorklist(task, drafts, householdsById, membersById) {
+  const household = householdsById.get(task.household_id);
   const member =
     String(task.task_type || "").toUpperCase() === "WQ" && task.subject_id
-      ? getHouseholdMemberSync(task.subject_id)
+      ? membersById.get(task.subject_id)
       : null;
   const activeDraft = findDraftForTask(task, drafts);
   return {
@@ -534,12 +530,24 @@ export function WorklistScreen({
 
   useEffect(() => {
     const refreshCalendarDate = () => setCalendarDate(getCalendarDate());
-    const subscription = AppState.addEventListener("change", (nextState) => {
-      if (nextState === "active") refreshCalendarDate();
+    let interval;
+    const updateCalendarTimer = (state) => {
+      clearInterval(interval);
+      if (state === "active") {
+        refreshCalendarDate();
+        interval = setInterval(refreshCalendarDate, 60 * 1000);
+      } else {
+        defaultWorklistCache = null;
+      }
+    };
+    updateCalendarTimer(AppState.currentState ?? "active");
+    const subscription = AppState.addEventListener("change", updateCalendarTimer);
+    const pressure = AppState.addEventListener("memoryWarning", () => {
+      defaultWorklistCache = null;
     });
-    const interval = setInterval(refreshCalendarDate, 60 * 1000);
     return () => {
       subscription.remove();
+      pressure.remove();
       clearInterval(interval);
     };
   }, []);
@@ -562,7 +570,7 @@ export function WorklistScreen({
         task_type: taskTypeFilter || undefined,
         search: committedSearch,
         activeDrafts,
-        limit: 100,
+        limit: devicePerformance.worklistPageSize,
         offset,
       });
       if (requestId !== requestIdRef.current) return;
@@ -570,8 +578,11 @@ export function WorklistScreen({
       const householdsById = getHouseholdsByIdsSync(
         candidateTasks.map((task) => task.household_id)
       );
+      const membersById = getWorklistMembersByIdsSync(
+        candidateTasks.filter(task => String(task.task_type).toUpperCase() === "WQ").map(task => task.subject_id)
+      );
       const pageTasks = candidateTasks.map((task) =>
-        enrichTaskForWorklist(task, activeDrafts, householdsById)
+        enrichTaskForWorklist(task, activeDrafts, householdsById, membersById)
       );
       setTasks((previous) => (reset ? pageTasks : [...previous, ...pageTasks]));
       setTotalTaskCount(Number(result.total) || 0);
@@ -819,8 +830,9 @@ export function WorklistScreen({
         renderItem={({ item }) => renderWorklistItem(item)}
         onEndReached={showMore}
         onEndReachedThreshold={0.5}
-        initialNumToRender={20}
-        windowSize={7}
+        initialNumToRender={devicePerformance.initialRows}
+        windowSize={devicePerformance.windowSize}
+        maxToRenderPerBatch={devicePerformance.batchRows}
         removeClippedSubviews
         ListFooterComponent={showMoreFooter}
         ListEmptyComponent={

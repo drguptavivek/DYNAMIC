@@ -6,6 +6,8 @@ import android.content.pm.PackageManager
 import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
+import android.location.LocationRequest
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -16,6 +18,11 @@ import expo.modules.kotlin.Promise
 import expo.modules.kotlin.functions.Queues
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
+import java.util.concurrent.Executor
+import com.google.android.gms.location.CurrentLocationRequest
+import com.google.android.gms.location.LocationServices
+import com.google.android.gms.location.Priority
+import com.google.android.gms.tasks.CancellationTokenSource
 
 class DynamicLocationModule : Module() {
   private val handler = Handler(Looper.getMainLooper())
@@ -66,14 +73,18 @@ class DynamicLocationModule : Module() {
       promise.reject("E_LOCATION_PROVIDERS", "Android location providers are unavailable", null)
       return
     }
-    val providers = listOf(LocationManager.NETWORK_PROVIDER, LocationManager.GPS_PROVIDER).filter { provider ->
+    val providers = buildList {
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) add(LocationManager.FUSED_PROVIDER)
+      add(LocationManager.GPS_PROVIDER)
+      add(LocationManager.NETWORK_PROVIDER)
+    }.filter { provider ->
       try { manager.isProviderEnabled(provider) } catch (_: Exception) { false }
     }
     if (providers.isEmpty()) {
       promise.reject("E_LOCATION_PROVIDERS", "Enable device Location/GPS", null)
       return
     }
-    val driver = AndroidLocationDriver(manager, handler)
+    val driver = AndroidLocationDriver(context.applicationContext, manager, handler)
     lateinit var capture: LocationCapture
     capture = LocationCapture(driver, if (timeoutMs.isFinite()) timeoutMs.toLong() else 60_000, { code, fix ->
       if (active === capture) { active = null; activeId = null }
@@ -89,18 +100,22 @@ class DynamicLocationModule : Module() {
     })
     activeId = requestId
     active = capture
-    capture.start(providers)
+    capture.start(if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) providers + "fused" else providers)
   }
 }
 
-private class AndroidLocationDriver(private val manager: LocationManager, private val handler: Handler) : LocationDriver {
+private class AndroidLocationDriver(private val context: Context, private val manager: LocationManager, private val handler: Handler) : LocationDriver {
+  private val executor = Executor { handler.post(it) }
+  private var fusedToken: CancellationTokenSource? = null
   private var receive: ((LocationFix) -> Unit)? = null
   private var availability: ((String, Boolean) -> Unit)? = null
+  private fun Location.toFix() = LocationFix(latitude, longitude,
+    if (hasAccuracy()) accuracy.toDouble() else Double.NaN,
+    time.toDouble(), elapsedRealtimeNanos, provider ?: "unknown")
+
   private val listener = object : LocationListener {
     override fun onLocationChanged(location: Location) {
-      receive?.invoke(LocationFix(location.latitude, location.longitude,
-        if (location.hasAccuracy()) location.accuracy.toDouble() else Double.NaN,
-        location.time.toDouble(), location.elapsedRealtimeNanos, location.provider ?: "unknown"))
+      receive?.invoke(location.toFix())
     }
     override fun onProviderDisabled(provider: String) { availability?.invoke(provider, false) }
     override fun onProviderEnabled(provider: String) { availability?.invoke(provider, true) }
@@ -111,16 +126,56 @@ private class AndroidLocationDriver(private val manager: LocationManager, privat
   override fun nowNanos() = SystemClock.elapsedRealtimeNanos()
 
   @Suppress("MissingPermission")
+  override fun lastKnown(provider: String) =
+    if (provider == "fused" && Build.VERSION.SDK_INT < Build.VERSION_CODES.S) null
+    else manager.getLastKnownLocation(provider)?.toFix()
+
+  @Suppress("MissingPermission")
   override fun start(provider: String, receive: (LocationFix) -> Unit, availability: (String, Boolean) -> Unit) {
     this.receive = receive
     this.availability = availability
+    if (provider == "fused" && Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+      // One extra fresh reading. GPS and network listeners are already running.
+      val token = CancellationTokenSource()
+      fusedToken = token
+      val request = CurrentLocationRequest.Builder()
+        .setPriority(Priority.PRIORITY_HIGH_ACCURACY)
+        .setMaxUpdateAgeMillis(0L)
+        .setDurationMillis(30_000L)
+        .build()
+      LocationServices.getFusedLocationProviderClient(context)
+        .getCurrentLocation(request, token.token)
+        .addOnCompleteListener(executor) { task ->
+          if (fusedToken !== token) return@addOnCompleteListener
+          if (task.isSuccessful) task.result?.let { this.receive?.invoke(it.toFix().copy(provider = provider)) }
+          this.availability?.invoke(provider, false)
+        }
+      return
+    }
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+      try {
+        val request = LocationRequest.Builder(1_000L)
+          .setQuality(LocationRequest.QUALITY_HIGH_ACCURACY)
+          .setMinUpdateIntervalMillis(500L)
+          .setMaxUpdateDelayMillis(0L)
+          .build()
+        manager.requestLocationUpdates(provider, request, executor, listener)
+        return
+      } catch (error: SecurityException) {
+        throw error
+      } catch (_: Exception) {
+        // Some vendor providers only accept the legacy registration method.
+      }
+    }
     manager.requestLocationUpdates(provider, 1_000L, 0f, listener, Looper.getMainLooper())
   }
 
   override fun stop() {
     receive = null
     availability = null
-    manager.removeUpdates(listener)
+    val token = fusedToken
+    fusedToken = null
+    try { token?.cancel() } finally { manager.removeUpdates(listener) }
   }
 
   override fun schedule(delayMs: Long, action: () -> Unit): () -> Unit {

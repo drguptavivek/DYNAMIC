@@ -17,6 +17,7 @@ import { NativeQuestionRenderer } from "./renderers/NativeQuestionRenderer.js";
 import { SectionNavigator } from "./SectionNavigator.js";
 import { getLogicalSurveySectionPosition } from "../../modules/questionnaires/surveyNavigation.js";
 import { formatNativeFormText } from "../../lib/nativeFormText.js";
+import { devicePerformance } from "../../lib/devicePerformance.js";
 
 export const NativeSurveyRenderer = forwardRef(function NativeSurveyRenderer({
   model,
@@ -37,7 +38,7 @@ export const NativeSurveyRenderer = forwardRef(function NativeSurveyRenderer({
   compactPager = false,
   validationFocusRequest,
 }, ref) {
-  const { width } = useWindowDimensions();
+  const { width, height } = useWindowDimensions();
   const compact = Platform.OS !== "web" || width < 700;
   const [revision, setRevision] = useState(0);
   const [questionIndex, setQuestionIndex] = useState(0);
@@ -105,10 +106,22 @@ export const NativeSurveyRenderer = forwardRef(function NativeSurveyRenderer({
   // producing a separate renderer revision for each restored answer.
   const visibleQuestions = getVisiblePageQuestions(page);
   const useCompactPager = compact && compactPager && visibleQuestions.length > 1;
+  // Defer only native rows. SurveyJS keeps the entire page for skips and validation.
+  const batch = devicePerformance.questionBatchSize;
+  const [windowState, setWindowState] = useState(null);
+  const rowLimit = windowState && windowState.page === page ? windowState.limit : batch;
+  const moreRows = !useCompactPager && rowLimit < visibleQuestions.length;
+  function revealRows(targetPage, limit) {
+    setWindowState(previous => previous && previous.page === targetPage && previous.limit >= limit
+      ? previous : { page: targetPage, limit });
+  }
+  function loadNearEnd(remaining, viewport) {
+    if (moreRows && remaining <= viewport * 2) revealRows(page, rowLimit + batch);
+  }
   const activeQuestionIndex = Math.min(questionIndex, Math.max(visibleQuestions.length - 1, 0));
   const visibleQuestionWindow = useCompactPager
     ? visibleQuestions.slice(activeQuestionIndex, activeQuestionIndex + 1)
-    : visibleQuestions;
+    : moreRows ? visibleQuestions.slice(0, rowLimit) : visibleQuestions;
 
   useEffect(() => {
     questionOffsetsRef.current = new Map();
@@ -235,6 +248,9 @@ export const NativeSurveyRenderer = forwardRef(function NativeSurveyRenderer({
     if (index < 0) return;
     if (useCompactPager) {
       setQuestionIndex(index);
+    } else if (Number.isFinite(batch)) {
+      // A validation error or skip may jump directly to a row outside the window.
+      revealRows(model.currentPage, index + batch);
     }
     // The cached onLayout offsets go stale when an answer change hides
     // questions above the target (Q2-Q5/Q8/Q9 hide on Q1 "no"), which made
@@ -402,7 +418,7 @@ export const NativeSurveyRenderer = forwardRef(function NativeSurveyRenderer({
       style={styles.questions}
     >
         {visibleQuestionWindow.map((question) => renderTopLevelQuestion(question))}
-        {resolvedPageFooter ? <Text style={styles.pageFooter}>{resolvedPageFooter}</Text> : null}
+        {!moreRows && resolvedPageFooter ? <Text style={styles.pageFooter}>{resolvedPageFooter}</Text> : null}
     </View>
   );
   const compactListHeader = (
@@ -434,6 +450,11 @@ export const NativeSurveyRenderer = forwardRef(function NativeSurveyRenderer({
       {compact ? (
         <ScrollView
           ref={compactScrollRef}
+          onContentSizeChange={moreRows ? (_, contentHeight) => loadNearEnd(contentHeight, height) : undefined}
+          onScroll={moreRows ? ({ nativeEvent }) => loadNearEnd(
+            nativeEvent.contentSize.height - nativeEvent.contentOffset.y, nativeEvent.layoutMeasurement.height
+          ) : undefined}
+          scrollEventThrottle={64}
           contentContainerStyle={[styles.compactContent, keyboardInset > 0 && { paddingBottom: keyboardInset + 22 }]}
           keyboardShouldPersistTaps="always"
         >

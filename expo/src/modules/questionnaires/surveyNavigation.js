@@ -190,6 +190,14 @@ export function buildSurveySections(model, options = {}) {
     section.status = getSectionStatus(section);
   });
 
+  if (!options.includeHouseholdMemberSummary && !options.includeCompactPreview) return sections;
+  return addSurveyReviewSections(model, sections, options);
+}
+
+// The dashboard has already walked every page for progress. Decorate that
+// snapshot without changing the active section used by the normal form.
+export function addSurveyReviewSections(model, baseSections, options) {
+  const sections = baseSections.map(section => ({ ...section }));
   if (options.includeHouseholdMemberSummary) {
     const insertAfterIndex = sections.findIndex(
       (section) =>

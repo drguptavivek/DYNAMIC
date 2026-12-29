@@ -1,7 +1,7 @@
 import { fetchSyncJson } from "./syncHttp.js";
 import { selectProtocolFormRefreshCodes, validateProtocolFormRefresh } from "./protocolFormRefresh.js";
 import { saveAssignedHouseholdIds } from "./householdAssignmentScope.js";
-import { recordServerTime } from "./trustedClock.js";
+import { recordServerTime, verifyClockSample } from "./trustedClock.js";
 import { lockBhqEditWindow } from "../questionnaires/bhqEditWindow.js";
 import { startTiming } from "../../lib/perfLog.js";
 import { getDb } from "../tasks/taskSchema.js";
@@ -167,7 +167,7 @@ function emitProgress(onProgress, progress) {
 }
 
 function shouldShowBatchProgress(batch, totalBatches, hasNextBatch = true) {
-  return batch === 1 || batch % 50 === 0 || !hasNextBatch || batch === totalBatches;
+  return batch === 1 || batch % 5 === 0 || !hasNextBatch || batch === totalBatches;
 }
 
 const BLB_REGISTRY_PAGE_SIZE = 1000;
@@ -392,7 +392,7 @@ export function getClockStatus() {
   }
 }
 
-export async function refreshServerClock() {
+export async function refreshServerClock({ quick = false } = {}) {
   const token = authStore.getToken();
   if (!token) {
     throw new Error("Not authenticated");
@@ -405,14 +405,17 @@ export async function refreshServerClock() {
     headers: {
       Authorization: `Bearer ${token}`,
       "Content-Type": "application/json",
+      "Cache-Control": "no-cache",
     },
-  });
+  }, quick ? { timeoutMs: 5000, retries: 0 } : undefined);
 
   if (!response.ok) {
     throw new Error(`Time sync check failed: ${response.statusText}`);
   }
 
   const result = unwrapApiData(await response.json());
+  if (authStore.getToken() !== token) throw new Error("Session changed during time check");
+  await verifyClockSample(result?.clock, clientTimeUtc);
   setClockMetadata(result.clock);
   return getClockStatus();
 }
@@ -578,7 +581,17 @@ export async function pullSync(options = {}) {
   if (localities.length > 0 && !isFieldWorker) {
     baseParams.append("locality_codes", localities.join(","));
   }
-  baseParams.append("client_time_utc", new Date().toISOString());
+  const workerId = currentUser?.user_id || currentUser?.id;
+  const snapshotKey = options.nativeSnapshot && isFieldWorker && workerId
+    ? "entity_snapshot_v1:" + JSON.stringify([workerId, currentUser.site_id, baseParams.get("device_id")])
+    : null;
+  if (snapshotKey) {
+    const previous = lastSync && !responseStatusBackfillNeeded && !authoritativeHouseholdIds.length
+      ? getMeta(snapshotKey) : null;
+    baseParams.set("entity_snapshot", previous || "initial");
+    // An interrupted page can leave partial local writes. Recover with a full pull.
+    setMeta(snapshotKey, "");
+  }
   baseParams.append("include_members", "household_page");
   baseParams.append("page_size", "500");
 
@@ -626,6 +639,7 @@ export async function pullSync(options = {}) {
         params.set("page_token", nextPageToken);
       }
 
+      params.set("client_time_utc", new Date().toISOString());
       const response = await fetchSyncJson(`${API_BASE_URL}/sync/pull?${params.toString()}`, {
         method: "GET",
         headers: {
@@ -775,7 +789,7 @@ export async function pullSync(options = {}) {
         emitProgress(onProgress, {
           stage: nextPageToken ? "pull-next" : "pull-complete",
           message: nextPageToken
-            ? `Completed batch ${householdBatchNumber} of ${totalHouseholdBatches || "?"}; next update at batch ${Math.min(householdBatchNumber + 50, totalHouseholdBatches || householdBatchNumber + 50)}`
+            ? `Saved page ${batch} (${pulledTasks} tasks, ${pulledHouseholds} households). Fetching more?`
             : "All pull batches complete",
           batch: householdBatchNumber,
           totalBatches: totalHouseholdBatches,
@@ -825,6 +839,9 @@ export async function pullSync(options = {}) {
     if (nextCursor) {
       setLastSyncAt(nextCursor);
       setLastFormResponseSyncAt(nextCursor);
+      if (snapshotKey && typeof lastData.entity_snapshot === "string") {
+        setMeta(snapshotKey, lastData.entity_snapshot);
+      }
     }
     if (responseStatusBackfillNeeded) {
       setMeta("form_response_status_backfill_v1", "complete");
@@ -832,7 +849,7 @@ export async function pullSync(options = {}) {
 
     return {
       pulled: pulledTasks,
-      pulledOpenTasks,
+      pulledOpenTasks: lastData?.entity_snapshot ? undefined : pulledOpenTasks,
       pulledHouseholds,
       pulledMembers,
       pulledEligibleWomen,
@@ -1139,19 +1156,21 @@ export async function pushSync({ onProgress } = {}) {
 
   const {
     listQuestionnaireDraftsForSync,
-    removeQuestionnaireDraft,
+    recordDraftBackups,
+    removeConfirmedDraftCopy,
     toDraftSyncRecord,
     reconcileFinalizedQuestionnaireDrafts,
   } = await import("../questionnaires/questionnaireDraftRepository.js");
   const user = authStore.getUser();
-  const drafts = await listQuestionnaireDraftsForSync(user?.user_id || user?.id);
+  const userId = user?.user_id || user?.id;
+  const deviceId = getMeta("device_id") || "unregistered-device";
+  const drafts = await listQuestionnaireDraftsForSync(userId, deviceId);
 
   if (pendingResponseCount === 0 && pendingEvents.length === 0 && drafts.length === 0) {
     return { pushed: 0, events: 0, drafts: 0, staleDraftsRemoved: 0 };
   }
 
   try {
-    const deviceId = getMeta("device_id") || "unregistered-device";
     let syncedDrafts = 0;
     let staleDraftsRemoved = 0;
     let draftSyncErrors = [];
@@ -1177,12 +1196,25 @@ export async function pushSync({ onProgress } = {}) {
         throw new Error(`Draft sync failed: ${draftResponse.statusText}`);
       }
       const draftResult = unwrapApiData(await draftResponse.json());
-      await reconcileFinalizedQuestionnaireDrafts(draftResult.finalized_drafts, { userId: user?.user_id || user?.id });
+      await reconcileFinalizedQuestionnaireDrafts(draftResult.finalized_drafts, { userId });
+      try {
+        await recordDraftBackups(draftsToPush, draftResult, userId, deviceId);
+      } catch {
+        // A failed optimization must not hold back pending submissions.
+        console.warn("Draft backup receipts unavailable. Drafts will retry on next sync.");
+      }
       const draftErrors = Array.isArray(draftResult.errors) ? draftResult.errors : [];
-      const { staleDraftIds, blockingErrors } = classifyDraftSyncErrors(draftErrors);
-      for (const draftId of staleDraftIds) {
-        if (await removeQuestionnaireDraft(draftId)) {
+      const { staleDraftIds } = classifyDraftSyncErrors(draftErrors);
+      const blockingErrors = [];
+      for (const item of draftErrors) {
+        const stale = staleDraftIds.includes(item?.id) ||
+          item?.error === "Draft identity belongs to a different workflow context" ||
+          item?.error === "A finalized or discarded draft cannot become active again";
+        const draft = draftsToPush.find(row => row.draft_id === item?.id);
+        if (stale && await removeConfirmedDraftCopy(draft, userId)) {
           staleDraftsRemoved += 1;
+        } else {
+          blockingErrors.push(item);
         }
       }
       if (blockingErrors.length > 0) {
@@ -1295,7 +1327,7 @@ export async function syncAll(options = {}) {
     const clockStatus = await refreshServerClock();
     emitProgress(onProgress, {
       stage: "push",
-      message: "Uploading pending records",
+      message: "Checking pending forms and drafts",
       localities: assignmentResult.localityCodes.length,
       clockStatus,
     });
@@ -1312,7 +1344,8 @@ export async function syncAll(options = {}) {
       draftSyncErrors: pushResult.draftSyncErrors,
       clockStatus: getClockStatus(),
     });
-    if (getHouseholdCacheInfo().isWebStorage) {
+    const { isWebStorage } = getHouseholdCacheInfo();
+    if (isWebStorage) {
       emitProgress(onProgress, {
         stage: "clear-household-cache",
         message: "Clearing browser household cache",
@@ -1325,6 +1358,7 @@ export async function syncAll(options = {}) {
     }
     const pullResult = await pullSync({
       onProgress,
+      nativeSnapshot: !isWebStorage,
       authoritativeHouseholdIds: pushResult.conflictHouseholdIds || [],
     });
     emitProgress(onProgress, {

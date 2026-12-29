@@ -5,7 +5,7 @@ import { startHouseholdGpsCapture } from "../lib/gpsCapture.js";
 const flush = async () => { for (let i = 0; i < 16; i++) await Promise.resolve(); };
 const fix = (requestId, changes = {}) => ({ requestId, provider: "gps", timestamp: 1,
   coords: { latitude: 28.4, longitude: 77.3, accuracy: 25 }, ...changes });
-function fixture({ missing = false, permissionTime = 0, wallJump = 0 } = {}) {
+function fixture({ missing = false, permissionTime = 0, wallJump = 0, existing } = {}) {
   let resolveNative, rejectNative, listener, id, nativeTimeout, serviceChecks = 0, now = 100000, elapsed = 5000;
   let removed = 0, cancelled = [], progress = [], scheduled = new Map(), sequence = 0;
   const native = {
@@ -20,6 +20,7 @@ function fixture({ missing = false, permissionTime = 0, wallJump = 0 } = {}) {
     cancelCapture(requestId) { cancelled.push(requestId); },
   };
   const expo = {
+    getForegroundPermissionsAsync: async () => existing,
     Accuracy: { BestForNavigation: 6 },
     async hasServicesEnabledAsync() { serviceChecks++; return true; },
     async requestForegroundPermissionsAsync() { now += permissionTime + wallJump; elapsed += permissionTime; return { granted: true, android: { accuracy: "fine" } }; },
@@ -41,6 +42,14 @@ function fixture({ missing = false, permissionTime = 0, wallJump = 0 } = {}) {
   };
 }
 
+{
+  const f = fixture({ existing: { granted: true, android: { accuracy: "fine" } }, permissionTime: 7500 });
+  await flush();
+  assert.equal(f.counts().serviceChecks, 0);
+  assert.equal(f.nativeTimeout(), 60000);
+  f.resolve({ provider: "fused" });
+  assert.ok((await f.outcome).value);
+}
 {
   const f = fixture({ permissionTime: 7500 }); await flush();
   assert.equal(f.nativeTimeout(), 52500, "Native capture receives only the remaining total deadline");

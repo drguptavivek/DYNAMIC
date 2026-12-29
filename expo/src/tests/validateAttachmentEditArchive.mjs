@@ -27,6 +27,50 @@ try {
 } finally { database.close(); }
 
 const imageStorage = fs.readFileSync(new URL("../modules/attachments/pefUltrasoundAttachmentStorage.js", import.meta.url), "utf8");
+const store = imageStorage.slice(imageStorage.indexOf("const ULTRASOUND_DIRECTORY_NAME"), imageStorage.indexOf("export async function removePersisted"))
+  .replaceAll("export async function", "async function");
+const files = new Map([["file:///camera.jpg", 1_000_000], ["file:///gallery.jpg", 10_000_000], ["file:///small.jpg", 20_000]]);
+let unique = 0;
+let optimizationCalls = 0;
+const [report, card] = new Function("FileSystem", "randomUUID", "prepare", "release", store + ";return [persistPefUltrasoundImage,persistPefAncCardImage]")({
+  documentDirectory: "file:///documents/", makeDirectoryAsync: async () => {},
+  copyAsync: async ({ from, to }) => files.set(to, files.get(from)),
+  moveAsync: async ({ from, to }) => { files.set(to, files.get(from)); files.delete(from); },
+  getInfoAsync: async uri => ({ exists: files.has(uri), size: files.get(uri) }),
+}, () => String(++unique), async uri => {
+  optimizationCalls++;
+  if (files.get(uri) === 10_000_000) throw Error("unsupported image");
+  files.set("file:///cache/copy.jpg", files.get(uri) === 25_000 ? 18_000 : 98_000);
+  return "file:///cache/copy.jpg";
+}, async uri => files.delete(uri));
+for (const persist of [report, card]) {
+  const saved = await persist({ uri: "file:///camera.jpg" }, "same-id");
+  assert.equal(saved.file_size, 98_000);
+  assert.equal(files.get(saved.local_uri), 98_000);
+  assert.equal(files.get(saved.local_uri.replace(".report.jpg", "")), 1_000_000);
+  const fallback = await persist({ uri: "file:///gallery.jpg" }, "same-id");
+  assert.equal(fallback.file_size, 10_000_000);
+  assert.notEqual(saved.local_uri, fallback.local_uri);
+  const before = optimizationCalls;
+  const asset = { uri: "file:///small.jpg", fileName: "scan.jpg", mimeType: "image/jpeg" };
+  for (const size of [20_000, 98_000]) {
+    files.set(asset.uri, size);
+    const unchanged = await persist(asset, "small");
+    assert.equal(files.has("file:///cache/copy.jpg"), false);
+    assert.equal(unchanged.file_size, size);
+    assert.equal(unchanged.original_name, asset.fileName);
+    assert.equal(unchanged.mime_type, asset.mimeType);
+    assert.equal(files.get(unchanged.local_uri), size);
+  }
+  for (const [size, expected] of [[25_000, 18_000], [100_000, 98_000], [102_399, 98_000], [102_400, 98_000], [102_401, 98_000]]) {
+    files.set(asset.uri, size);
+    const reduced = await persist(asset, "scan");
+    assert.equal(reduced.file_size, expected);
+    assert.equal(files.get(reduced.local_uri), expected);
+    assert.equal(files.get(reduced.local_uri.replace(".report.jpg", "")), size);
+  }
+  assert.equal(optimizationCalls, before + 7);
+}
 const removeBody = imageStorage.slice(imageStorage.indexOf("export async function removePersistedPefUltrasoundImage"))
   .replaceAll("export async function", "async function");
 const removed = [];

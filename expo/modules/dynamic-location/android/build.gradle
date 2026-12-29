@@ -6,6 +6,14 @@ plugins {
 group = 'expo.modules.dynamiclocation'
 version = '1.0.0'
 
+dependencies {
+  // expo-location supplies the runtime libraries. Compile against the app's versions.
+  compileOnly('com.google.android.gms:play-services-location:21.0.1') { transitive = false }
+  compileOnly('com.google.android.gms:play-services-tasks:18.2.1') { transitive = false }
+  compileOnly('com.google.android.gms:play-services-base:18.5.0') { transitive = false }
+  compileOnly('com.google.android.gms:play-services-basement:18.10.0') { transitive = false }
+}
+
 android {
   namespace 'expo.modules.dynamiclocation'
   defaultConfig {

@@ -46,6 +46,9 @@ const surveyJson = {
   ],
 };
 applyWqVisitorSurveyRouting(surveyJson);
+const routedOnce = structuredClone(surveyJson);
+for (let i = 0; i < 50; i++) applyWqVisitorSurveyRouting(surveyJson);
+assert.deepEqual(surveyJson, routedOnce, "Repeated opens must not grow the cached page expressions");
 assert.match(surveyJson.pages[1].visibleIf, /!= 96/);
 assert.match(surveyJson.pages[2].visibleIf, /= 96/);
 

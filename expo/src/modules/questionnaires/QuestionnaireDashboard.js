@@ -6,7 +6,7 @@ import { getFormDisplayCode } from "../../lib/formDisplayCodes.js";
 import { shouldShowPffOutcomeReminder } from "../../lib/pffOutcomeReminder.js";
 import { startTiming } from "../../lib/perfLog.js";
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { Alert, Platform, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from "react-native";
+import { Alert, AppState, Platform, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from "react-native";
 import MaterialCommunityIcons from "@expo/vector-icons/MaterialCommunityIcons";
 import { NativeSurveyRenderer } from "../../components/forms/NativeSurveyRenderer.js";
 import { findFirstNativeValidationQuestion } from "../../components/forms/nativeValidationFocus.js";
@@ -34,6 +34,7 @@ import { getFormResponseById, linkWqVisitorCorrectionDraft } from "../tasks/task
 import {
   COMPACT_PREVIEW_SECTION_NAME,
   HOUSEHOLD_MEMBER_SUMMARY_SECTION_NAME,
+  addSurveyReviewSections,
   buildSurveySections,
   calculateSurveyProgress,
   getSurveyValidationQuestion,
@@ -420,7 +421,6 @@ export function QuestionnaireDashboard({
   const form = useMemo(() => getRuntimeFormByCode(formCode), [formCode]);
   const showForm = mode === "new";
   const draftIdRef = useRef(null);
-  const restoredDraftKeyRef = useRef(null);
   const dirtyRef = useRef(false);
   const finalizedResponseRef = useRef(null);
   const hasPreviewedRef = useRef(false);
@@ -441,13 +441,15 @@ export function QuestionnaireDashboard({
     }
   }, [locale, showForm]);
 
-  const refreshSubmissions = async () => {
-    setSubmissions(await listQuestionnaireSubmissions(formCode));
-  };
-
+  const hideDashboardShell = showForm && compact;
   useEffect(() => {
-    refreshSubmissions();
-  }, [formCode]);
+    if (hideDashboardShell) return;
+    let active = true;
+    listQuestionnaireSubmissions(formCode).then(rows => {
+      if (active) setSubmissions(rows);
+    });
+    return () => { active = false; };
+  }, [formCode, hideDashboardShell]);
 
   const draftContext = useMemo(() => {
     if (!form) return null;
@@ -648,8 +650,11 @@ export function QuestionnaireDashboard({
     draftIdRef.current = draft.draft_id;
     setDraftId(draft.draft_id);
     setLastSavedAt(draft.updated_at);
-    dirtyRef.current = false;
-    setDirty(false);
+    // A slow SQLite write may finish after the next answer has been entered.
+    if (answerSnapshotRef.current === payload) {
+      dirtyRef.current = false;
+      setDirty(false);
+    }
     if (!silent) {
       onDraftSaved?.();
       const savedMessage = getNativeFormText(model, "popup_draft_saved", getDraftSavedMessage(activeLocale));
@@ -759,6 +764,8 @@ export function QuestionnaireDashboard({
     navigateTo(ROUTES.worklist, { replace: true });
   }
 
+  // Provider renders can recreate prefill objects, especially for UUF. Keep the live interview.
+  const interviewKey = JSON.stringify([draftContext, taskContext?.pregnancy_id, user?.site_id]);
   const survey = useMemo(() => {
     if (!showForm || !form) return null;
     const endOpen = startTiming("form.open", { form: form.form_code });
@@ -1331,7 +1338,7 @@ export function QuestionnaireDashboard({
     });
     endOpen({ questions: model.getAllQuestions().length });
     return model;
-  }, [showForm, form, formCode, prefillData, readOnlyFields, taskContext, draftContext, correctionContext]);
+  }, [showForm, form, interviewKey]);
 
   useEffect(() => {
     surveyRef.current = survey;
@@ -1339,13 +1346,12 @@ export function QuestionnaireDashboard({
       if (surveyRef.current === survey) {
         surveyRef.current = null;
       }
+      // Let leave-autosave snapshot answers and React replay effects before releasing the model.
+      if (survey) Promise.resolve().then(() => {
+        if (surveyRef.current !== survey) survey.dispose();
+      });
     };
   }, [survey]);
-
-  useEffect(() => {
-    if (!showForm || !survey) return;
-    updateSurveyStatus(survey);
-  }, [showForm, survey]);
 
   useEffect(() => {
     if (!showForm || !survey || !correctionContext || isPostSubmitCorrection || !isWomanQuestionnaire(form)) return;
@@ -1402,24 +1408,6 @@ export function QuestionnaireDashboard({
   useEffect(() => {
     if (!showForm || !survey || !draftContext) return undefined;
     let cancelled = false;
-    const restoreKey = [
-      draftContext.formCode,
-      draftContext.formVersion,
-      draftContext.taskId,
-      draftContext.subjectType,
-      draftContext.subjectId,
-      draftContext.deviceId,
-      draftContext.userId,
-      correctionContext?.responseId,
-    ].join("|");
-
-    if (restoredDraftKeyRef.current === restoreKey) {
-      return () => {
-        cancelled = true;
-      };
-    }
-    restoredDraftKeyRef.current = restoreKey;
-
     async function restoreDraft() {
       setDraftCorrection(null);
       if (isPostSubmitCorrection) {
@@ -1519,7 +1507,7 @@ export function QuestionnaireDashboard({
     return () => {
       cancelled = true;
     };
-  }, [showForm, survey, draftContext, correctionContext]);
+  }, [showForm, survey]);
 
   // Record the declared language without allowing global preferences to change it.
   useEffect(() => {
@@ -1532,43 +1520,46 @@ export function QuestionnaireDashboard({
   }, [showForm, survey, activeLocale, languageState]);
 
   useEffect(() => {
-    if (!showForm || !survey) return undefined;
-
-    const interval = setInterval(() => {
-      if (dirtyRef.current) {
-        saveDraftFromModel(survey, { silent: true });
-      }
-    }, AUTOSAVE_INTERVAL_MS);
+    if (!showForm || !survey || isPostSubmitCorrection) return undefined;
 
     const saveBeforeLeave = () => {
       if (dirtyRef.current) {
-        saveDraftFromModel(survey, { silent: true });
+        saveDraftFromModel(survey, { silent: true }).catch(() => {
+          if (surveyRef.current === survey) setSaveMessage("Could not autosave. Please save the draft again.");
+        });
       }
     };
+    let interval = null;
+    const handleAppState = state => {
+      if (state === "active") {
+        interval ??= setInterval(saveBeforeLeave, AUTOSAVE_INTERVAL_MS);
+      } else if (interval !== null) {
+        clearInterval(interval);
+        interval = null;
+        saveBeforeLeave();
+      }
+    };
+    handleAppState(AppState.currentState || "active");
+    const subscription = AppState.addEventListener("change", handleAppState);
 
     if (typeof window !== "undefined") {
-      window.addEventListener("beforeunload", saveBeforeLeave);
-    }
-    if (typeof document !== "undefined") {
-      document.addEventListener("visibilitychange", saveBeforeLeave);
+      window.addEventListener?.("beforeunload", saveBeforeLeave);
     }
 
     return () => {
       clearInterval(interval);
+      subscription.remove();
       saveBeforeLeave();
       if (typeof window !== "undefined") {
-        window.removeEventListener("beforeunload", saveBeforeLeave);
-      }
-      if (typeof document !== "undefined") {
-        document.removeEventListener("visibilitychange", saveBeforeLeave);
+        window.removeEventListener?.("beforeunload", saveBeforeLeave);
       }
     };
-  }, [showForm, survey, draftContext, correctionContext]);
+  }, [showForm, survey]);
 
   const displayedSections = useMemo(
     () =>
       survey && languageState === "locked"
-        ? buildSurveySections(survey, {
+        ? addSurveyReviewSections(survey, sections, {
             includeHouseholdMemberSummary: isHouseholdQuestionnaire(form),
             includeCompactPreview: true,
             currentSectionName: memberSummaryOpen
@@ -1586,7 +1577,6 @@ export function QuestionnaireDashboard({
     () => (memberSummaryOpen && survey ? buildHouseholdMemberSummaryRows(survey.data || {}, form, activeLocale) : []),
     [memberSummaryOpen, survey, form, activeLocale, rendererAnswerData],
   );
-  const hideDashboardShell = showForm && compact;
   const activeRendererAnswerData = useMemo(
     () => ({
       ...(rendererAnswerData || {}),
@@ -1618,6 +1608,7 @@ export function QuestionnaireDashboard({
         formLocaleRef.current = null;
         throw error;
       }
+      updateSurveyStatus(survey);
       setActiveLocale(selectedLocale);
       setLanguageState("locked");
       onLocaleChange?.(selectedLocale);

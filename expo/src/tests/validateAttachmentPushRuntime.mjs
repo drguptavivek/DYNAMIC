@@ -54,7 +54,7 @@ try {
       markEventsUploadErrorForResponses(ids) { for (const event of events) if (ids.includes(event.payload.form_response_id)) event.sync_status = "upload_error"; },
       markEventSynced(id) { events.find((row) => row.id === id).sync_status = "synced"; },
     },
-    "../questionnaires/questionnaireDraftRepository.js": { listQuestionnaireDraftsForSync: async () => draftRows, toDraftSyncRecord: draft => draft, reconcileFinalizedQuestionnaireDrafts: async () => 0, removeQuestionnaireDraft: async () => true },
+    "../questionnaires/questionnaireDraftRepository.js": { listQuestionnaireDraftsForSync: async () => draftRows, toDraftSyncRecord: draft => draft, reconcileFinalizedQuestionnaireDrafts: async () => 0, recordDraftBackups: async () => {}, removeConfirmedDraftCopy: async () => true },
   };
   const context = vm.createContext({
     console, taskRepository, ...workflow, resolveAttachmentWomanId,
@@ -181,6 +181,17 @@ try {
   assert.deepEqual(attempts, ["page-1", "page-2", "page-3", "page-4", "page-5", "page-2"]);
   assert.deepEqual(await readFile(localFile), imageBytes);
   console.log("Five report pages had at most two concurrent uploads and only the failed page retried.");
+  const day = Array.from({ length: 10 }, (_, i) => ({ ...parent, id: "offline-day-" + i }));
+  for (const form of day) {
+    for (let page = 1; page <= 3; page++) {
+      images.push({ ...images[0], attachment_id: form.id + "-" + page, form_response_id: form.id,
+        image_sequence: page, question_name: "pef_ultrasound_reports", sync_status: "pending" });
+    }
+  }
+  const uploadDay = () => context.pushAttachmentsForResponses({ token: "fixture", deviceId: "device-1", formResponses: day });
+  assert.equal((await uploadDay()).uploaded, 30);
+  assert.equal((await uploadDay()).uploaded, 0);
+  assert.equal(peak, 2);
 } finally {
   await rm(root, { recursive: true, force: true });
 }

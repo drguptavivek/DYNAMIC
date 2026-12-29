@@ -2544,6 +2544,7 @@ assert.equal(
 assert.equal(shouldRecalculateWqDomesticViolence(domesticPhysicalSlap), true);
 
 const domesticDraft = {
+  wq_age_last_birthday: 30,
   wq_woman_available: 1,
   wq_consent_study: 1,
   [WQ_CURRENT_MARITAL_STATUS_FIELD]: 1,

@@ -9,6 +9,7 @@ const {
   loadTrustedClockMark,
   recordObservedTime,
   recordServerTime,
+  verifyClockSample,
 } = await import("../modules/sync/trustedClock.js");
 
 const HOUR = 60 * 60 * 1000;
@@ -61,5 +62,23 @@ assert.equal(tampered.status, "blocked");
 assert.equal(await loadTrustedClockMark(), T0 + 3 * HOUR);
 // Corrected clock clears the block.
 assert.equal((await evaluateDeviceClock({ nowMs: T0 + 4 * HOUR })).status, "ok");
+
+// Correcting an ahead tablet used to leave a future mark even after a sync.
+const correctedAt = new Date(T0).toISOString();
+const verified = {
+  server_time_utc: correctedAt, device_time_utc: correctedAt,
+  clock_status: "ok", server_device_delta_ms: 0,
+};
+assert.equal((await evaluateDeviceClock({ nowMs: T0 })).status, "blocked", "offline rollback stays blocked");
+await assert.rejects(verifyClockSample({ ...verified, device_time_utc: "stale" }, correctedAt, T0));
+await assert.rejects(verifyClockSample({ ...verified, server_device_delta_ms: 12 }, correctedAt, T0));
+await assert.rejects(verifyClockSample(verified, correctedAt, T0 - HOUR));
+await verifyClockSample({ ...verified, clock_status: "warning" }, correctedAt, T0);
+assert.equal(await loadTrustedClockMark(), T0 + 4 * HOUR);
+await verifyClockSample(verified, correctedAt, T0);
+assert.equal((await evaluateDeviceClock({ nowMs: T0, serverDeltaMs: 0 })).status, "ok");
+assert.equal((await evaluateDeviceClock({ nowMs: T0 - 2 * HOUR })).status, "blocked");
+assert.equal((await evaluateDeviceClock({ nowMs: T0 + 4 * HOUR, serverDeltaMs: -4 * HOUR })).status, "warning");
+assert.equal(await loadTrustedClockMark(), T0, "known future time must not poison the mark");
 
 console.log("Trusted clock validation passed");

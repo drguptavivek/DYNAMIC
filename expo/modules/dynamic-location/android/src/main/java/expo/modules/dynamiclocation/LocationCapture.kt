@@ -7,12 +7,13 @@ internal data class LocationFix(
 
 internal interface LocationDriver {
   fun nowNanos(): Long
+  fun lastKnown(provider: String): LocationFix?
   fun start(provider: String, receive: (LocationFix) -> Unit, availability: (String, Boolean) -> Unit)
   fun stop()
   fun schedule(delayMs: Long, action: () -> Unit): () -> Unit
 }
 
-/** One foreground capture owns both Android providers and one native deadline. */
+/** One foreground capture owns all enabled Android providers and one native deadline. */
 internal class LocationCapture(
   private val driver: LocationDriver,
   timeoutMs: Long,
@@ -25,6 +26,7 @@ internal class LocationCapture(
   private val activeProviders = mutableSetOf<String>()
   private var cancelTimer: (() -> Unit)? = null
   private var finished = false
+  private var registering = false
   private var bestAccuracy = Double.POSITIVE_INFINITY
   private var bestProvider = ""
   private var lastProgress = Long.MIN_VALUE
@@ -38,11 +40,13 @@ internal class LocationCapture(
       return finish("E_LOCATION_NATIVE")
     }
     var permissionDenied = false
+    registering = true
     for (provider in providers.distinct()) {
       if (finished) break
       activeProviders.add(provider)
       try {
         driver.start(provider, ::receive, ::providerAvailability)
+        if (finished) return
         registeredProviders.add(provider)
       } catch (_: SecurityException) {
         permissionDenied = true
@@ -51,7 +55,16 @@ internal class LocationCapture(
         activeProviders.remove(provider)
       }
     }
-    if (!finished && activeProviders.isEmpty()) finish(if (permissionDenied) "E_LOCATION_PERMISSION" else "E_LOCATION_PROVIDERS")
+    registering = false
+    if (activeProviders.isEmpty()) return finish(if (permissionDenied) "E_LOCATION_PERMISSION" else "E_LOCATION_PROVIDERS")
+    // Subscribe first so a fix arriving during startup cannot fall into a gap.
+    // Last-known fixes must pass the same elapsed-time and accuracy checks as live fixes.
+    for (provider in registeredProviders) {
+      if (finished) return
+      if (provider !in activeProviders) continue
+      val fix = try { driver.lastKnown(provider) } catch (_: Exception) { null }
+      if (fix != null && fix.provider == provider && fix.elapsedNanos <= driver.nowNanos()) receive(fix)
+    }
   }
 
   fun cancel(code: String = "E_LOCATION_CANCELLED") = finish(code)
@@ -81,7 +94,7 @@ internal class LocationCapture(
       return
     }
     activeProviders.remove(provider)
-    if (activeProviders.isEmpty()) finish("E_LOCATION_PROVIDERS")
+    if (!registering && activeProviders.isEmpty()) finish("E_LOCATION_PROVIDERS")
   }
 
   private fun timeout() = finish(if (bestAccuracy.isFinite()) "E_LOCATION_ACCURACY" else "E_LOCATION_TIMEOUT")

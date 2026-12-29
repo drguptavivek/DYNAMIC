@@ -59,13 +59,13 @@ export function PefAncCardImageRenderer({
         ? await ImagePicker.launchCameraAsync({
             mediaTypes: ["images"],
             allowsEditing: false,
-            quality: 0.8,
+            quality: 1,
             exif: false,
           })
         : await ImagePicker.launchImageLibraryAsync({
             mediaTypes: ["images"],
             allowsEditing: false,
-            quality: 0.8,
+            quality: 1,
             exif: false,
             selectionLimit: 1,
           });
