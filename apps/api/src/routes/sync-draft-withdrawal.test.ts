@@ -25,7 +25,7 @@ test("sync returns correction archives and cannot revive them with a newer offli
     const route = (router as any).stack.find((layer:any)=>layer.route?.path==="/drafts" && layer.route.methods[method]).route;
     let status=200,result:any;
     const res:any = {status:(n:number)=>{status=n;return res;},json:(value:any)=>{result=value;return res;}};
-    await route.stack.at(-1).handle({user:{sub:"worker",role:"central_admin",site_id:2},query:{device_id:"device"},body:{device_id:"device",...body}},res);
+    await route.stack.at(-1).handle({get:()=>undefined,user:{sub:"worker",role:"central_admin",site_id:2},query:{device_id:"device"},body:{device_id:"device",...body}},res);
     assert.equal(status,200);return result.data;
   };
   try {

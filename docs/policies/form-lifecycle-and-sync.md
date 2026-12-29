@@ -8,6 +8,10 @@ Limit concurrent attachment uploads to two. Wait for all outcomes before pushing
 
 ## Repeat pull performance
 
+Native field workers may request `entity_snapshot=initial` and reuse the final page's opaque receipt on the next manual Sync. The receipt is scoped to the worker, device and previous cursor. Always reconcile assignments, form versions and pregnancy review metadata. Download changed households with their related entities. Invalidate the local receipt before applying any page and save a replacement only after all pages succeed. A missing receipt, server restart, incomplete pull or workflow conflict requires a full entity refresh. Older clients retain the full download path.
+
+Skip a draft upload only for the same acknowledged version, worker and device. A workflow identity rejection alone cannot authorize deletion. Remove a redundant local copy only after matching accepted evidence, task identity and unchanged answers. Preserve uncertain or changed drafts for retry.
+
 With `include_members=household_page`, only a response confirming `members_by_household_page: true` with a member array provides the complete scoped roster for that household page. Otherwise request members separately. Grouped pulls return the form manifest on the first page and check it again on every new Sync. Keep full field assignment reconciliation. Skip unchanged local task writes only after local workflow protections run. Compare household and member values even when timestamps match, and keep each page's roster writes atomic.
 
 This policy defines how SurveyJS forms become evidence and how Expo reconciles with the backend.
@@ -150,6 +154,8 @@ Rules:
 - After sync, local Task Worklists collapse to the authoritative current Tasks. Superseded or withdrawn provisional work remains visible through Form Submission, Issue, and event history rather than as actionable current work.
 
 ## Time
+
+When a clock warning is active, returning from settings or the foreground timer can request authenticated server time alone. A verified sample close to the corrected device time can repair a future clock mark. Preserve rollback protection when offline.
 
 Study-data sync is manual only: use the labelled Sync controls. Startup, login, PIN unlock, foreground/focus, reconnect and final submission do not upload or download study data. Worklist pull-to-refresh reloads the local cache only. Keep authentication renewal, local autosave, clock checks and local worklist refresh independent of data sync. Manual Sync immediately locks worker-edit windows for all pending questionnaires before taking upload snapshots; the selected response and matching event must reflect the same latest correction. Pending task-plan evidence excludes only tasks withdrawn by that local edit, while retaining independently closed work. Removed attachments remain archived locally and are excluded from upload.
 

@@ -40,7 +40,12 @@ test("draft Sync canonicalizes verified task keys and repairs only the same lega
     return result.data;
   };
   try {
-    assert.deepEqual((await call()).errors, []);
+    const first = await call();
+    assert.deepEqual(first.errors, []);
+    assert.deepEqual(first.acknowledged_draft_ids, [source.draft_id]);
+    const unchanged = await call();
+    assert.equal(unchanged.synced, 0);
+    assert.deepEqual(unchanged.acknowledged_draft_ids, [source.draft_id]);
     assert.equal(stored.task_id, "canonical"); assert.equal(stored.context_key, `worker|WQ|v1|canonical|person|${woman}`);
     assert.equal(stored.json_payload.note, "latest offline answer"); assert.equal(stored.completion_state.locale, "hi");
     stored = null; writes = 0;
@@ -48,7 +53,9 @@ test("draft Sync canonicalizes verified task keys and repairs only the same lega
     assert.equal(stored.task_id, "canonical", "first backup uses the canonical opportunity before computing context_key");
     stored = structuredClone(source); writes = 0;
     assert.match((await call({ subject_id: `${hh}-03` })).errors[0].error, /workflow context/); assert.equal(writes, 0);
-    assert.match((await call({ task_key: "wrong-key" })).errors[0].error, /workflow context/); assert.equal(writes, 0);
+    const rejected = await call({ task_key: "wrong-key" });
+    assert.match(rejected.errors[0].error, /workflow context/); assert.equal(writes, 0);
+    assert.deepEqual(rejected.acknowledged_draft_ids, []);
     stored = { ...source, draft_status: "submitted", submitted_form_response_id: "final" };
     assert.match((await call()).errors[0].error, /workflow context/); assert.equal(writes, 0);
     stored = structuredClone(source); canonical.protocol_visit_label = "revisit";

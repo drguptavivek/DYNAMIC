@@ -1,3 +1,4 @@
+import { revisionQuery, sameScope, sameRevisions, startSnapshot, resumeSnapshot } from "../lib/syncEntitySnapshot";
 import { ownedEnrolledPefs, buildPregnantWomen, assertContextualUufAllowed, assertUploadedUufReferences, assertLegacyUfContext,assertLegacyUfUploadReferences,hasUnresolvedTaskReference } from "../services/contextualUuf";
 import { pefContextSourceSql, buildPefUltrasoundContext } from "../services/pffUltrasoundContext";
 import { resumableLegacyUufDraftCondition, unusedLegacyUufCondition } from "../services/legacyUufRetirement";
@@ -104,6 +105,7 @@ function isPregnantWqAnswer(answers: unknown): boolean {
 }
 
 interface PageToken {
+  snapshot?: string;
   since: string;
   sync_cursor?: string;
   offset: number;
@@ -415,8 +417,18 @@ router.get(
           ),
         );
       const scopedDrafts = [];
+      // Resolve explicit assignments once per authenticated download. Leave the
+      // legacy locality-only and non-field-worker checks to canAccessLocation.
+      const assigned = req.user!.role === "field_worker" && rows.length
+        ? new Map((await getCurrentFieldWorkerHouseholdAssignments(req.user!.sub))
+            .map(row => [row.household_id, row]))
+        : null;
       for (const draft of rows) {
-        if (await canAccessLocation(req.user!, draft.site_id, draft.locality_code, draft.household_id)) {
+        const location = draft.household_id && assigned?.get(draft.household_id);
+        const allowed = assigned?.size && draft.household_id
+          ? location && location.site_id === draft.site_id && location.locality_code === draft.locality_code
+          : await canAccessLocation(req.user!, draft.site_id, draft.locality_code, draft.household_id);
+        if (allowed) {
           scopedDrafts.push(mapDraftForExpo(draft));
         }
       }
@@ -457,6 +469,7 @@ router.post(
       }
 
       let synced = 0;
+      const acknowledgedDraftIds: string[] = [];
       const errors: { id: string; error: string }[] = [];
       const finalizedDrafts: Record<string, unknown>[] = [];
       for (const incomingDraft of drafts) {
@@ -703,6 +716,7 @@ router.post(
             if (scope.household_id) await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`form-opportunity|HHQ|${scope.household_id}`},0))`);
             await persist(tx as unknown as typeof db);
           });
+          acknowledgedDraftIds.push(draftId);
         } catch (error) {
           const message = describeDraftSyncError(error);
           console.error("Draft sync rejected", {
@@ -718,7 +732,7 @@ router.post(
           errors.push({ id: draftId || "unknown", error: message });
         }
       }
-      sendSuccess(res, { synced, errors, finalized_drafts: finalizedDrafts });
+      sendSuccess(res, { synced, errors, acknowledged_draft_ids: acknowledgedDraftIds, finalized_drafts: finalizedDrafts });
     } catch (error) {
       console.error("Draft push error:", error);
       sendError(res, 500, "DRAFT_PUSH_ERROR", "Error syncing questionnaire drafts");
@@ -778,6 +792,7 @@ router.get(
     const membersByHouseholdPage = includeMembersStr === "household_page";
     const pageSize = Math.min(membersByHouseholdPage ? 500 : 1000, Math.max(1, parseInt(pageSizeStr as string, 10) || 500));
     const paginateMembers = !membersByHouseholdPage && includeMembersStr !== "false";
+    let snapshotToken: string | undefined;
     let offset = 0;
     const initialSyncCursor = new Date().toISOString();
     let syncCursor = initialSyncCursor;
@@ -789,6 +804,7 @@ router.get(
         sinceCursor = decoded.since;
         syncCursor = decoded.sync_cursor || initialSyncCursor;
         offset = decoded.offset;
+        snapshotToken = decoded.snapshot;
       } catch {
         return sendError(res, 400, "INVALID_PAGE_TOKEN", "Invalid page token");
       }
@@ -829,22 +845,83 @@ router.get(
       }
     }
 
+    // Assignment rows and initial HHQ tasks can drift after operational data
+    // cleanup or older releases. Repair only missing baseline work in the
+    // signed-in field worker's explicit household scope before pulling tasks.
+    if (offset === 0 && req.user!.role === "field_worker") {
+      await ensureAssignedPendingHhqTasks(req.user!.sub, syncCursorDate);
+    }
+
+    // Query tasks
+    const tasksConditions: any[] = [
+      gt(schema.followUpTasks.updated_at, entitySinceDate),
+      lte(schema.followUpTasks.updated_at, syncCursorDate),
+    ];
+    if (localityCodes.length > 0) {
+      tasksConditions.push(inArray(schema.followUpTasks.locality_code, localityCodes));
+    } else if (siteId !== undefined) {
+      tasksConditions.push(eq(schema.followUpTasks.site_id, siteId));
+    }
+    if (offset === 0) {
+      const repairConditions = tasksConditions.slice(2);
+      await scopePage(schema.followUpTasks, repairConditions);
+
+      // These repairs cover the full scope, independent of the requested page.
+      // Keep backed-up legacy drafts resumable even on a freshly registered device.
+      await db.update(schema.followUpTasks).set({ status: "in_progress", updated_at: syncCursorDate })
+        .where(and(...repairConditions, resumableLegacyUufDraftCondition()));
+      // Retire unused scheduled opportunities; started work and its answers stay accessible.
+      await db.update(schema.followUpTasks).set({ status: "cancelled", closed_reason: "uuf_contextual_entry", closed_at: syncCursorDate, updated_at: syncCursorDate })
+        .where(and(...repairConditions, unusedLegacyUufCondition()));
+    }
+
+    const snapshotRequested = assignedHouseholdIds !== null && membersByHouseholdPage &&
+      siteId === undefined && !localityCodes.length && typeof req.query.entity_snapshot === "string";
+    async function readRevisions() {
+      const rows = await db.execute<{ household_id: string; revision: string }>(
+        revisionQuery(assignedHouseholdIds!, req.user!.sub, syncCursorDate!));
+      return new Map(rows.rows.map(row => [row.household_id, row.revision]));
+    }
+
+    let pull: ReturnType<typeof resumeSnapshot>;
+    if (snapshotRequested) {
+      const owner = JSON.stringify([req.user!.sub, deviceId]);
+      pull = pageTokenStr
+        ? resumeSnapshot(snapshotToken || "", owner, syncCursor, pageSize, assignedHouseholdIds)
+        : startSnapshot(owner, syncCursor, pageSize, await readRevisions(),
+            String(req.query.entity_snapshot), sinceCursor);
+      if (!pull || !sameScope(pull.snapshot.revisions, assignedHouseholdIds)) {
+        return sendError(res, 409, "STALE_SYNC_PAGE", "The assignment or sync page changed. Please sync again.");
+      }
+    }
+    // This subset was checked against fresh user assignments on every page.
+    // Review metadata below remains independent and always uses the full scope.
+    async function scopeEntities(table: Parameters<typeof appendAreaScopeCondition>[1], conditions: any[]) {
+      if (pull && table.household_id) {
+        const ids = pull.snapshot.changed;
+        conditions.push(ids.length ? inArray(table.household_id, ids) : sql`false`);
+      } else {
+        await scopePage(table, conditions);
+      }
+    }
+    await scopeEntities(schema.followUpTasks, tasksConditions);
     // Query each entity
     const householdConditions: any[] = [
       gt(schema.households.updated_at, entitySinceDate),
       lte(schema.households.updated_at, syncCursorDate),
       ...buildLocationConditions(schema.households, siteId, localityCodes),
     ];
-    await scopePage(schema.households, householdConditions);
+    await scopeEntities(schema.households, householdConditions);
 
-    const householdCountRows = await db
+    const noEntities = pull?.snapshot.changed.length === 0;
+    const totalHouseholds = pull?.snapshot.totalHouseholds ?? (noEntities ? 0 : (await db
       .select({ count: count() })
       .from(schema.households)
-      .where(and(...householdConditions));
-    const totalHouseholds = householdCountRows[0]?.count || 0;
+      .where(and(...householdConditions)))[0]?.count || 0);
+    if (pull) pull.snapshot.totalHouseholds = totalHouseholds;
     const totalHouseholdBatches = Math.ceil(totalHouseholds / pageSize);
 
-    const householdsData = await db
+    const householdsData = pull && offset >= totalHouseholds ? [] : await db
       .select()
       .from(schema.households)
       .where(and(...householdConditions))
@@ -906,7 +983,7 @@ router.get(
         lte(schema.householdMembers.updated_at, syncCursorDate),
         ...buildLocationConditions(schema.householdMembers, siteId, localityCodes),
       ];
-      await scopePage(schema.householdMembers, memberConditions);
+      await scopeEntities(schema.householdMembers, memberConditions);
       householdMembers = await db
           .select()
           .from(schema.householdMembers)
@@ -922,9 +999,9 @@ router.get(
       lte(schema.eligibleWomen.updated_at, syncCursorDate),
       ...buildLocationConditions(schema.eligibleWomen, siteId, localityCodes),
     ];
-    await scopePage(schema.eligibleWomen, womenConditions);
+    await scopeEntities(schema.eligibleWomen, womenConditions);
 
-    const eligibleWomenData = await db
+    const eligibleWomenData = noEntities ? [] : await db
       .select()
       .from(schema.eligibleWomen)
       .where(and(...womenConditions))
@@ -938,9 +1015,9 @@ router.get(
       lte(schema.pregnancies.updated_at, syncCursorDate),
       ...buildLocationConditions(schema.pregnancies, siteId, localityCodes),
     ];
-    await scopePage(schema.pregnancies, pregnanciesConditions);
+    await scopeEntities(schema.pregnancies, pregnanciesConditions);
 
-    const pregnanciesData = await db
+    const pregnanciesData = noEntities ? [] : await db
       .select()
       .from(schema.pregnancies)
       .where(and(...pregnanciesConditions))
@@ -959,9 +1036,9 @@ router.get(
     } else if (siteId !== undefined) {
       childrenBaseConditions.push(eq(schema.children.site_id, siteId));
     }
-    await scopePage(schema.households, childrenBaseConditions);
+    await scopeEntities(schema.households, childrenBaseConditions);
 
-    const childrenData = await db
+    const childrenData = noEntities ? [] : await db
       .select({
         child_id: schema.children.child_id,
         birth_id: schema.children.birth_id,
@@ -990,35 +1067,7 @@ router.get(
       .limit(pageSize)
       .offset(offset);
 
-    // Assignment rows and initial HHQ tasks can drift after operational data
-    // cleanup or older releases. Repair only missing baseline work in the
-    // signed-in field worker's explicit household scope before pulling tasks.
-    if (offset === 0 && req.user!.role === "field_worker") {
-      await ensureAssignedPendingHhqTasks(req.user!.sub, syncCursorDate);
-    }
-
-    // Query tasks
-    const tasksConditions: any[] = [
-      gt(schema.followUpTasks.updated_at, entitySinceDate),
-      lte(schema.followUpTasks.updated_at, syncCursorDate),
-    ];
-    if (localityCodes.length > 0) {
-      tasksConditions.push(inArray(schema.followUpTasks.locality_code, localityCodes));
-    } else if (siteId !== undefined) {
-      tasksConditions.push(eq(schema.followUpTasks.site_id, siteId));
-    }
-    await scopePage(schema.followUpTasks, tasksConditions);
-
-    // These repairs cover the full scope, independent of the requested page.
-    if (offset === 0) {
-      // Keep backed-up legacy drafts resumable even on a freshly registered device.
-      await db.update(schema.followUpTasks).set({ status: "in_progress", updated_at: syncCursorDate })
-        .where(and(...tasksConditions.slice(2), resumableLegacyUufDraftCondition()));
-      // Retire unused scheduled opportunities; started work and its answers stay accessible.
-      await db.update(schema.followUpTasks).set({ status: "cancelled", closed_reason: "uuf_contextual_entry", closed_at: syncCursorDate, updated_at: syncCursorDate })
-        .where(and(...tasksConditions.slice(2), unusedLegacyUufCondition()));
-    }
-    const tasksData = await db
+    const tasksData = noEntities ? [] : await db
       .select()
       .from(schema.followUpTasks)
       .where(and(...tasksConditions))
@@ -1042,9 +1091,11 @@ router.get(
     }
 
     // Query task attempts
-    const taskIds = tasksData.map((t) => t.task_id);
+    const taskIds = pull
+      ? db.select({ task_id: schema.followUpTasks.task_id }).from(schema.followUpTasks).where(and(...tasksConditions))
+      : tasksData.map((t) => t.task_id);
     const taskAttempts =
-      taskIds.length > 0
+      !noEntities && (!Array.isArray(taskIds) || taskIds.length > 0)
         ? await db
             .select()
             .from(schema.taskAttempts)
@@ -1057,18 +1108,20 @@ router.get(
     // Query finalized form response summaries so a freshly logged-in device can
     // show Uploaded Forms and Upload Errors after Sync Now.
     const formResponseConditions: any[] = [
-      or(gt(schema.formResponses.created_at, formResponseSinceDate), gt(schema.formResponses.synced_at, formResponseSinceDate)),
+      or(gt(schema.formResponses.created_at, formResponseSinceDate), gt(schema.formResponses.synced_at, formResponseSinceDate),
+        // Backfill pre-assignment submissions and backdated corrections.
+        pull?.snapshot.changed.length ? inArray(schema.formResponses.household_id, pull.snapshot.changed) : undefined),
       lte(schema.formResponses.created_at, syncCursorDate),
       or(sql`${schema.formResponses.synced_at} is null`, lte(schema.formResponses.synced_at, syncCursorDate)),
       ...buildLocationConditions(schema.formResponses, siteId, localityCodes),
     ];
     await scopePage(schema.formResponses, formResponseConditions);
 
-    const formResponsesData = await db
+    const formResponsesData = offset >= (pull?.snapshot.responsesEnd ?? Infinity) ? [] : await db
       .select()
       .from(schema.formResponses)
       .where(and(...formResponseConditions))
-      .orderBy(schema.formResponses.created_at)
+      .orderBy(schema.formResponses.created_at, schema.formResponses.form_response_id)
       .limit(pageSize)
       .offset(offset);
 
@@ -1077,9 +1130,16 @@ router.get(
       or(sql`${schema.formResponses.synced_at} is null`,lte(schema.formResponses.synced_at,syncCursorDate)),
       ...buildLocationConditions(schema.formResponses,siteId,localityCodes)];
     await scopePage(schema.formResponses,pefConditions);
-    const pefContextRows=(await db.execute(pefContextSourceSql(pefConditions,pageSize,offset))).rows;
+    const pefContextRows = offset >= (pull?.snapshot.pefEnd ?? Infinity) ? []
+      : (await db.execute(pefContextSourceSql(pefConditions,pageSize,offset))).rows;
     const pefUltrasoundContext=await buildPefUltrasoundContext(pefContextRows);
-    const pregnantRows = await ownedEnrolledPefs(req.user!,pageSize,offset);
+    const pregnantRows = offset >= (pull?.snapshot.pregnantEnd ?? Infinity) ? []
+      : await ownedEnrolledPefs(req.user!,pageSize,offset);
+    if (pull) {
+      if (pregnantRows.length < pageSize) pull.snapshot.pregnantEnd ??= offset + pregnantRows.length;
+      if (pefContextRows.length < pageSize) pull.snapshot.pefEnd ??= offset + pefContextRows.length;
+      if (formResponsesData.length < pageSize) pull.snapshot.responsesEnd ??= offset + formResponsesData.length;
+    }
     const pregnantWomen = await buildPregnantWomen(pregnantRows);
     const formVersions = membersByHouseholdPage && offset > 0
       ? []
@@ -1098,8 +1158,17 @@ router.get(
       taskAttempts.length >= pageSize ||
       formResponsesData.length >= pageSize;
 
+    // OFFSET can miss a row if a concurrent correction shifts the page.
+    // Never acknowledge an unstable multi-page snapshot as a future baseline.
+    if (pull && !hasMore) {
+      if (offset > 0 && !sameRevisions(pull.snapshot.revisions, await readRevisions())) {
+        return sendError(res, 409, "STALE_SYNC_PAGE", "Records changed during download. Please sync again.");
+      }
+      pull.snapshot.complete = true;
+    }
     const nextPageToken = hasMore
       ? encodePageToken({
+          ...(pull ? { snapshot: pull.token } : {}),
           since: sinceCursor,
           sync_cursor: syncCursor,
           offset: offset + pageSize,
@@ -1109,6 +1178,7 @@ router.get(
     await sendSyncPage(req, res, {
       pregnant_women: pregnantWomen,
       pef_ultrasound_context: pefUltrasoundContext,
+      ...(pull?.snapshot.complete ? { entity_snapshot: pull.token } : {}),
       assigned_household_ids: assignedHouseholdIds,
       clock: buildSyncClockMetadata(typeof clientTimeUtc === "string" ? clientTimeUtc : undefined),
       sync_cursor: syncCursor,
